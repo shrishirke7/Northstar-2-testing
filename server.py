@@ -13667,9 +13667,11 @@ def accept_workspace_task(task_id):
 
         asg_cf = str(task.get("assigneeUsername") or "").strip().casefold()
         u_depts = _task_user_dept_set(profile)
-        in_target_dept = bool(task.get("targetDepartment") and _dept_matches(u_depts, task.get("targetDepartment")))
-        if not is_adm and asg_cf and asg_cf != uname_cf and not in_target_dept:
-            return jsonify(error="Only the assigned user, target department member, or Administrator can accept this task."), 403
+        in_target_dept = bool(not asg_cf and task.get("targetDepartment") and _dept_matches(u_depts, task.get("targetDepartment")))
+        if asg_cf and asg_cf != uname_cf:
+            return jsonify(error="Only the currently assigned colleague can accept this task."), 403
+        if not asg_cf and not in_target_dept and not is_adm:
+            return jsonify(error="Only a member of the target department can accept this task."), 403
 
         now_iso = _task_now_iso()
         if not task.get("assigneeUsername"):
@@ -13678,6 +13680,7 @@ def accept_workspace_task(task_id):
             if not task.get("assigneeDept"):
                 task["assigneeDept"] = actor_dept or task.get("targetDepartment", "")
         task["acceptanceStatus"] = "accepted"
+        task["returnedToCreator"] = False
         task["status"] = "In progress"
         task["committedDueAt"] = committed_due
         task["acceptancePlan"] = plan
@@ -13723,22 +13726,59 @@ def decline_workspace_task(task_id):
         if not _task_visible_to(task, profile, is_adm):
             return jsonify(error="Access denied to this task."), 403
 
+        asg_cf = str(task.get("assigneeUsername") or "").strip().casefold()
+        u_depts = _task_user_dept_set(profile)
+        in_target_dept = bool(not asg_cf and task.get("targetDepartment") and _dept_matches(u_depts, task.get("targetDepartment")))
+        if asg_cf and asg_cf != uname_cf:
+            return jsonify(error="Only the currently assigned colleague can decline this task."), 403
+        if not asg_cf and not in_target_dept and not is_adm:
+            return jsonify(error="Only a member of the target department can decline this task."), 403
+
         now_iso = _task_now_iso()
-        task["acceptanceStatus"] = "declined"
-        task["status"] = "Declined"
+        creator_u = str(task.get("creatorUsername") or "").strip()
+        creator_name = str(task.get("creatorName") or creator_u or "Creator").strip()
+        creator_dept = str(task.get("creatorDept") or "").strip()
+
+        # Return ownership straight back to the original creator so they can complete or re-forward it
         task["declineReason"] = reason
         task["declinedByUsername"] = uname
         task["declinedByName"] = actor_name
         task["declinedAt"] = now_iso
+        task["returnedToCreator"] = True
+        task["acceptanceStatus"] = "returned"
+        task["status"] = "Pending"
+        if creator_u:
+            task["assigneeUsername"] = creator_u
+            task["assigneeName"] = creator_name
+            task["assigneeDept"] = creator_dept
+        if str(task.get("workMode") or "") == "delegated":
+            task["targetDepartment"] = ""
+        chain = list(task.get("delegationChain") or [])
+        chain.append({
+            "fromUsername": uname,
+            "fromName": actor_name,
+            "toUsername": creator_u,
+            "toName": creator_name,
+            "toDepartment": creator_dept,
+            "note": f"Declined & returned to original creator: {reason}",
+            "returned": True,
+            "at": now_iso,
+        })
+        task["delegationChain"] = chain[-30:]
         task["updatedAt"] = now_iso
+        inv = list(task.get("involvedUsers") or [])
+        for extra_u in (uname, creator_u):
+            if extra_u:
+                inv.append(extra_u)
+        task["involvedUsers"] = inv
         _task_rebuild_involved(task)
-        _task_add_timeline(task, "declined", uname, actor_name, f"Declined task · Reason: {reason[:240]}")
+        _task_add_timeline(task, "declined", uname, actor_name, f"Declined & returned to {creator_name} · Reason: {reason[:240]}")
         _save_tasks_doc(conn, doc)
 
         _task_notify(
             conn, task,
-            title=f"❌ Task Declined by {actor_name}: {task.get('title', '')}",
-            body=f"[{task['id']}] Reason: {reason[:260]}. You can reassign it to another person or department.",
+            title=f"↩️ Task Declined & Returned by {actor_name}: {task.get('title', '')}",
+            body=f"[{task['id']}] Declined by {actor_name} (Reason: {reason[:220]}). Returned back to {creator_name} to complete or forward again.",
             event_key=f"tsk-decline:{task['id']}:{uuid.uuid4().hex[:6]}",
             level="warn",
             kind="task",
@@ -13808,6 +13848,7 @@ def reassign_workspace_task(task_id):
         else:
             task["acceptanceStatus"] = "pending"
             task["status"] = "Awaiting Acceptance"
+        task["returnedToCreator"] = False
         task["declineReason"] = ""
         task["updatedAt"] = now_iso
         # Keep previous assignee + actor + new assignee + creator in involvedUsers

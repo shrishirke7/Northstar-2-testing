@@ -2374,18 +2374,18 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 </div>
 
 <!-- ACCEPT & COMMIT MODAL (Enforces ETA + Action Plan) -->
-<div class="modal-backdrop" id="nsTaskAcceptModal" onclick="if(event.target===this)window.nsTasksModule?.closeAcceptModal?.()">
-  <div class="modal ns-task-clean-modal" style="max-width:540px;width:calc(100% - 24px)">
+<div class="modal-backdrop ns-task-submodal-backdrop" id="nsTaskAcceptModal" onclick="if(event.target===this)window.nsTasksModule?.closeAcceptModal?.()">
+  <div class="modal ns-task-clean-modal" style="max-width:560px;width:calc(100% - 28px)">
     <div class="modal-head ns-task-modal-head">
-      <div>
+      <div style="min-width:0;flex:1">
         <h2 style="margin:0">✅ Accept Task &amp; Commit Plan</h2>
         <div class="ns-tk-head-sub" id="nsTaskAcceptSub">Specify when and how you will complete this task. All involved users will be notified.</div>
       </div>
-      <button class="close" type="button" onclick="window.nsTasksModule?.closeAcceptModal?.()">×</button>
+      <button class="close ns-tk-close-lg" type="button" aria-label="Close modal" onclick="window.nsTasksModule?.closeAcceptModal?.()">×</button>
     </div>
-    <form id="nsTaskAcceptForm" style="padding:16px 20px">
+    <form id="nsTaskAcceptForm" class="ns-tk-clean-form">
       <input type="hidden" id="nsTaskAcceptId">
-      <div class="form-grid" style="grid-template-columns:1fr;gap:12px">
+      <div class="form-grid ns-tk-single-col">
         <div class="field">
           <label>Planned Completion Date &amp; Time (When will it be done?) *</label>
           <input type="datetime-local" id="nsTaskAcceptDue" required>
@@ -2395,7 +2395,7 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
           <textarea id="nsTaskAcceptPlan" rows="4" required minlength="3" maxlength="2000" placeholder="Explain clearly what steps you will take, deliverables, and any dependencies..."></textarea>
         </div>
       </div>
-      <div class="modal-foot" style="padding:14px 0 0">
+      <div class="modal-foot ns-tk-clean-foot">
         <button type="button" class="btn" onclick="window.nsTasksModule?.closeAcceptModal?.()">Cancel</button>
         <button type="submit" class="btn primary" id="nsTaskAcceptSubmitBtn" style="background:linear-gradient(135deg,#059669,#10b981);border:none">✅ Confirm Acceptance</button>
       </div>
@@ -2459,33 +2459,33 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 </div>
 
 <!-- DECLINE / REASSIGN (FORWARD) MODAL -->
-<div class="modal-backdrop" id="nsTaskHandoffModal" onclick="if(event.target===this)window.nsTasksModule?.closeHandoffModal?.()">
-  <div class="modal" style="max-width:540px;width:calc(100% - 24px)">
-    <div class="modal-head" id="nsTaskHandoffHead">
-      <div>
+<div class="modal-backdrop ns-task-submodal-backdrop" id="nsTaskHandoffModal" onclick="if(event.target===this)window.nsTasksModule?.closeHandoffModal?.()">
+  <div class="modal ns-task-clean-modal" style="max-width:560px;width:calc(100% - 28px)">
+    <div class="modal-head ns-task-modal-head" id="nsTaskHandoffHead">
+      <div style="min-width:0;flex:1">
         <h2 id="nsTaskHandoffTitle" style="margin:0">↪️ Forward / Reassign Task</h2>
-        <div class="form-note" id="nsTaskHandoffSub">Everyone in the delegation chain will continue receiving live notifications.</div>
+        <div class="ns-tk-head-sub" id="nsTaskHandoffSub">Everyone in the delegation chain will continue receiving live notifications.</div>
       </div>
-      <button class="close" type="button" onclick="window.nsTasksModule?.closeHandoffModal?.()">×</button>
+      <button class="close ns-tk-close-lg" type="button" aria-label="Close modal" onclick="window.nsTasksModule?.closeHandoffModal?.()">×</button>
     </div>
-    <form id="nsTaskHandoffForm" style="padding:16px 18px">
+    <form id="nsTaskHandoffForm" class="ns-tk-clean-form">
       <input type="hidden" id="nsTaskHandoffId">
       <input type="hidden" id="nsTaskHandoffMode" value="reassign">
-      <div class="form-grid" style="grid-template-columns:1fr;gap:12px">
+      <div class="form-grid ns-tk-single-col">
         <div class="field" id="nsTaskHandoffUserWrap">
-          <label>Forward to Colleague</label>
+          <label for="nsTaskHandoffUser">Forward to Colleague</label>
           <select id="nsTaskHandoffUser"><option value="">— Optional: assign to specific user —</option></select>
         </div>
         <div class="field" id="nsTaskHandoffDeptWrap">
-          <label>Forward to Department</label>
+          <label for="nsTaskHandoffDept">Forward to Department</label>
           <select id="nsTaskHandoffDept"><option value="">— Optional: assign to whole department —</option></select>
         </div>
         <div class="field">
-          <label id="nsTaskHandoffNoteLabel">Handoff Note / Reason *</label>
+          <label id="nsTaskHandoffNoteLabel" for="nsTaskHandoffNote">Handoff Note / Reason *</label>
           <textarea id="nsTaskHandoffNote" rows="3" maxlength="1000" placeholder="Add context or reason..."></textarea>
         </div>
       </div>
-      <div class="modal-foot" style="padding:14px 0 0">
+      <div class="modal-foot ns-tk-clean-foot">
         <button type="button" class="btn" onclick="window.nsTasksModule?.closeHandoffModal?.()">Cancel</button>
         <button type="submit" class="btn primary" id="nsTaskHandoffSubmitBtn">↪️ Confirm</button>
       </div>
@@ -2494,15 +2494,15 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 </div>
 
 <!-- TASK DETAIL, COLLABORATION, SHARE & ATTACHMENTS DRAWER MODAL -->
-<div class="modal-backdrop" id="nsTaskDetailModal" onclick="if(event.target===this)window.nsTasksModule?.closeDetailModal?.()">
+<div class="modal-backdrop ns-task-detail-backdrop" id="nsTaskDetailModal" onclick="if(event.target===this)window.nsTasksModule?.closeDetailModal?.()">
   <div class="modal ns-task-detail-box">
     <div class="modal-head ns-task-detail-head" id="nsTaskDetailHead">
-      <div style="min-width:0;flex:1">
+      <div class="ns-tk-det-head-main">
         <div id="nsTaskDetailBadges" class="ns-tk-det-badges"></div>
-        <h2 id="nsTaskDetailTitle" style="margin:6px 0 2px;word-break:break-word">Task Details</h2>
+        <h2 id="nsTaskDetailTitle">Task Details</h2>
         <div id="nsTaskDetailMeta" class="ns-tk-det-meta"></div>
       </div>
-      <button class="close" type="button" onclick="window.nsTasksModule?.closeDetailModal?.()">×</button>
+      <button class="close ns-tk-close-lg" type="button" aria-label="Close task details" onclick="window.nsTasksModule?.closeDetailModal?.()">×</button>
     </div>
     <div class="ns-tk-detail-body" id="nsTaskDetailBody"></div>
   </div>
@@ -30737,25 +30737,74 @@ let lastPulseGatepassRev = '';
 .ns-tk-act-done{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
 .ns-tk-act-done:hover{background:#d1fae5;color:#065f46}
 
-/* Modals & Form Controls — Clean Native Header (No Blue Rectangular Bar / No Double Scrollbar) */
+/* Modals & Form Controls — Clean Native Header, Zero Horizontal Cutoff, Proper Modal Stacking */
+#nsTaskOversightModal{z-index:1050}
+#nsTaskDetailModal,.ns-task-detail-backdrop{z-index:1060}
+#nsTaskModal{z-index:1085}
+#nsTaskAcceptModal,#nsTaskHandoffModal,.ns-task-submodal-backdrop{z-index:1095}
 .ns-task-modal-box,.ns-task-clean-modal,.ns-task-detail-box,.ns-task-oversight-box{
-  padding:0!important;overflow:hidden!important;display:flex;flex-direction:column;
+  padding:0!important;overflow:hidden!important;display:flex;flex-direction:column;border-radius:18px!important;
 }
-.ns-task-modal-box{max-width:780px;width:calc(100% - 24px);max-height:92vh}
+.ns-task-modal-box{max-width:780px;width:calc(100% - 28px);max-height:92vh}
+.ns-task-clean-modal{max-height:90vh;box-sizing:border-box}
 .ns-task-modal-head{
-  padding:16px 20px!important;background:#ffffff;color:#0f172a;
+  padding:20px 24px 16px!important;background:#ffffff;color:#0f172a;
   border-bottom:1px solid #e2e8f0;margin:0!important;flex-shrink:0;
+  display:flex!important;align-items:flex-start!important;justify-content:space-between!important;gap:16px!important;
 }
-.ns-task-modal-head h2{color:#0f172a;font-size:18px;font-weight:800}
-.ns-task-modal-head .close{color:#475569;background:#f1f5f9;border-radius:10px}
-.ns-task-modal-head .close:hover{background:#e2e8f0;color:#0f172a}
+.ns-task-modal-head h2{color:#0f172a;font-size:18.5px;line-height:1.3;font-weight:800;margin:0}
+.ns-task-modal-head .close,.ns-task-detail-head .close,.ns-tk-close-lg{
+  width:38px!important;height:38px!important;min-width:38px!important;padding:0!important;
+  display:inline-flex!important;align-items:center!important;justify-content:center!important;
+  font-size:22px!important;line-height:1!important;font-weight:600!important;
+  color:#334155!important;background:#f1f5f9!important;border:1px solid #cbd5e1!important;
+  border-radius:11px!important;cursor:pointer;flex-shrink:0;transition:all .15s ease;
+}
+.ns-task-modal-head .close:hover,.ns-task-detail-head .close:hover,.ns-tk-close-lg:hover{
+  background:#fee2e2!important;border-color:#fca5a5!important;color:#dc2626!important;
+}
+.ns-tk-clean-form{
+  padding:20px 24px 22px;overflow-y:auto;overflow-x:hidden;flex:1;min-height:0;box-sizing:border-box;
+}
+.ns-tk-single-col{
+  display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:14px!important;width:100%!important;box-sizing:border-box;
+}
+.ns-tk-single-col .field{min-width:0!important;width:100%!important;box-sizing:border-box}
+.ns-task-clean-modal select,.ns-task-clean-modal input,.ns-task-clean-modal textarea{
+  width:100%!important;max-width:100%!important;min-width:0!important;box-sizing:border-box!important;
+  border-radius:10px;border:1.5px solid #cbd5e1;padding:9px 12px;font-size:13px;background:#fff;color:#0f172a;
+}
+.ns-task-clean-modal select{text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.ns-task-clean-modal select:focus,.ns-task-clean-modal input:focus,.ns-task-clean-modal textarea:focus{
+  outline:none;border-color:#4f46e5;box-shadow:0 0 0 3px rgba(79,70,229,.14);
+}
+.ns-tk-clean-foot{
+  display:flex!important;justify-content:flex-end!important;align-items:center!important;gap:10px!important;
+  padding:16px 0 0!important;margin-top:16px!important;border-top:1px solid #e2e8f0!important;
+}
+html[data-theme="dark"] .ns-task-clean-modal select,
+html[data-theme="dark"] .ns-task-clean-modal input,
+html[data-theme="dark"] .ns-task-clean-modal textarea{
+  background:#0b1220;border-color:#334155;color:#f1f5f9;
+}
+html[data-theme="dark"] .ns-task-modal-head .close,
+html[data-theme="dark"] .ns-task-detail-head .close,
+html[data-theme="dark"] .ns-tk-close-lg{
+  background:#1e293b!important;border-color:#475569!important;color:#e2e8f0!important;
+}
+html[data-theme="dark"] .ns-task-modal-head .close:hover,
+html[data-theme="dark"] .ns-task-detail-head .close:hover,
+html[data-theme="dark"] .ns-tk-close-lg:hover{
+  background:rgba(220,38,38,.22)!important;border-color:rgba(248,113,113,.5)!important;color:#fca5a5!important;
+}
+html[data-theme="dark"] .ns-tk-clean-foot{border-top-color:#1e293b!important}
 .ns-tk-head-ico{
   width:38px;height:38px;border-radius:11px;background:#eef2ff;color:#4f46e5;border:1px solid #c7d2fe;
   display:inline-flex;align-items:center;justify-content:center;font-size:19px;flex-shrink:0;
 }
-.ns-tk-head-sub{font-size:11.5px;color:#64748b;margin-top:2px}
-.ns-tk-form-body{padding:16px 20px;overflow-y:auto;flex:1;min-height:0}
-.ns-task-modal-foot{padding:12px 20px!important;border-top:1px solid #e2e8f0;margin:0!important;background:#f8fafc;flex-shrink:0}
+.ns-tk-head-sub{font-size:12px;color:#64748b;margin-top:4px;line-height:1.45}
+.ns-tk-form-body{padding:18px 24px;overflow-y:auto;overflow-x:hidden;flex:1;min-height:0}
+.ns-task-modal-foot{padding:14px 24px!important;border-top:1px solid #e2e8f0;margin:0!important;background:#f8fafc;flex-shrink:0}
 
 /* Smart Google-Style Recent Top-5 + Autocomplete */
 .ns-tk-recent-strip{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:7px}
@@ -30898,14 +30947,29 @@ let lastPulseGatepassRev = '';
 .ns-tk-file-chip img{width:28px;height:28px;border-radius:6px;object-fit:cover;border:1px solid #e2e8f0}
 .ns-tk-file-chip button{border:none;background:none;color:#dc2626;font-weight:800;cursor:pointer;padding:0 3px}
 
-/* Detail Modal */
-.ns-task-detail-box{max-width:860px;width:calc(100% - 24px);max-height:92vh;display:flex;flex-direction:column}
-.ns-task-detail-head{background:linear-gradient(135deg,#f8fafc 0%,#eef2ff 100%);border-bottom:1px solid #dbe4ef;border-radius:14px 14px 0 0}
-.ns-tk-det-badges{display:flex;flex-wrap:wrap;gap:6px}
-.ns-tk-det-meta{font-size:11.5px;color:#64748b;font-weight:600}
-.ns-tk-detail-body{padding:16px 18px;overflow-y:auto;max-height:calc(92vh - 110px);display:flex;flex-direction:column;gap:14px}
-.ns-tk-det-sec{border:1px solid #e2e8f0;border-radius:13px;padding:13px 15px;background:#fff}
-.ns-tk-det-sec h4{margin:0 0 9px;font:800 12.5px/1.2 Manrope,system-ui,sans-serif;color:#1e293b;display:flex;align-items:center;justify-content:space-between;gap:8px}
+/* Detail Modal — Roomy Top Header & Balanced Vertical/Horizontal Spacing */
+.ns-task-detail-box{max-width:860px;width:calc(100% - 28px);max-height:92vh;display:flex;flex-direction:column}
+.ns-task-detail-head{
+  padding:22px 24px 18px!important;margin:0!important;
+  background:linear-gradient(135deg,#f8fafc 0%,#eef2ff 100%);
+  border-bottom:1px solid #dbe4ef;border-radius:18px 18px 0 0;
+  display:flex!important;align-items:flex-start!important;justify-content:space-between!important;gap:16px!important;
+  flex-shrink:0;
+}
+.ns-tk-det-head-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:8px}
+#nsTaskDetailTitle{margin:0!important;font:800 21px/1.28 Manrope,system-ui,sans-serif;color:#0f172a;word-break:break-word}
+html[data-theme="dark"] #nsTaskDetailTitle{color:#f8fafc}
+.ns-tk-det-badges{display:flex;flex-wrap:wrap;gap:7px;align-items:center}
+.ns-tk-det-meta{font-size:12.5px;line-height:1.45;color:#475569;font-weight:600}
+html[data-theme="dark"] .ns-tk-det-meta{color:#94a3b8}
+.ns-tk-detail-body{padding:20px 24px 24px;overflow-y:auto;overflow-x:hidden;flex:1;min-height:0;display:flex;flex-direction:column;gap:16px}
+.ns-tk-det-sec{border:1px solid #e2e8f0;border-radius:14px;padding:16px 18px;background:#fff}
+.ns-tk-det-sec h4{margin:0 0 10px;font:800 13px/1.25 Manrope,system-ui,sans-serif;color:#1e293b;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ns-tk-delegated-pill{
+  display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:10px;
+  background:#f5f3ff;border:1px solid #ddd6fe;color:#5b21b6;font-size:12px;font-weight:700;
+}
+html[data-theme="dark"] .ns-tk-delegated-pill{background:rgba(139,92,246,.18);border-color:rgba(167,139,250,.35);color:#ddd6fe}
 .ns-tk-att-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;margin-top:8px}
 .ns-tk-att-card{
   border:1px solid #e2e8f0;border-radius:11px;padding:8px;background:#f8fafc;
@@ -31284,12 +31348,26 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     });
   }
 
+  function isCurrentTaskHolder(t){
+    if(!t) return false;
+    const myU = String(state.me.username || '').trim().toLowerCase();
+    const asgU = String(t.assigneeUsername || '').trim().toLowerCase();
+    const crU = String(t.creatorUsername || '').trim().toLowerCase();
+    // If assigned to a specific user, ONLY that user currently holds/acts on the task!
+    if(asgU) return Boolean(myU && asgU === myU);
+    // Open department task (no individual assignee yet): members of target dept can act
+    if(t.targetDepartment && deptMatchesLocal(state.me.dept, t.targetDepartment)) return true;
+    // Unassigned personal task falls back to creator
+    return Boolean(!t.targetDepartment && myU && crU === myU);
+  }
+
   function statusBadgeHtml(t){
     const st = String(t.status || 'Pending');
     if(st === 'Awaiting Acceptance') return `<span class="ns-tk-pill ns-tk-pill-st-await">⏳ Awaiting Acceptance</span>`;
     if(st === 'In progress') return `<span class="ns-tk-pill ns-tk-pill-st-prog">⚡ In Progress</span>`;
     if(st === 'Completed') return `<span class="ns-tk-pill ns-tk-pill-st-done">✅ Completed</span>`;
     if(st === 'Declined') return `<span class="ns-tk-pill ns-tk-pill-st-dec">❌ Declined</span>`;
+    if(t.acceptanceStatus === 'returned' || t.returnedToCreator) return `<span class="ns-tk-pill ns-tk-pill-st-dec">↩️ Returned (Declined)</span>`;
     return `<span class="ns-tk-pill ns-tk-pill-st-pend">● Pending</span>`;
   }
 
@@ -31346,16 +31424,18 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
       commitBox = `<div class="ns-tk-commit-box ns-tk-commit-ok"><b>✅ Accepted by ${esc(t.acceptedByName || t.assigneeName)} · ETA: ${esc(fmtDt(t.committedDueAt))}</b><div>${esc((t.acceptancePlan || '').slice(0, 140))}${(t.acceptancePlan || '').length > 140 ? '…' : ''}</div></div>`;
     } else if(t.acceptanceStatus === 'pending' && t.status !== 'Completed'){
       commitBox = `<div class="ns-tk-commit-box ns-tk-commit-wait"><b>${awaitMe ? '📩 Action Needed: Accept (enter ETA & plan), Decline or Forward' : '⏳ Awaiting acceptance from ' + esc(t.assigneeName || (t.targetDepartment + ' Dept'))}</b></div>`;
-    } else if(t.acceptanceStatus === 'declined'){
-      commitBox = `<div class="ns-tk-commit-box ns-tk-commit-dec"><b>❌ Declined by ${esc(t.declinedByName || 'User')}</b><div>Reason: ${esc((t.declineReason || '').slice(0, 140))}</div></div>`;
+    } else if(t.acceptanceStatus === 'returned' || t.returnedToCreator || t.acceptanceStatus === 'declined'){
+      commitBox = `<div class="ns-tk-commit-box ns-tk-commit-dec"><b>↩️ Declined by ${esc(t.declinedByName || 'User')} · Returned to ${esc(t.creatorName || 'Creator')}</b><div>Reason: ${esc((t.declineReason || '').slice(0, 140))}</div></div>`;
     }
 
     const remLbl = Number(t.reminderIntervalMins || 0) > 0
       ? (t.reminderIntervalMins >= 1440 ? 'Daily' : (t.reminderIntervalMins >= 60 ? (t.reminderIntervalMins/60)+'h' : t.reminderIntervalMins+'m'))
       : 'Off';
 
-    const showAcceptBtns = writable && t.status !== 'Completed' && t.acceptanceStatus === 'pending' && (awaitMe || state.me.isAdmin);
-    const canForward = writable && t.status !== 'Completed';
+    const isHolder = isCurrentTaskHolder(t);
+    const showAcceptBtns = writable && t.status !== 'Completed' && t.acceptanceStatus === 'pending' && awaitMe;
+    const canForward = writable && t.status !== 'Completed' && (isHolder || awaitMe);
+    const canComplete = writable && isHolder && (t.acceptanceStatus !== 'pending' || t.status === 'Completed');
 
     return `<article class="ns-tk-card ${prioCls}${doneCls}${awaitCls}" data-task-id="${esc(t.id)}" style="animation-delay:${Math.min(idx * 25, 180)}ms">
       <div class="ns-tk-card-top">
@@ -31388,7 +31468,8 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
       <div class="ns-tk-actions">
         ${showAcceptBtns ? `<button type="button" class="ns-tk-act-btn ns-tk-act-accept" onclick="window.nsTasksModule.openAcceptModal('${tidJs}')">✅ Accept</button><button type="button" class="ns-tk-act-btn ns-tk-act-decline" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','decline')">❌ Decline</button>` : ''}
         ${canForward ? `<button type="button" class="ns-tk-act-btn ns-tk-act-forward" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','reassign')">↪️ Reassign</button>` : ''}
-        ${writable ? `<button type="button" class="ns-tk-act-btn ns-tk-act-done" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺ Reopen' : '✓ Complete'}</button>` : ''}
+        ${canComplete ? `<button type="button" class="ns-tk-act-btn ns-tk-act-done" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺ Reopen' : '✓ Complete'}</button>` : ''}
+        ${(!showAcceptBtns && !canForward && !canComplete && t.status !== 'Completed') ? `<span class="ticket-meta" style="font-weight:700">📤 With ${esc(t.assigneeName || (t.targetDepartment ? t.targetDepartment + ' Dept' : 'Assignee'))}</span>` : ''}
         <button type="button" class="ns-tk-act-btn ns-tasks-read-allow" style="margin-left:auto" onclick="window.nsTasksModule.openTaskDetail('${tidJs}')">📂 Details</button>
       </div>
     </article>`;
@@ -31403,6 +31484,8 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
         const chk = Array.isArray(t.checklist) ? t.checklist : [];
         const chkDone = chk.filter(x => x.done).length;
         const awaitMe = isAwaitingMyAccept(t);
+        const isHolder = isCurrentTaskHolder(t);
+        const canComplete = writable && isHolder && (t.acceptanceStatus !== 'pending' || t.status === 'Completed');
         return `<tr data-task-id="${esc(t.id)}">
           <td style="white-space:normal;min-width:200px"><b style="cursor:pointer" onclick="window.nsTasksModule.openTaskDetail('${tidJs}')">${esc(t.title)}</b><div class="ticket-meta">${esc(t.id)} · ${esc(t.priority)}${t.linkedTicketId ? ' · 🎫 ' + esc(t.linkedTicketId) : ''}</div></td>
           <td>${cadenceBadgeHtml(t)} ${workModeBadgeHtml(t)}</td>
@@ -31411,8 +31494,8 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
           <td>${statusBadgeHtml(t)}</td>
           <td>📎 ${(t.attachments||[]).length} · ☑ ${chkDone}/${chk.length}</td>
           <td style="white-space:nowrap">
-            ${(writable && t.acceptanceStatus === 'pending' && (awaitMe || state.me.isAdmin)) ? `<button type="button" class="ns-tk-act-btn ns-tk-act-accept" onclick="window.nsTasksModule.openAcceptModal('${tidJs}')">✅ Accept</button> ` : ''}
-            ${writable ? `<button type="button" class="ns-tk-act-btn ns-tk-act-done" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺' : '✓'}</button> ` : ''}
+            ${(writable && t.status !== 'Completed' && t.acceptanceStatus === 'pending' && awaitMe) ? `<button type="button" class="ns-tk-act-btn ns-tk-act-accept" onclick="window.nsTasksModule.openAcceptModal('${tidJs}')">✅ Accept</button> ` : ''}
+            ${canComplete ? `<button type="button" class="ns-tk-act-btn ns-tk-act-done" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺' : '✓'}</button> ` : ''}
             <button type="button" class="ns-tk-act-btn ns-tasks-read-allow" onclick="window.nsTasksModule.openTaskDetail('${tidJs}')">📂 Open</button>
           </td>
         </tr>`;
@@ -31986,9 +32069,13 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     document.getElementById('nsTaskHandoffNote').value = '';
     document.getElementById('nsTaskHandoffSubmitBtn').textContent = isDecline ? '❌ Confirm Decline' : '↪️ Forward Task';
 
+    if(mode === 'decline'){
+      document.getElementById('nsTaskHandoffSub').textContent = 'State why this task cannot be accepted — it will be returned back to the original creator with your reason.';
+    }
     if(!isDecline){
+      const myU = String(state.me.username || '').trim().toLowerCase();
       document.getElementById('nsTaskHandoffUser').innerHTML = '<option value="">— Optional: pick colleague —</option>' +
-        state.people.map(p => `<option value="${esc(p.username)}">${esc(p.name)}${p.dept ? ' · ' + esc(p.dept) : ''} (@${esc(p.username)})</option>`).join('');
+        state.people.filter(p => String(p.username || '').toLowerCase() !== myU).map(p => `<option value="${esc(p.username)}">${esc(p.name)}${p.dept ? ' · ' + esc(p.dept) : ''} (@${esc(p.username)})</option>`).join('');
       document.getElementById('nsTaskHandoffDept').innerHTML = '<option value="">— Optional: pick department —</option>' +
         state.departments.map(d => `<option value="${esc(d)}">${esc(d)}</option>`).join('');
     }
@@ -32009,7 +32096,7 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
         await api(`/api/tasks/${encodeURIComponent(id)}/decline`, {
           method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ reason: note })
         });
-        toast(`❌ Task ${id} declined — creator notified.`);
+        toast(`↩️ Task ${id} declined & returned to original creator.`);
       } else {
         const toUsername = document.getElementById('nsTaskHandoffUser').value;
         const toDepartment = document.getElementById('nsTaskHandoffDept').value;
@@ -32159,24 +32246,32 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
       </div>`;
     } else if(t.acceptanceStatus === 'pending' && t.status !== 'Completed'){
       commitSection = `<div class="ns-tk-commit-box ns-tk-commit-wait">
-        <b>⏳ Pending Formal Acceptance</b>
-        <div style="margin-top:3px">Assignee must accept with Planned Completion Date/Time &amp; Execution Plan, decline with a reason, or forward to the right colleague/department.</div>
+        <b>${awaitMe ? '📩 Action Needed: Accept, Decline or Forward' : '⏳ Awaiting Formal Acceptance from ' + esc(t.assigneeName || (t.targetDepartment ? t.targetDepartment + ' Dept' : 'Assignee'))}</b>
+        <div style="margin-top:3px">${awaitMe ? 'Accept with Planned Completion Date/Time & Execution Plan, decline to return to creator, or forward to another colleague/department.' : 'If accepted, it stays in their active queue. If declined, it automatically returns back to ' + esc(t.creatorName || 'the original creator') + '.'}</div>
       </div>`;
-    } else if(t.acceptanceStatus === 'declined'){
+    } else if(t.acceptanceStatus === 'returned' || t.returnedToCreator || t.acceptanceStatus === 'declined'){
       commitSection = `<div class="ns-tk-commit-box ns-tk-commit-dec">
-        <b>❌ Declined by ${esc(t.declinedByName)} on ${esc(fmtDt(t.declinedAt))}</b>
+        <b>↩️ Declined by ${esc(t.declinedByName)} on ${esc(fmtDt(t.declinedAt))} · Returned to ${esc(t.creatorName || 'Original Creator')}</b>
         <div style="margin-top:4px"><b>Reason:</b> ${esc(t.declineReason)}</div>
       </div>`;
     }
 
-    const actionBar = `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-      ${(writable && t.status !== 'Completed' && t.acceptanceStatus === 'pending' && (awaitMe || state.me.isAdmin)) ? `
+    const isHolder = isCurrentTaskHolder(t);
+    const showDetAccept = writable && t.status !== 'Completed' && t.acceptanceStatus === 'pending' && awaitMe;
+    const canDetForward = writable && t.status !== 'Completed' && (isHolder || awaitMe);
+    const canDetComplete = writable && isHolder && (t.acceptanceStatus !== 'pending' || t.status === 'Completed');
+    const canDetEdit = writable && isHolder;
+    const holderLabel = t.assigneeName || (t.targetDepartment ? t.targetDepartment + ' Dept' : 'Assignee');
+
+    const actionBar = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+      ${showDetAccept ? `
         <button type="button" class="btn primary" style="background:linear-gradient(135deg,#059669,#10b981);border:none" onclick="window.nsTasksModule.openAcceptModal('${tidJs}')">✅ Accept &amp; Commit ETA</button>
-        <button type="button" class="btn danger" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','decline')">❌ Decline</button>
+        <button type="button" class="btn danger" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','decline')">❌ Decline &amp; Return</button>
       ` : ''}
-      ${(writable && t.status !== 'Completed') ? `<button type="button" class="btn" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','reassign')">↪️ Forward / Reassign</button>` : ''}
-      ${writable ? `<button type="button" class="btn" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺ Reopen Task' : '🏆 Mark Completed'}</button>` : ''}
-      ${writable ? `<button type="button" class="btn" onclick="window.nsTasksModule.openEditModal('${tidJs}')">✏️ Edit</button>` : ''}
+      ${canDetForward ? `<button type="button" class="btn" onclick="window.nsTasksModule.openHandoffModal('${tidJs}','reassign')">↪️ Forward / Reassign</button>` : ''}
+      ${canDetComplete ? `<button type="button" class="btn" onclick="window.nsTasksModule.toggleComplete('${tidJs}')">${t.status === 'Completed' ? '↺ Reopen Task' : '🏆 Mark Completed'}</button>` : ''}
+      ${canDetEdit ? `<button type="button" class="btn" onclick="window.nsTasksModule.openEditModal('${tidJs}')">✏️ Edit</button>` : ''}
+      ${(!showDetAccept && !canDetForward && !canDetComplete && t.status !== 'Completed') ? `<span class="ns-tk-delegated-pill">📤 Delegated to ${esc(holderLabel)} · ${t.acceptanceStatus === 'pending' ? 'Awaiting their Accept / Decline' : 'In their active queue'}</span>` : ''}
       ${(writable && isCreatorOrAdmin) ? `<button type="button" class="btn danger" style="margin-left:auto" onclick="window.nsTasksModule.deleteTask('${tidJs}')">🗑 Delete</button>` : ''}
     </div>`;
 
