@@ -33454,8 +33454,8 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
 #view-ad .ns-ad-kpi-val{font:800 24px/1.15 Manrope,system-ui,sans-serif;color:#0f172a;margin:5px 0 3px;letter-spacing:-.02em}
 #view-ad .ns-ad-kpi-sub{font-size:11px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
-/* Clean Split Workbench */
-#view-ad .ns-ad-workbench{display:grid;grid-template-columns:246px minmax(0,1fr);gap:14px;align-items:start}
+/* Clean Split Workbench — Wider Left Directory/OU Pane (~1.1in wider) */
+#view-ad .ns-ad-workbench{display:grid;grid-template-columns:clamp(305px,24.5vw,352px) minmax(0,1fr);gap:14px;align-items:start}
 #view-ad .ns-ad-tree-pane{padding:14px 12px;border-radius:15px;border:1px solid #e5eaf0;box-shadow:0 1px 3px rgba(15,23,42,.03);position:sticky;top:14px}
 #view-ad .ns-ad-tree-section-lbl{font-size:10px;font-weight:800;letter-spacing:.08em;color:#64748b;margin:0 0 7px 6px;text-transform:uppercase}
 #view-ad .ns-ad-nav-list{display:flex;flex-direction:column;gap:2.5px;margin-bottom:12px}
@@ -33497,24 +33497,61 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
 #view-ad .ns-ad-main-body{min-width:0}
 #view-ad .ns-ad-main-body .table-wrap{max-height:560px;overflow:auto;border:1px solid #eef2f6;border-radius:12px}
 #view-ad .ns-ad-main-body table{border-collapse:collapse;width:100%}
-#view-ad .ns-ad-main-body table thead th{position:sticky;top:0;z-index:2;background:#f8fafc;color:#64748b;font-size:10.5px;font-weight:800;letter-spacing:.06em;padding:9px 9px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
-#view-ad .ns-ad-main-body table tbody td{padding:9px 9px;vertical-align:middle;white-space:normal;border-bottom:1px solid #f1f5f9}
+#view-ad .ns-ad-main-body table thead th{position:sticky;top:0;z-index:2;background:#f8fafc;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.05em;padding:8px 8px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+#view-ad .ns-ad-main-body table thead th.ns-ad-th-act{text-align:right;width:48px;position:sticky;right:0;z-index:3;background:#f8fafc}
+#view-ad .ns-ad-main-body table tbody td{padding:7.5px 8px;vertical-align:middle;white-space:normal;border-bottom:1px solid #f1f5f9}
+#view-ad .ns-ad-main-body table tbody td.ns-ad-td-act{text-align:right;white-space:nowrap;position:sticky;right:0;background:#fff}
 #view-ad .ns-ad-main-body table tbody tr:last-child td{border-bottom:0}
 #view-ad .ns-ad-main-body table tbody tr:hover td{background:#f8fafc}
+#view-ad .ns-ad-main-body table tbody tr:hover td.ns-ad-td-act{background:#f8fafc}
 
-/* User / Group / Computer Rows */
-#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:8px;min-width:0;max-width:205px}
-#view-ad .ns-ad-avatar{width:32px;height:32px;border-radius:9px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:11.5px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
+/* User / Group / Computer Rows — Crisp Single-Line-First Layout (ZERO horizontal overflow) */
+#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:8px;min-width:0;max-width:175px}
+#view-ad .ns-ad-avatar{width:28px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:10.5px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
 #view-ad .ns-ad-avatar.dis{background:linear-gradient(135deg,#64748b,#94a3b8)}
 #view-ad .ns-ad-avatar.lck{background:linear-gradient(135deg,#e11d48,#f97316)}
-#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:12.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#view-ad .ns-ad-u-meta{font-size:11px;color:#64748b;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
-#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:11px}
-#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:12px;line-height:1.3}
-#view-ad .ns-ad-row-acts{display:inline-flex;flex-wrap:nowrap;gap:3px;align-items:center}
-#view-ad .ns-ad-act-btn{border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:7px;padding:3.5px 6px;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;transition:background .13s,border-color .13s,color .13s}
+#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:12px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:138px}
+#view-ad .ns-ad-u-meta{font-size:10.5px;color:#64748b;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:162px}
+#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:162px}
+#view-ad .ns-ad-dept-inline{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;white-space:nowrap;max-width:195px}
+#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:128px}
+#view-ad .ns-ad-status-inline{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap}
+#view-ad .ns-ad-main-body .ns-ad-pill{padding:2px 6px;font-size:10px}
+#view-ad .ns-ad-row-acts{display:inline-flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:flex-end}
+#view-ad .ns-ad-act-btn{border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:7px;padding:2.5px 6px;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;transition:background .13s,border-color .13s,color .13s}
 #view-ad .ns-ad-act-btn:hover{background:#f1f5f9;border-color:#94a3b8;color:#0f172a}
-#view-ad .ns-ad-act-btn.ico-only{padding:3.5px 5px}
+#view-ad .ns-ad-act-btn.ico-only{padding:3px 5px}
+#view-ad .ns-ad-gear-btn{width:30px;height:28px;padding:0;border-radius:8px;border:1px solid #e2e8f0;background:#fff;color:#475569;font-size:14.5px;line-height:1;display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:background .14s,border-color .14s,color .14s,box-shadow .14s,transform .14s}
+#view-ad .ns-ad-gear-btn:hover,#view-ad .ns-ad-gear-btn.open{background:#eef2ff;border-color:#818cf8;color:#4338ca;box-shadow:0 3px 10px rgba(79,70,229,.15)}
+#view-ad .ns-ad-gear-btn.open{transform:rotate(25deg)}
+
+/* Floating Single-Gear Row Action Popover Menu (position:fixed -> ZERO overflow clip!) */
+.ns-ad-act-menu{position:fixed;z-index:10060;min-width:224px;padding:6px;border-radius:13px;background:#fff;border:1px solid #e2e8f0;box-shadow:0 14px 36px rgba(15,23,42,.18),0 2px 6px rgba(15,23,42,.06);display:flex;flex-direction:column;gap:2px;animation:nsAdMenuIn .12s ease-out}
+.ns-ad-act-menu[hidden]{display:none!important}
+@keyframes nsAdMenuIn{from{opacity:0;transform:translateY(-4px) scale(.97)}to{opacity:1;transform:translateY(0) scale(1)}}
+.ns-ad-act-menu-hd{padding:6px 10px 7px;border-bottom:1px solid #f1f5f9;margin-bottom:3px}
+.ns-ad-act-menu-hd b{display:block;font-size:12.5px;font-weight:800;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px}
+.ns-ad-act-menu-hd small{display:block;font-size:11px;color:#64748b;font-family:ui-monospace,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:210px}
+.ns-ad-act-menu-item{display:flex;align-items:center;gap:9px;width:100%;padding:7.5px 10px;border:0;border-radius:8px;background:transparent;color:#1e293b;font-size:12.5px;font-weight:600;text-align:left;cursor:pointer;transition:background .12s,color .12s}
+.ns-ad-act-menu-item:hover{background:#f1f5f9;color:#0f172a}
+.ns-ad-act-menu-item.warn{color:#c2410c;background:#fff7ed}
+.ns-ad-act-menu-item.warn:hover{background:#ffedd5;color:#9a3412}
+.ns-ad-act-menu-item.danger{color:#dc2626}
+.ns-ad-act-menu-item.danger:hover{background:#fee2e2;color:#b91c1c}
+.ns-ad-act-menu-sep{height:1px;background:#f1f5f9;margin:4px 6px}
+html[data-theme="dark"] #view-ad .ns-ad-gear-btn{background:#172238;border-color:rgba(148,163,184,.24);color:#cbd5e1}
+html[data-theme="dark"] #view-ad .ns-ad-gear-btn:hover,html[data-theme="dark"] #view-ad .ns-ad-gear-btn.open{background:rgba(99,102,241,.24);border-color:#818cf8;color:#e0e7ff}
+html[data-theme="dark"] .ns-ad-act-menu{background:#11192c;border-color:rgba(148,163,184,.22);box-shadow:0 16px 40px rgba(0,0,0,.55)}
+html[data-theme="dark"] .ns-ad-act-menu-hd{border-bottom-color:rgba(148,163,184,.14)}
+html[data-theme="dark"] .ns-ad-act-menu-hd b{color:#f8fafc}
+html[data-theme="dark"] .ns-ad-act-menu-hd small{color:#94a3b8}
+html[data-theme="dark"] .ns-ad-act-menu-item{color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-act-menu-item:hover{background:rgba(148,163,184,.14);color:#fff}
+html[data-theme="dark"] .ns-ad-act-menu-item.warn{background:rgba(249,115,22,.16);color:#fdba74}
+html[data-theme="dark"] .ns-ad-act-menu-item.warn:hover{background:rgba(249,115,22,.26);color:#fed7aa}
+html[data-theme="dark"] .ns-ad-act-menu-item.danger{color:#fca5a5}
+html[data-theme="dark"] .ns-ad-act-menu-item.danger:hover{background:rgba(239,68,68,.2);color:#fecaca}
+html[data-theme="dark"] .ns-ad-act-menu-sep{background:rgba(148,163,184,.14)}
 #view-ad .ns-ad-act-btn.unlock{background:#fff7ed;border-color:#fdba74;color:#c2410c;font-weight:800}
 #view-ad .ns-ad-act-btn.danger:hover{background:#fee2e2;border-color:#fca5a5;color:#b91c1c}
 
@@ -33620,8 +33657,11 @@ html[data-theme="dark"] #view-ad .ns-ad-ghost-btn{background:#172238!important;b
 html[data-theme="dark"] #view-ad .ns-ad-ghost-btn:hover{background:#223152!important;border-color:rgba(129,140,248,.45)!important;color:#c7d2fe!important}
 html[data-theme="dark"] #view-ad .ns-ad-main-body .table-wrap{border-color:rgba(148,163,184,.16)}
 html[data-theme="dark"] #view-ad .ns-ad-main-body table thead th{background:#0d1526;color:#94a3b8;border-bottom-color:rgba(148,163,184,.18)}
+html[data-theme="dark"] #view-ad .ns-ad-main-body table thead th.ns-ad-th-act{background:#0d1526}
 html[data-theme="dark"] #view-ad .ns-ad-main-body table tbody td{border-bottom-color:rgba(148,163,184,.1)}
+html[data-theme="dark"] #view-ad .ns-ad-main-body table tbody td.ns-ad-td-act{background:#11192c}
 html[data-theme="dark"] #view-ad .ns-ad-main-body table tbody tr:hover td{background:rgba(148,163,184,.06)}
+html[data-theme="dark"] #view-ad .ns-ad-main-body table tbody tr:hover td.ns-ad-td-act{background:#18233a}
 html[data-theme="dark"] #view-ad .ns-ad-ico-btn,
 html[data-theme="dark"] #view-ad .ns-ad-act-btn{background:#172238;border-color:rgba(148,163,184,.22);color:#e2e8f0}
 html[data-theme="dark"] #view-ad .ns-ad-ico-btn:hover,
@@ -34235,32 +34275,29 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
         return;
       }
       body.innerHTML = `<div class="table-wrap"><table><thead><tr>
-        <th>USER</th><th>LOGON / UPN</th><th>DEPT · OU</th><th>GROUPS &amp; STATUS</th>${state.canWrite ? '<th>ACTIONS</th>' : ''}
+        <th>USER</th><th>LOGON / UPN</th><th>DEPT · OU</th><th>GROUPS &amp; STATUS</th>${state.canWrite ? '<th class="ns-ad-th-act">ACTION</th>' : ''}
       </tr></thead><tbody>` + rows.map(u => {
         const avCls = u.lockedOut ? 'lck' : (!u.enabled ? 'dis' : '');
         const grpNames = (u.memberOf || []).map(rdnVal);
         const dnEsc = escH(u.dn).replace(/'/g, "\\'");
         const effDept = userEffectiveDept(u);
         const isInferredDept = !u.department && !!u.effectiveDepartment;
+        const contactLine = u.mail || u.phone || '';
+        const roleLine = [u.title, u.office].filter(Boolean).join(' · ');
         const badges = [
           u.enabled ? '<span class="ns-ad-pill ok">● Enabled</span>' : '<span class="ns-ad-pill muted">⏸ Disabled</span>',
           u.lockedOut ? '<span class="ns-ad-pill err">🔒 Locked</span>' : '',
-          u.mustChangePassword ? '<span class="ns-ad-pill warn">🔑 Must Change Pwd</span>' : '',
-          u.passwordNeverExpires ? '<span class="ns-ad-pill info">∞ Never Exp</span>' : '',
-        ].filter(Boolean).join(' ');
+          u.mustChangePassword ? '<span class="ns-ad-pill warn" title="User must change password at next logon">🔑 Change Pwd</span>' : '',
+          u.passwordNeverExpires ? '<span class="ns-ad-pill info" title="Password never expires">∞</span>' : '',
+        ].filter(Boolean).join('');
         return `<tr>
-          <td><div class="ns-ad-u-cell"><span class="ns-ad-avatar ${avCls}">${escH(inits(u.displayName || u.samAccountName))}</span><div style="min-width:0"><div class="ns-ad-u-name">${escH(u.displayName || u.cn)}</div><div class="ns-ad-u-meta">${escH(u.mail || u.phone || '—')}</div></div></div></td>
-          <td><div class="ns-ad-mono" style="font-weight:700">${escH(u.samAccountName)}</div><div class="ns-ad-u-meta ns-ad-mono">${escH(u.upn || '')}</div></td>
-          <td><div class="ns-ad-dept-lbl" title="${escH(isInferredDept ? 'Mapped via AD Group / OU' : (effDept || 'No department'))}">${escH(effDept || '—')}</div>${[u.title, u.office].filter(Boolean).length ? `<div class="ns-ad-u-meta">${escH([u.title, u.office].filter(Boolean).join(' · '))}</div>` : ''}<div style="margin-top:3px"><span class="ns-ad-pill muted" title="${escH(u.parentDn)}">📁 ${escH(rdnVal(u.parentDn))}</span></div></td>
-          <td><div style="display:flex;flex-wrap:wrap;gap:4px;align-items:center">${badges}<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 6px;font-size:11px" title="${escH(grpNames.join(', ') || 'No groups')}" onclick="window.nsAdModule?.openUserGroupsModal?.('${dnEsc}')">🛡️ ${grpNames.length}</button></div></td>
-          ${state.canWrite ? `<td><div class="ns-ad-row-acts">
-            <button type="button" class="ns-ad-act-btn" title="Edit user properties" onclick="window.nsAdModule?.openUserModal?.('${dnEsc}')">✏️ Edit</button>
-            <button type="button" class="ns-ad-act-btn" title="Reset password" onclick="window.nsAdModule?.openPwdModal?.('${dnEsc}')">🔑 Pwd</button>
+          <td><div class="ns-ad-u-cell"><span class="ns-ad-avatar ${avCls}">${escH(inits(u.displayName || u.samAccountName))}</span><div style="min-width:0"><div class="ns-ad-u-name" title="${escH(u.displayName || u.cn)}">${escH(u.displayName || u.cn)}</div>${contactLine ? `<div class="ns-ad-u-meta" title="${escH(contactLine)}">${escH(contactLine)}</div>` : ''}</div></div></td>
+          <td><div class="ns-ad-mono" style="font-weight:700;white-space:nowrap">${escH(u.samAccountName)}</div>${u.upn ? `<div class="ns-ad-u-meta ns-ad-mono" title="${escH(u.upn)}">${escH(u.upn)}</div>` : ''}</td>
+          <td><div class="ns-ad-dept-inline"><span class="ns-ad-dept-lbl" title="${escH(isInferredDept ? 'Mapped via AD Group / OU' : (effDept || 'No department'))}">${escH(effDept || '—')}</span><span class="ns-ad-pill muted" title="${escH(u.parentDn)}">📁 ${escH(rdnVal(u.parentDn))}</span></div>${roleLine ? `<div class="ns-ad-u-meta" title="${escH(roleLine)}">${escH(roleLine)}</div>` : ''}</td>
+          <td><div class="ns-ad-status-inline">${badges}<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 6px;font-size:10.5px" title="${escH(grpNames.join(', ') || 'No groups — click to manage')}" onclick="window.nsAdModule?.openUserGroupsModal?.('${dnEsc}')">🛡️ ${grpNames.length}</button></div></td>
+          ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
             ${u.lockedOut ? `<button type="button" class="ns-ad-act-btn unlock" title="Unlock account" onclick="window.nsAdModule?.unlockUser?.('${dnEsc}')">🔓 Unlock</button>` : ''}
-            <button type="button" class="ns-ad-act-btn ico-only" title="${u.enabled?'Disable account':'Enable account'}" onclick="window.nsAdModule?.toggleUserStatus?.('${dnEsc}',${u.enabled?'false':'true'})">${u.enabled?'⏸':'▶'}</button>
-            <button type="button" class="ns-ad-act-btn ico-only" title="Move to another OU" onclick="window.nsAdModule?.openMoveModal?.('${dnEsc}','user')">📦</button>
-            <button type="button" class="ns-ad-act-btn ico-only" title="Copy user template" onclick="window.nsAdModule?.copyUser?.('${dnEsc}')">📋</button>
-            <button type="button" class="ns-ad-act-btn ico-only danger" title="Delete user from AD" onclick="window.nsAdModule?.deleteUser?.('${dnEsc}')">🗑</button>
+            <button type="button" class="ns-ad-gear-btn" title="Manage user (Edit, Password, Groups, Disable/Enable, Move OU, Copy, Delete)" aria-haspopup="true" aria-label="Manage ${escH(u.displayName || u.samAccountName)}" onclick="event.stopPropagation();window.nsAdModule?.openUserActionMenu?.(this,'${dnEsc}')">⚙</button>
           </div></td>` : ''}
         </tr>`;
       }).join('') + '</tbody></table></div>';
@@ -34334,19 +34371,17 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
         return;
       }
       body.innerHTML = `<div class="table-wrap"><table><thead><tr>
-        <th>COMPUTER</th><th>OPERATING SYSTEM</th><th>OU CONTAINER</th><th>STATUS</th><th>LAST LOGON</th>${state.canWrite ? '<th>ACTIONS</th>' : ''}
+        <th>COMPUTER</th><th>OPERATING SYSTEM</th><th>OU CONTAINER</th><th>STATUS</th><th>LAST LOGON</th>${state.canWrite ? '<th class="ns-ad-th-act">ACTION</th>' : ''}
       </tr></thead><tbody>` + rows.map(c => {
         const dnEsc = escH(c.dn).replace(/'/g, "\\'");
         return `<tr>
-          <td><div class="ns-ad-u-name">💻 ${escH(c.cn)}</div><div class="ns-ad-u-meta ns-ad-mono">${escH(c.dnsHostName || c.samAccountName || '')}</div></td>
-          <td><div>${escH(c.os || '—')}</div><div class="ns-ad-u-meta">${escH(c.osVersion || '')}</div></td>
+          <td><div class="ns-ad-u-name">💻 ${escH(c.cn)}</div>${(c.dnsHostName || c.samAccountName) ? `<div class="ns-ad-u-meta ns-ad-mono">${escH(c.dnsHostName || c.samAccountName)}</div>` : ''}</td>
+          <td><div>${escH(c.os || '—')}</div>${c.osVersion ? `<div class="ns-ad-u-meta">${escH(c.osVersion)}</div>` : ''}</td>
           <td><span class="ns-ad-pill muted">📁 ${escH(rdnVal(c.parentDn))}</span></td>
           <td>${c.enabled !== false ? '<span class="ns-ad-pill ok">● Enabled</span>' : '<span class="ns-ad-pill muted">⏸ Disabled</span>'}</td>
           <td class="ns-ad-u-meta">${escH(fmtTime(c.lastLogon))}</td>
-          ${state.canWrite ? `<td><div class="ns-ad-row-acts">
-            <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.computerAction?.('${dnEsc}','${c.enabled!==false?'disable':'enable'}')">${c.enabled!==false?'⏸ Disable':'▶ Enable'}</button>
-            <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openMoveModal?.('${dnEsc}','computer')">📦 Move</button>
-            <button type="button" class="ns-ad-act-btn danger" onclick="window.nsAdModule?.computerAction?.('${dnEsc}','delete')">🗑</button>
+          ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+            <button type="button" class="ns-ad-gear-btn" title="Manage computer (Enable/Disable, Move OU, Delete)" aria-haspopup="true" onclick="event.stopPropagation();window.nsAdModule?.openComputerActionMenu?.(this,'${dnEsc}')">⚙</button>
           </div></td>` : ''}
         </tr>`;
       }).join('') + '</tbody></table></div>';
@@ -35317,9 +35352,93 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     }
   }
 
+  let _actMenuAnchor = null;
+  function ensureActionMenu(){
+    let m = $('nsAdRowActionMenu');
+    if(!m){
+      m = document.createElement('div');
+      m.id = 'nsAdRowActionMenu';
+      m.className = 'ns-ad-act-menu';
+      m.setAttribute('role', 'menu');
+      m.hidden = true;
+      document.body.appendChild(m);
+    }
+    return m;
+  }
+  function closeActionMenu(){
+    const m = $('nsAdRowActionMenu');
+    if(m) m.hidden = true;
+    if(_actMenuAnchor){ _actMenuAnchor.classList.remove('open'); _actMenuAnchor = null; }
+  }
+  function positionActionMenu(btn, html){
+    const m = ensureActionMenu();
+    if(_actMenuAnchor === btn && !m.hidden){
+      closeActionMenu();
+      return;
+    }
+    closeActionMenu();
+    m.innerHTML = html;
+    m.hidden = false;
+    btn.classList.add('open');
+    _actMenuAnchor = btn;
+    const rect = btn.getBoundingClientRect();
+    const mw = m.offsetWidth || 226;
+    const mh = m.offsetHeight || 260;
+    let left = Math.min(window.innerWidth - mw - 12, Math.max(12, rect.right - mw));
+    let top = rect.bottom + 6;
+    if(top + mh > window.innerHeight - 12){
+      top = Math.max(12, rect.top - mh - 6);
+    }
+    m.style.left = left + 'px';
+    m.style.top = top + 'px';
+  }
+  function openUserActionMenu(btn, dn){
+    const u = (state.directory?.users || []).find(x => x.dn === dn);
+    if(!u) return;
+    const dnEsc = escH(u.dn).replace(/'/g, "\\'");
+    const html = `
+      <div class="ns-ad-act-menu-hd">
+        <b>${escH(u.displayName || u.cn || u.samAccountName)}</b>
+        <small>${escH(u.samAccountName || u.upn || '')}</small>
+      </div>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openUserModal('${dnEsc}')"><span>✏️</span><span>Edit User Properties</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openPwdModal('${dnEsc}')"><span>🔑</span><span>Reset Password</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openUserGroupsModal('${dnEsc}')"><span>🛡️</span><span>Member Of (Groups)</span></button>
+      ${u.lockedOut ? `<button type="button" class="ns-ad-act-menu-item warn" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.unlockUser('${dnEsc}')"><span>🔓</span><span>Unlock Account</span></button>` : ''}
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.toggleUserStatus('${dnEsc}',${u.enabled?'false':'true'})"><span>${u.enabled?'⏸':'▶'}</span><span>${u.enabled?'Disable Account':'Enable Account'}</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openMoveModal('${dnEsc}','user')"><span>📦</span><span>Move to Another OU</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.copyUser('${dnEsc}')"><span>📋</span><span>Copy User Template</span></button>
+      <div class="ns-ad-act-menu-sep"></div>
+      <button type="button" class="ns-ad-act-menu-item danger" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.deleteUser('${dnEsc}')"><span>🗑</span><span>Delete User from AD</span></button>`;
+    positionActionMenu(btn, html);
+  }
+  function openComputerActionMenu(btn, dn){
+    const c = (state.directory?.computers || []).find(x => x.dn === dn);
+    if(!c) return;
+    const dnEsc = escH(c.dn).replace(/'/g, "\\'");
+    const isEn = c.enabled !== false;
+    const html = `
+      <div class="ns-ad-act-menu-hd">
+        <b>💻 ${escH(c.cn || c.samAccountName)}</b>
+        <small>${escH(c.dnsHostName || c.os || '')}</small>
+      </div>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.computerAction('${dnEsc}','${isEn?'disable':'enable'}')"><span>${isEn?'⏸':'▶'}</span><span>${isEn?'Disable Computer':'Enable Computer'}</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openMoveModal('${dnEsc}','computer')"><span>📦</span><span>Move to Another OU</span></button>
+      <div class="ns-ad-act-menu-sep"></div>
+      <button type="button" class="ns-ad-act-menu-item danger" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.computerAction('${dnEsc}','delete')"><span>🗑</span><span>Delete Computer</span></button>`;
+    positionActionMenu(btn, html);
+  }
+  document.addEventListener('click', (e) => {
+    const m = $('nsAdRowActionMenu');
+    if(m && !m.hidden && !m.contains(e.target) && !e.target.closest('.ns-ad-gear-btn')) closeActionMenu();
+  });
+  document.addEventListener('keydown', (e) => { if(e.key === 'Escape') closeActionMenu(); });
+  window.addEventListener('scroll', closeActionMenu, true);
+
   window.nsAdModule = {
     load, refreshSilent, refreshBadgeOnly, selectDomain, setView, selectOu, toggleOuExpand,
     renderMain, loadServices, filterByDepartment,
+    openUserActionMenu, openComputerActionMenu, closeActionMenu,
     openDomainModal, openDomainModalById, closeModal, pickFlavor, onSecurityChange, onDemoToggle,
     testDomainForm, launchDemoLab, syncDomainById, syncActiveDomain, deleteDomain,
     openUserModal, copyUser, autoFillUserNames, onUserOuChange, genStrongPwd, openPwdModal, unlockUser, toggleUserStatus, deleteUser,

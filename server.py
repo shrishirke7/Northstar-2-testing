@@ -15448,6 +15448,26 @@ def _ad_probe_services(host, backup_host="", demo_mode=False):
     }
 
 
+def _ad_make_tls(verify_tls=False, ca_tmp_path=None):
+    """Creates a TLS config compatible with both modern Samba 4/AD and legacy Windows Server Schannel DCs."""
+    validate = ssl.CERT_REQUIRED if verify_tls else ssl.CERT_NONE
+    if not verify_tls:
+        try:
+            return _LdapTls(
+                validate=validate,
+                ca_certs_file=ca_tmp_path,
+                version=ssl.PROTOCOL_TLS_CLIENT,
+                ciphers="ALL:@SECLEVEL=0",
+            )
+        except Exception:
+            pass
+    return _LdapTls(
+        validate=validate,
+        ca_certs_file=ca_tmp_path,
+        version=ssl.PROTOCOL_TLS_CLIENT,
+    )
+
+
 def _ad_open_live_connection(dom_cfg, bind_password_plain):
     """Opens a strictly time-bounded ldap3 connection (auto_referrals=False so it NEVER hangs!)."""
     if not _LDAP3_AVAILABLE:
@@ -15473,11 +15493,7 @@ def _ad_open_live_connection(dom_cfg, bind_password_plain):
             tf.write(ca_pem)
             tf.close()
             ca_tmp_path = tf.name
-        tls_obj = _LdapTls(
-            validate=ssl.CERT_REQUIRED if verify_tls else ssl.CERT_NONE,
-            ca_certs_file=ca_tmp_path,
-            version=ssl.PROTOCOL_TLS_CLIENT,
-        )
+        tls_obj = _ad_make_tls(verify_tls=verify_tls, ca_tmp_path=ca_tmp_path)
 
     hosts_to_try = [h for h in (host, backup_host) if h]
     last_err = None
@@ -15515,7 +15531,12 @@ def _ad_open_live_connection(dom_cfg, bind_password_plain):
             os.unlink(ca_tmp_path)
         except OSError:
             pass
-    raise RuntimeError(f"Could not connect to AD server ({', '.join(hosts_to_try)}:{port}): {last_err}")
+    err_str = str(last_err or "")
+    err_low = err_str.lower()
+    hint = ""
+    if (use_ssl or use_starttls) and any(k in err_low for k in ("ssl wrapping", "errno 104", "connection reset", "handshake", "eof occurred", "wrong version")):
+        hint = " — Hint: Microsoft Windows AD does not enable LDAPS (636) until an SSL/Server-Auth certificate (AD CS or self-signed cert) is installed on the Domain Controller. Switch Encryption Protocol to 'Plain LDAP (Port 389)' to connect immediately, or install a Server Auth certificate on the DC for LDAPS 636."
+    raise RuntimeError(f"Could not connect to AD server ({', '.join(hosts_to_try)}:{port}): {err_str}{hint}")
 
 
 def _ad_close_live_connection(conn_obj, ca_tmp_path=None):
@@ -17453,11 +17474,7 @@ def _ad_live_bind_as_user(dom_cfg, bind_identities, user_password):
                 tf.write(ca_pem)
                 tf.close()
                 ca_tmp_path = tf.name
-            tls_obj = _LdapTls(
-                validate=ssl.CERT_REQUIRED if verify_tls else ssl.CERT_NONE,
-                ca_certs_file=ca_tmp_path,
-                version=ssl.PROTOCOL_TLS_CLIENT,
-            )
+            tls_obj = _ad_make_tls(verify_tls=verify_tls, ca_tmp_path=ca_tmp_path)
         hosts = [h for h in (host, backup_host) if h]
         ids = [str(x).strip() for x in bind_identities if str(x).strip()]
         for h in hosts:
