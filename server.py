@@ -119,7 +119,7 @@ LOGIN_DUMMY_HASH = generate_password_hash("not-a-real-login-password")
 # account's pre-existing access for compatibility; an explicit empty mapping
 # means that a newly configured account has no module access.
 MODULE_IDS = (
-    "overview", "assets", "data_center", "surveillance", "tickets", "tasks", "ad",
+    "overview", "assets", "data_center", "surveillance", "tickets", "tasks", "ad", "printers",
     "visitors", "gatepass",
     "maintenance", "ageing", "parts", "users", "departments", "factories",
     "software", "firmware", "credentials", "network", "snmp", "notifications", "reports", "valuation", "billing",
@@ -132,6 +132,7 @@ MODULE_DATA_KEYS = {
     "tickets": ("departments", "ip_mappings"),
     "tasks": ("departments", "manual_users"),
     "ad": ("departments", "manual_users"),
+    "printers": ("assets", "departments", "manual_users"),
     "visitors": ("departments", "manual_users"),
     "gatepass": ("departments", "manual_users"),
     "maintenance": ("assets", "maintenance", "parts_catalog", "parts_inventory", "parts_stock_entries", "parts_assignments", "departments"),
@@ -152,6 +153,7 @@ MODULE_DATA_KEYS = {
 }
 MODULE_API_PATHS = {
     "/api/invoices": "billing", "/api/tickets": "tickets", "/api/tasks": "tasks", "/api/ad": "ad",
+    "/api/printers": "printers",
     "/api/assets": "assets",
     "/api/visitors": "visitors", "/api/gate-passes": "gatepass",
     "/api/firmware-backups": "firmware", "/api/vault": "credentials",
@@ -18040,7 +18042,7 @@ def _sync_ad_users_into_manual_users(conn, dom, ad_users, default_site="", parti
                 default_perms = (
                     {
                         "overview": "write", "assets": "write", "data_center": "write",
-                        "surveillance": "write", "tickets": "write", "tasks": "write",
+                        "surveillance": "write", "tickets": "write", "tasks": "write", "printers": "write",
                         "maintenance": "write", "ageing": "write", "parts": "write",
                         "software": "write", "firmware": "write", "network": "write",
                         "snmp": "write", "notifications": "write", "reports": "write",
@@ -20749,6 +20751,1263 @@ def disable_ad_stale_objects(dom_id):
         _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": f"stale_disable_{target}"})
 
     return jsonify(ok=True, disabled=len(succeeded))
+
+
+# ============================================================================
+# WAVE 17: ENTERPRISE PRINTERS, DEPARTMENT CUPS PRINT SERVERS & AD GPO AUTO-DEPLOY
+# ============================================================================
+
+_PRINTER_TYPES = ("A4 Laser", "Inkjet", "Barcode / Thermal", "Multifunction MFP", "Dot Matrix", "Label / Receipt")
+_PRINTER_CONNS = ("LAN", "Wi-Fi", "USB")
+_PRINTER_PROTOCOLS = ("socket", "ipp", "lpd", "usb")
+
+
+def _printer_now_iso():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _printer_sanitize_queue(val, fallback="Printer"):
+    s = re.sub(r"[^A-Za-z0-9_-]+", "-", str(val or "").strip()).strip("-_")[:48]
+    return s or fallback
+
+
+def _printer_sanitize_host(val):
+    return re.sub(r"[^A-Za-z0-9._:-]+", "", str(val or "").strip())[:120]
+
+
+def _printer_sanitize_shell_label(val):
+    return re.sub(r'["`$\\;\r\n]+', "", str(val or "").strip())[:140]
+
+
+def _printer_encrypt_pw(plain):
+    if not plain:
+        return ""
+    return ad_secret_box().encrypt(str(plain).encode("utf-8")).decode("utf-8")
+
+
+def _load_printers_doc(conn, for_update=False):
+    sql = "SELECT value FROM app_state WHERE key='printers_mgmt'" + (" FOR UPDATE" if for_update else "")
+    row = conn.execute(sql).fetchone()
+    raw = row[0] if row and isinstance(row[0], dict) else {}
+    cups = dict(raw.get("cupsConfig") or {})
+    cups.setdefault("enabled", False)
+    cups.setdefault("host", "")
+    cups.setdefault("port", 631)
+    cups.setdefault("protocol", "http")
+    cups.setdefault("username", "")
+    cups.setdefault("encryptedPassword", "")
+    cups.setdefault("publishMdns", True)
+    cups.setdefault("lastProbeAt", "")
+    cups.setdefault("lastStatus", "Not configured")
+    cups.setdefault("lastLatencyMs", None)
+    return {
+        "cupsConfig": cups,
+        "printers": [p for p in (raw.get("printers") or []) if isinstance(p, dict)],
+        "printServers": [s for s in (raw.get("printServers") or []) if isinstance(s, dict)],
+        "gpoMappings": [m for m in (raw.get("gpoMappings") or []) if isinstance(m, dict)],
+        "audit": [a for a in (raw.get("audit") or []) if isinstance(a, dict)][:150],
+        "rev": int(raw.get("rev") or 0),
+    }
+
+
+def _save_printers_doc(conn, doc):
+    doc["rev"] = int(doc.get("rev") or 0) + 1
+    doc["audit"] = list(doc.get("audit") or [])[:150]
+    conn.execute(
+        "INSERT INTO app_state(key,value) VALUES('printers_mgmt',%s::jsonb) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",
+        (json.dumps(doc),),
+    )
+    return doc
+
+
+def _record_printer_audit(doc, action, target, actor, detail):
+    doc.setdefault("audit", []).insert(0, {
+        "id": "pa-" + uuid.uuid4().hex[:8],
+        "action": str(action)[:40],
+        "target": str(target)[:120],
+        "actor": str(actor or "Admin")[:100],
+        "detail": str(detail)[:300],
+        "at": _printer_now_iso(),
+    })
+
+
+def _sanitize_cups_cfg(cups):
+    out = {k: v for k, v in (cups or {}).items() if k not in ("encryptedPassword", "password")}
+    out["hasPassword"] = bool((cups or {}).get("encryptedPassword"))
+    return out
+
+
+def _snmp_ber_len(n):
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def _snmp_ber_oid(oid_str):
+    parts = [int(x) for x in oid_str.strip(".").split(".")]
+    out = bytearray([40 * parts[0] + parts[1]])
+    for v in parts[2:]:
+        if v == 0:
+            out.append(0)
+            continue
+        chunks = []
+        while v:
+            chunks.append(v & 0x7F)
+            v >>= 7
+        chunks.reverse()
+        for i, c in enumerate(chunks):
+            out.append(c | (0x80 if i < len(chunks) - 1 else 0))
+    return b"\x06" + _snmp_ber_len(len(out)) + bytes(out)
+
+
+def _snmp_v2c_get_int(ip, oid_str, community="public", timeout=0.8):
+    """Zero-dependency pure-Python SNMPv2c GET for integer Printer-MIB OIDs (toner/page count)."""
+    try:
+        req_id = secrets.randbelow(0x7FFF) + 1
+        rid_b = req_id.to_bytes(2, "big")
+        varbind = b"\x30" + _snmp_ber_len(len(_snmp_ber_oid(oid_str)) + 2) + _snmp_ber_oid(oid_str) + b"\x05\x00"
+        vblist = b"\x30" + _snmp_ber_len(len(varbind)) + varbind
+        pdu_body = b"\x02\x02" + rid_b + b"\x02\x01\x00\x02\x01\x00" + vblist
+        pdu = b"\xa0" + _snmp_ber_len(len(pdu_body)) + pdu_body
+        comm_b = community.encode("ascii", errors="ignore")
+        msg_body = b"\x02\x01\x01" + b"\x04" + _snmp_ber_len(len(comm_b)) + comm_b + pdu
+        pkt = b"\x30" + _snmp_ber_len(len(msg_body)) + msg_body
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.settimeout(timeout)
+            s.sendto(pkt, (ip, 161))
+            data, _ = s.recvfrom(1500)
+        # Parse last INTEGER (0x02) or Counter32/Gauge32 (0x41/0x42) value after the OID bytes
+        oid_enc = _snmp_ber_oid(oid_str)
+        pos = data.find(oid_enc)
+        if pos < 0:
+            return None
+        val_pos = pos + len(oid_enc)
+        if val_pos + 2 > len(data):
+            return None
+        tag = data[val_pos]
+        if tag not in (0x02, 0x41, 0x42):
+            return None
+        ln = data[val_pos + 1]
+        if ln & 0x80 or val_pos + 2 + ln > len(data):
+            return None
+        raw_v = data[val_pos + 2 : val_pos + 2 + ln]
+        return int.from_bytes(raw_v, "big", signed=(tag == 0x02))
+    except Exception:
+        return None
+
+
+def _printer_probe_one(p, assets_by_name=None):
+    """Non-blocking TCP port + optional SNMP RFC 3805 toner/counter probe for a single printer."""
+    conn_t = str(p.get("connectionType") or "LAN").strip()
+    now_iso = _printer_now_iso()
+    if conn_t == "USB":
+        host_pc = str(p.get("usbHostPc") or "").strip()
+        host_st = "USB Local"
+        if host_pc and assets_by_name:
+            ma = assets_by_name.get(host_pc.casefold())
+            if ma:
+                st_raw = str(ma.get("ipStatus") or ma.get("status") or "").strip()
+                if st_raw.lower() == "online":
+                    host_st = "Online"
+                elif st_raw.lower() == "offline":
+                    host_st = "Offline"
+        return {
+            "status": host_st,
+            "latencyMs": None,
+            "openPorts": [],
+            "tonerLevel": p.get("tonerLevel"),
+            "pageCount": p.get("pageCount"),
+            "lastCheckedAt": now_iso,
+        }
+
+    ip = _printer_sanitize_host(p.get("ipAddress") or "")
+    if not ip:
+        return {"status": "Offline", "latencyMs": None, "openPorts": [], "lastCheckedAt": now_iso}
+
+    primary_port = int(p.get("port") or (631 if p.get("protocol") == "ipp" else (515 if p.get("protocol") == "lpd" else 9100)))
+    probe_ports = []
+    for pt in (primary_port, 9100, 631, 80, 443, 515):
+        if pt not in probe_ports:
+            probe_ports.append(pt)
+    open_ports = []
+    best_ms = None
+    for pt in probe_ports[:4]:
+        t0 = time.monotonic()
+        try:
+            with socket.create_connection((ip, pt), timeout=1.0):
+                ms = round((time.monotonic() - t0) * 1000.0, 1)
+                open_ports.append(pt)
+                if best_ms is None or ms < best_ms:
+                    best_ms = ms
+        except OSError:
+            pass
+
+    online = bool(open_ports)
+    toner_pct = p.get("tonerLevel")
+    page_cnt = p.get("pageCount")
+    if online and re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", ip):
+        max_cap = _snmp_v2c_get_int(ip, "1.3.6.1.2.1.43.11.1.1.8.1.1", timeout=0.65)
+        cur_lvl = _snmp_v2c_get_int(ip, "1.3.6.1.2.1.43.11.1.1.9.1.1", timeout=0.65)
+        if max_cap and max_cap > 0 and cur_lvl is not None and 0 <= cur_lvl <= max_cap:
+            toner_pct = max(0, min(100, round((cur_lvl / max_cap) * 100)))
+        pg = _snmp_v2c_get_int(ip, "1.3.6.1.2.1.43.10.2.1.4.1.1", timeout=0.65)
+        if pg is not None and pg >= 0:
+            page_cnt = pg
+
+    return {
+        "status": "Online" if online else "Offline",
+        "latencyMs": best_ms,
+        "openPorts": open_ports,
+        "tonerLevel": toner_pct,
+        "pageCount": page_cnt,
+        "lastCheckedAt": now_iso,
+    }
+
+
+def _printer_cups_uri_for(p):
+    ip = _printer_sanitize_host(p.get("ipAddress") or "")
+    proto = str(p.get("protocol") or "socket").lower()
+    port = int(p.get("port") or (631 if proto == "ipp" else (515 if proto == "lpd" else 9100)))
+    if proto == "ipp":
+        return f"ipp://{ip}:{port}/ipp/print"
+    if proto == "lpd":
+        return f"lpd://{ip}/PASSTHRU"
+    return f"socket://{ip}:{port}"
+
+
+def _printer_is_network(p):
+    return str(p.get("connectionType") or "LAN") in ("LAN", "Wi-Fi") and bool(_printer_sanitize_host(p.get("ipAddress") or ""))
+
+
+def _printer_build_cups_setup_script(doc, server_ids=None):
+    """Generates a ready-to-run Ubuntu CUPS + Avahi mDNS setup script for Department Print Servers."""
+    printers_by_id = {p["id"]: p for p in (doc.get("printers") or [])}
+    servers = list(doc.get("printServers") or [])
+    if server_ids:
+        sid_set = set(server_ids)
+        servers = [s for s in servers if s.get("id") in sid_set]
+
+    lines = [
+        "#!/usr/bin/env bash",
+        "# ============================================================================",
+        "# Northstar IT — Ubuntu CUPS + Avahi Zero-Config Department Print Server Setup",
+        "# Broadcasts department-grouped shared printers to Windows 10/11, Ubuntu & Mobile",
+        "# (Works on BOTH Domain AND Non-Domain PCs over LAN/Wi-Fi!)",
+        "# Run on Ubuntu Server:  sudo bash setup-northstar-cups.sh",
+        "# ============================================================================",
+        "set -euo pipefail",
+        "",
+        "echo '[1/4] Installing CUPS, Avahi (mDNS/Bonjour) & universal printer drivers...'",
+        "export DEBIAN_FRONTEND=noninteractive",
+        "apt-get update -qq",
+        "apt-get install -y -qq cups cups-client cups-bsd avahi-daemon avahi-utils printer-driver-all",
+        "",
+        "echo '[2/4] Enabling LAN sharing, Web Admin (port 631) & Avahi discovery...'",
+        "systemctl enable --now cups avahi-daemon",
+        "cupsctl --remote-admin --remote-any --share-printers",
+        "grep -q '^BrowseLocalProtocols' /etc/cups/cupsd.conf || echo 'BrowseLocalProtocols dnssd' >> /etc/cups/cupsd.conf",
+        "systemctl restart cups avahi-daemon",
+        "",
+        "echo '[3/4] Provisioning Department Print Server Queues...'",
+    ]
+    added_any = False
+    for srv in servers:
+        sname = _printer_sanitize_shell_label(srv.get("name") or "Department Print Server")
+        sdept = _printer_sanitize_shell_label(srv.get("department") or "")
+        lines.append(f"echo '--- {sname} ({sdept}) ---'")
+        for pid in (srv.get("printerIds") or []):
+            p = printers_by_id.get(pid)
+            if not p or not _printer_is_network(p):
+                continue
+            qname = _printer_sanitize_queue(p.get("queueName") or f"{sdept}-{p.get('name')}")
+            uri = _printer_cups_uri_for(p)
+            is_raw = str(p.get("printerType") or "") in ("Barcode / Thermal", "Label / Receipt", "Dot Matrix") or str(p.get("cupsModel") or "") == "raw"
+            model_flag = "-m raw" if is_raw else "-m everywhere"
+            desc = _printer_sanitize_shell_label(f"[{sname}] {p.get('name') or qname}")
+            loc = _printer_sanitize_shell_label(f"{sdept} · {p.get('site') or ''} · {p.get('location') or p.get('ipAddress')}")
+            lines.append(f'lpadmin -p "{qname}" -E -v "{uri}" {model_flag} -D "{desc}" -L "{loc}" -o printer-is-shared=true || lpadmin -p "{qname}" -E -v "{uri}" -m drv:///sample.drv/generic.ppd -D "{desc}" -L "{loc}" -o printer-is-shared=true')
+            lines.append(f'cupsenable "{qname}" && cupsaccept "{qname}"')
+            added_any = True
+
+    if not added_any:
+        for p in (doc.get("printers") or []):
+            if not _printer_is_network(p):
+                continue
+            dept = _printer_sanitize_shell_label(p.get("department") or "General")
+            qname = _printer_sanitize_queue(p.get("queueName") or f"{dept}-{p.get('name')}")
+            uri = _printer_cups_uri_for(p)
+            is_raw = str(p.get("printerType") or "") in ("Barcode / Thermal", "Label / Receipt", "Dot Matrix")
+            model_flag = "-m raw" if is_raw else "-m everywhere"
+            desc = _printer_sanitize_shell_label(f"[{dept}] {p.get('name') or qname}")
+            loc = _printer_sanitize_shell_label(f"{dept} · {p.get('site') or ''} · {p.get('ipAddress')}")
+            lines.append(f'lpadmin -p "{qname}" -E -v "{uri}" {model_flag} -D "{desc}" -L "{loc}" -o printer-is-shared=true || lpadmin -p "{qname}" -E -v "{uri}" -m drv:///sample.drv/generic.ppd -D "{desc}" -L "{loc}" -o printer-is-shared=true')
+            lines.append(f'cupsenable "{qname}" && cupsaccept "{qname}"')
+
+    lines += [
+        "",
+        "echo '[4/4] Verifying active shared CUPS queues:'",
+        "lpstat -p -d || true",
+        "echo ''",
+        "echo 'DONE! Open Windows Settings -> Printers -> Add Device OR Ubuntu Settings -> Printers'",
+        "echo 'All shared Department Printer Server queues are now discoverable on your LAN!'",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _printer_build_windows_installer(srv_obj, printers, cups_cfg):
+    """Generates a 1-click Windows .bat (embedded PowerShell) installer for Domain & Non-Domain PCs."""
+    sname = _printer_sanitize_shell_label(srv_obj.get("name") or "Department Printer Server")
+    cups_host = _printer_sanitize_host((cups_cfg or {}).get("host") or "")
+    cups_port = int((cups_cfg or {}).get("port") or 631)
+    cups_proto = "https" if str((cups_cfg or {}).get("protocol") or "http").lower() == "https" else "http"
+    mode = str(srv_obj.get("deliveryMode") or "hybrid").lower()
+    use_cups = bool(cups_host) and mode in ("cups_ipp", "hybrid")
+    def_id = str(srv_obj.get("defaultPrinterId") or "")
+
+    ps_blocks = [
+        f'Write-Host "==========================================================" -ForegroundColor Cyan',
+        f'Write-Host "  Northstar IT — Installing {sname}" -ForegroundColor Cyan',
+        f'Write-Host "==========================================================" -ForegroundColor Cyan',
+        '$ErrorActionPreference = "Continue"',
+        '$fallbackDrv = "Microsoft IPP Class Driver"',
+        'if (-not (Get-PrinterDriver -Name $fallbackDrv -ErrorAction SilentlyContinue)) {',
+        '  $anyDrv = (Get-PrinterDriver | Where-Object { $_.Name -match "IPP|PCL|Generic|Microsoft" } | Select-Object -First 1).Name',
+        '  if ($anyDrv) { $fallbackDrv = $anyDrv }',
+        '}',
+    ]
+    net_count = 0
+    for p in printers:
+        disp = _printer_sanitize_shell_label(f"[{sname}] {p.get('name') or p.get('queueName')}")
+        if not _printer_is_network(p):
+            host_pc = _printer_sanitize_shell_label(p.get("usbHostPc") or "Host PC")
+            share = _printer_sanitize_shell_label(p.get("usbShareName") or "")
+            if share and host_pc:
+                ps_blocks.append(f'Write-Host "  [USB Shared] Connecting \\\\{host_pc}\\{share} ({disp})..." -ForegroundColor Yellow')
+                ps_blocks.append(f'try {{ Add-Printer -ConnectionName "\\\\{host_pc}\\{share}" -ErrorAction Stop; Write-Host "    OK: Connected USB shared printer" -ForegroundColor Green }} catch {{ Write-Host "    Note: Ensure {host_pc} is ON and printer is shared." -ForegroundColor DarkYellow }}')
+            else:
+                ps_blocks.append(f'Write-Host "  [USB Local] {disp} is connected via USB on {host_pc} (local cable printer)." -ForegroundColor Yellow')
+            continue
+        net_count += 1
+        ip = _printer_sanitize_host(p.get("ipAddress") or "")
+        port = int(p.get("port") or 9100)
+        qname = _printer_sanitize_queue(p.get("queueName") or p.get("name"))
+        drv = _printer_sanitize_shell_label(p.get("driverName") or "")
+        is_def = (p.get("id") == def_id)
+        if use_cups:
+            ipp_url = f"{cups_proto}://{cups_host}:{cups_port}/printers/{qname}"
+            ps_blocks.append(f'Write-Host "  [CUPS IPP] Installing {disp} ({ipp_url})..." -ForegroundColor White')
+            ps_blocks.append(f'try {{ Add-Printer -ConnectionName "{ipp_url}" -ErrorAction Stop; Write-Host "    OK: Installed via CUPS IPP!" -ForegroundColor Green }} catch {{')
+            ps_blocks.append(f'  $pName = "IP_{ip}_{port}"')
+            ps_blocks.append(f'  if (-not (Get-PrinterPort -Name $pName -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $pName -PrinterHostAddress "{ip}" -PortNumber {port} }}')
+            ps_blocks.append(f'  $useDrv = $fallbackDrv; if ("{drv}" -and (Get-PrinterDriver -Name "{drv}" -ErrorAction SilentlyContinue)) {{ $useDrv = "{drv}" }}')
+            ps_blocks.append(f'  if (-not (Get-Printer -Name "{disp}" -ErrorAction SilentlyContinue)) {{ Add-Printer -Name "{disp}" -DriverName $useDrv -PortName $pName }}')
+            ps_blocks.append(f'  Write-Host "    OK: Installed via Direct TCP/IP ({ip}:{port})!" -ForegroundColor Green')
+            ps_blocks.append('}')
+        else:
+            ps_blocks.append(f'Write-Host "  [TCP/IP] Installing {disp} ({ip}:{port})..." -ForegroundColor White')
+            ps_blocks.append(f'$pName = "IP_{ip}_{port}"')
+            ps_blocks.append(f'if (-not (Get-PrinterPort -Name $pName -ErrorAction SilentlyContinue)) {{ Add-PrinterPort -Name $pName -PrinterHostAddress "{ip}" -PortNumber {port} }}')
+            ps_blocks.append(f'$useDrv = $fallbackDrv; if ("{drv}" -and (Get-PrinterDriver -Name "{drv}" -ErrorAction SilentlyContinue)) {{ $useDrv = "{drv}" }}')
+            ps_blocks.append(f'if (-not (Get-Printer -Name "{disp}" -ErrorAction SilentlyContinue)) {{ Add-Printer -Name "{disp}" -DriverName $useDrv -PortName $pName }}')
+            ps_blocks.append(f'Write-Host "    OK: Ready -> {disp}" -ForegroundColor Green')
+        if is_def:
+            ps_blocks.append(f'try {{ (Get-CimInstance Win32_Printer | Where-Object {{ $_.Name -like "*{qname}*" -or $_.Name -eq "{disp}" }} | Select-Object -First 1) | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null; Write-Host "    ★ Set as Default Printer!" -ForegroundColor Cyan }} catch {{}}')
+
+    ps_blocks += [
+        'Write-Host ""',
+        f'Write-Host "All {net_count} network printer(s) from {sname} are now installed! You can print immediately." -ForegroundColor Green',
+        'Write-Host "Press any key to close..."',
+        '$null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")',
+    ]
+    b64_ps = base64.b64encode("\n".join(ps_blocks).encode("utf-16-le")).decode("ascii")
+    return (
+        "@echo off\r\n"
+        f"title Northstar IT - Install {sname}\r\n"
+        f"echo Installing printers for {sname}...\r\n"
+        f"powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {b64_ps}\r\n"
+    )
+
+
+def _printer_build_ubuntu_installer(srv_obj, printers, cups_cfg):
+    """Generates a 1-click Ubuntu/Linux .sh installer (works on any non-domain Ubuntu desktop!)."""
+    sname = _printer_sanitize_shell_label(srv_obj.get("name") or "Department Printer Server")
+    cups_host = _printer_sanitize_host((cups_cfg or {}).get("host") or "")
+    cups_port = int((cups_cfg or {}).get("port") or 631)
+    mode = str(srv_obj.get("deliveryMode") or "hybrid").lower()
+    use_cups = bool(cups_host) and mode in ("cups_ipp", "hybrid")
+    def_id = str(srv_obj.get("defaultPrinterId") or "")
+
+    lines = [
+        "#!/usr/bin/env bash",
+        f"# Northstar IT — 1-Click Ubuntu Printer Installer: {sname}",
+        "set -euo pipefail",
+        "command -v lpadmin >/dev/null 2>&1 || { sudo apt-get update -qq && sudo apt-get install -y -qq cups-client; }",
+        f'echo "Installing printers for {sname}..."',
+    ]
+    for p in printers:
+        if not _printer_is_network(p):
+            lines.append(f'echo "  [USB] {_printer_sanitize_shell_label(p.get("name"))} is local USB on {_printer_sanitize_shell_label(p.get("usbHostPc") or "Host PC")} (skipped)"')
+            continue
+        qname = _printer_sanitize_queue(p.get("queueName") or p.get("name"))
+        desc = _printer_sanitize_shell_label(f"[{sname}] {p.get('name') or qname}")
+        uri = f"ipp://{cups_host}:{cups_port}/printers/{qname}" if use_cups else _printer_cups_uri_for(p)
+        is_raw = str(p.get("printerType") or "") in ("Barcode / Thermal", "Label / Receipt", "Dot Matrix")
+        m_flag = "-m raw" if is_raw else "-m everywhere"
+        lines.append(f'sudo lpadmin -p "{qname}" -E -v "{uri}" {m_flag} -D "{desc}" || sudo lpadmin -p "{qname}" -E -v "{uri}" -m drv:///sample.drv/generic.ppd -D "{desc}"')
+        if p.get("id") == def_id:
+            lines.append(f'lpoptions -d "{qname}" || true')
+            lines.append(f'echo "  ★ Default printer set: {desc}"')
+    lines.append(f'echo "✅ Done! All printers from {sname} are ready in Ubuntu Settings -> Printers."')
+    return "\n".join(lines) + "\n"
+
+
+def _printer_build_ad_gpo_ps1(doc):
+    """Generates a complete AD GPO User Logon PowerShell script (Northstar-AD-Printer-Deploy.ps1) for LAN & Wi-Fi printers."""
+    printers_by_id = {p["id"]: p for p in (doc.get("printers") or [])}
+    servers_by_id = {s["id"]: s for s in (doc.get("printServers") or [])}
+    cups = doc.get("cupsConfig") or {}
+    cups_host = _printer_sanitize_host(cups.get("host") or "")
+    cups_port = int(cups.get("port") or 631)
+    cups_proto = "https" if str(cups.get("protocol") or "http").lower() == "https" else "http"
+
+    rules_json = []
+    for r in (doc.get("gpoMappings") or []):
+        if not r.get("enabled", True):
+            continue
+        pids = list(r.get("printerIds") or [])
+        srv = servers_by_id.get(r.get("printServerId") or "")
+        if srv:
+            for spid in (srv.get("printerIds") or []):
+                if spid not in pids:
+                    pids.append(spid)
+        resolved_printers = []
+        for pid in pids:
+            p = printers_by_id.get(pid)
+            if not p or not _printer_is_network(p):
+                continue
+            qname = _printer_sanitize_queue(p.get("queueName") or p.get("name"))
+            resolved_printers.append({
+                "name": _printer_sanitize_shell_label(p.get("name") or qname),
+                "queue": qname,
+                "ip": _printer_sanitize_host(p.get("ipAddress") or ""),
+                "port": int(p.get("port") or 9100),
+                "driver": _printer_sanitize_shell_label(p.get("driverName") or "Microsoft IPP Class Driver"),
+                "ippUrl": f"{cups_proto}://{cups_host}:{cups_port}/printers/{qname}" if cups_host else "",
+                "isDefault": (pid == (r.get("defaultPrinterId") or (srv.get("defaultPrinterId") if srv else ""))),
+            })
+        if resolved_printers:
+            rules_json.append({
+                "name": r.get("name") or "Rule",
+                "targetType": r.get("targetType") or "department",
+                "targetValue": r.get("targetValue") or "",
+                "printers": resolved_printers,
+            })
+
+    payload_b64 = base64.b64encode(json.dumps(rules_json).encode("utf-8")).decode("ascii")
+    return f"""# ============================================================================
+# Northstar IT — Active Directory GPO Auto-Printer Deployment Script
+# Attach under: User Configuration -> Policies -> Windows Settings -> Scripts (Logon)
+# Automatically deploys assigned LAN & Wi-Fi printers per AD User / Group / Dept / OU
+# ============================================================================
+$ErrorActionPreference = "SilentlyContinue"
+$Rules = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("{payload_b64}")) | ConvertFrom-Json
+if (-not $Rules -or $Rules.Count -eq 0) {{ exit 0 }}
+
+$sam = $env:USERNAME
+$dept = ""
+$dn = ""
+$groups = @()
+try {{
+    $searcher = New-Object System.DirectoryServices.DirectorySearcher
+    $searcher.Filter = "(&(objectCategory=person)(sAMAccountName=$sam))"
+    $res = $searcher.FindOne()
+    if ($res) {{
+        $entry = $res.GetDirectoryEntry()
+        $dept = [string]$entry.Properties["department"].Value
+        $dn = [string]$entry.Properties["distinguishedName"].Value
+        foreach ($g in $entry.Properties["memberOf"]) {{
+            $groups += [string]$g
+            if ([string]$g -match '^CN=([^,]+)') {{ $groups += $Matches[1] }}
+        }}
+    }}
+}} catch {{}}
+
+$installed = @(Get-Printer | Select-Object -ExpandProperty Name)
+$fallbackDrv = "Microsoft IPP Class Driver"
+
+foreach ($rule in $Rules) {{
+    $matched = $false
+    $tv = ([string]$rule.targetValue).ToLower()
+    switch ($rule.targetType) {{
+        "user"       {{ if ($sam.ToLower() -eq $tv) {{ $matched = $true }} }}
+        "department" {{ if ($dept.ToLower() -eq $tv -or $dn.ToLower() -like "*ou=$tv,*") {{ $matched = $true }} }}
+        "ou"         {{ if ($dn.ToLower().EndsWith($tv) -or $dn.ToLower() -like "*$tv*") {{ $matched = $true }} }}
+        "group"      {{ if ($groups | Where-Object {{ $_.ToLower() -eq $tv }}) {{ $matched = $true }} }}
+        "all"        {{ $matched = $true }}
+    }}
+    if (-not $matched) {{ continue }}
+    foreach ($p in $rule.printers) {{
+        $ok = $false
+        if ($p.ippUrl) {{
+            try {{ Add-Printer -ConnectionName $p.ippUrl -ErrorAction Stop; $ok = $true }} catch {{}}
+        }}
+        if (-not $ok -and ($installed -notcontains $p.name)) {{
+            $pPort = "IP_$($p.ip)_$($p.port)"
+            if (-not (Get-PrinterPort -Name $pPort)) {{ Add-PrinterPort -Name $pPort -PrinterHostAddress $p.ip -PortNumber $p.port }}
+            $drv = if (Get-PrinterDriver -Name $p.driver) {{ $p.driver }} else {{ $fallbackDrv }}
+            Add-Printer -Name $p.name -DriverName $drv -PortName $pPort
+            $installed += $p.name
+        }}
+        if ($p.isDefault) {{
+            (Get-CimInstance Win32_Printer | Where-Object {{ $_.Name -eq $p.name -or $_.Name -like "*$($p.queue)*" }} | Select-Object -First 1) | Invoke-CimMethod -MethodName SetDefaultPrinter | Out-Null
+        }}
+    }}
+}}
+"""
+
+
+@app.get("/api/printers")
+@signed_in
+def list_printers_overview():
+    profile = session.get("profile") or {}
+    is_adm = bool(session.get("is_admin"))
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+        a_row = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+        u_row = conn.execute("SELECT value FROM app_state WHERE key='manual_users'").fetchone()
+        d_dom = _load_ad_domains_doc(conn)
+        ad_cache = _load_ad_cache_doc(conn)
+
+    assets_list = [a for a in (a_row[0] if a_row and isinstance(a_row[0], list) else []) if isinstance(a, dict)]
+    users_list = [u for u in (u_row[0] if u_row and isinstance(u_row[0], list) else []) if isinstance(u, dict)]
+    printers = doc["printers"]
+    servers = doc["printServers"]
+    gpo_maps = doc["gpoMappings"]
+
+    # Detect Printer-type assets in Asset Inventory that are not yet imported into Printers module
+    linked_tags = {str(p.get("assetTag") or "").casefold() for p in printers if p.get("assetTag")}
+    linked_ips = {_printer_sanitize_host(p.get("ipAddress") or "").casefold() for p in printers if p.get("ipAddress")}
+    importable_assets = []
+    for a in assets_list:
+        at = str(a.get("type") or "").strip().lower()
+        an = str(a.get("name") or "").strip().lower()
+        if at != "printer" and not any(k in an for k in ("printer", "laserjet", "barcode", "zebra", "tsc ", "epson l", "canon lbp", "mfp")):
+            continue
+        tag = str(a.get("tag") or "")
+        ip = _printer_sanitize_host(a.get("ipAddress") or "")
+        if (tag and tag.casefold() in linked_tags) or (ip and ip.casefold() in linked_ips):
+            continue
+        importable_assets.append({
+            "tag": tag, "name": a.get("name") or tag, "ipAddress": ip,
+            "site": a.get("site") or "ARG", "dept": a.get("dept") or "", "owner": a.get("owner") or "",
+            "manufacturer": a.get("manufacturer") or "", "model": a.get("model") or "", "serial": a.get("serial") or "",
+        })
+
+    # Compute summary counts
+    net_printers = [p for p in printers if str(p.get("connectionType") or "LAN") in ("LAN", "Wi-Fi")]
+    summary = {
+        "total": len(printers),
+        "lan": sum(1 for p in printers if p.get("connectionType") == "LAN"),
+        "wifi": sum(1 for p in printers if p.get("connectionType") == "Wi-Fi"),
+        "usb": sum(1 for p in printers if p.get("connectionType") == "USB"),
+        "online": sum(1 for p in net_printers if p.get("status") == "Online"),
+        "offline": sum(1 for p in net_printers if p.get("status") == "Offline"),
+        "laser": sum(1 for p in printers if p.get("printerType") == "A4 Laser"),
+        "inkjet": sum(1 for p in printers if p.get("printerType") == "Inkjet"),
+        "barcode": sum(1 for p in printers if p.get("printerType") in ("Barcode / Thermal", "Label / Receipt")),
+        "mfp": sum(1 for p in printers if p.get("printerType") == "Multifunction MFP"),
+        "printServers": len(servers),
+        "gpoMappings": len(gpo_maps),
+        "importableAssets": len(importable_assets),
+    }
+
+    # Build AD targets summary for GPO dropdowns
+    ad_domains = [{"id": d["id"], "name": d["name"], "baseDn": d.get("baseDn", "")} for d in (d_dom.get("domains") or [])]
+    ad_groups, ad_ous = [], []
+    for dom in (d_dom.get("domains") or []):
+        c = (ad_cache.get("byDomain") or {}).get(dom["id"]) or {}
+        for g in (c.get("groups") or []):
+            if g.get("cn") and g["cn"] not in ad_groups:
+                ad_groups.append(g["cn"])
+        for o in (c.get("ous") or []):
+            if o.get("dn") and not o.get("isContainer"):
+                ad_ous.append({"dn": o["dn"], "name": o.get("name") or _ad_rdn_value(o["dn"])})
+
+    return jsonify(
+        ok=True,
+        cupsConfig=_sanitize_cups_cfg(doc["cupsConfig"]),
+        printers=printers,
+        printServers=servers,
+        gpoMappings=gpo_maps,
+        summary=summary,
+        importableAssets=importable_assets,
+        adDomains=ad_domains,
+        adGroups=sorted(ad_groups),
+        adOus=ad_ous,
+        users=[{"username": u.get("username") or "", "name": u.get("name") or u.get("username") or "", "dept": u.get("dept") or "", "site": u.get("site") or "", "source": u.get("source") or "manual"} for u in users_list if u.get("enabled", True)],
+        audit=doc["audit"][:50],
+        canWrite=is_adm or module_access(profile, "printers", write=True),
+    )
+
+
+@app.post("/api/printers")
+@signed_in
+def save_printer_item():
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:120]
+    if not name:
+        return jsonify(error="Printer name is required."), 400
+    conn_type = str(body.get("connectionType") or "LAN").strip()
+    if conn_type not in _PRINTER_CONNS:
+        conn_type = "LAN"
+    p_type = str(body.get("printerType") or "A4 Laser").strip()
+    if p_type not in _PRINTER_TYPES:
+        p_type = "A4 Laser"
+    ip_val = _printer_sanitize_host(body.get("ipAddress") or "")
+    if conn_type in ("LAN", "Wi-Fi") and not ip_val:
+        return jsonify(error="IP address or hostname is required for LAN / Wi-Fi printers."), 400
+    proto = str(body.get("protocol") or ("usb" if conn_type == "USB" else "socket")).strip().lower()
+    if proto not in _PRINTER_PROTOCOLS:
+        proto = "usb" if conn_type == "USB" else "socket"
+    port = max(1, min(65535, int(body.get("port") or (631 if proto == "ipp" else (515 if proto == "lpd" else 9100)))))
+    dept = str(body.get("department") or "").strip()[:80]
+    site = str(body.get("site") or "ARG").strip()[:40]
+    qname = _printer_sanitize_queue(body.get("queueName") or (f"{dept}-{name}" if dept else name))
+    sync_assets = bool(body.get("syncToAssets", True))
+
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        pid = str(body.get("id") or "").strip()
+        existing = next((p for p in doc["printers"] if p.get("id") == pid), None) if pid else None
+        now_iso = _printer_now_iso()
+        rec = {
+            "id": existing["id"] if existing else ("prt-" + uuid.uuid4().hex[:8]),
+            "name": name,
+            "queueName": qname,
+            "assetTag": str(body.get("assetTag") or (existing.get("assetTag") if existing else "") or "").strip()[:40],
+            "brand": str(body.get("brand") or "").strip()[:60],
+            "model": str(body.get("model") or "").strip()[:80],
+            "printerType": p_type,
+            "connectionType": conn_type,
+            "ipAddress": "" if conn_type == "USB" else ip_val,
+            "port": port,
+            "protocol": proto,
+            "usbHostPc": str(body.get("usbHostPc") or "").strip()[:80],
+            "usbShareName": str(body.get("usbShareName") or "").strip()[:80],
+            "driverName": str(body.get("driverName") or "").strip()[:120],
+            "cupsModel": "raw" if p_type in ("Barcode / Thermal", "Label / Receipt", "Dot Matrix") else str(body.get("cupsModel") or "everywhere")[:40],
+            "site": site,
+            "department": dept,
+            "location": str(body.get("location") or "").strip()[:120],
+            "serial": str(body.get("serial") or "").strip()[:80],
+            "macAddress": str(body.get("macAddress") or "").strip()[:40],
+            "status": "USB Local" if conn_type == "USB" else (existing.get("status", "Unknown") if existing else "Unknown"),
+            "latencyMs": existing.get("latencyMs") if existing else None,
+            "openPorts": existing.get("openPorts", []) if existing else [],
+            "tonerLevel": body.get("tonerLevel") if body.get("tonerLevel") not in (None, "") else (existing.get("tonerLevel") if existing else None),
+            "pageCount": existing.get("pageCount") if existing else None,
+            "lastCheckedAt": existing.get("lastCheckedAt", "") if existing else "",
+            "webUiUrl": f"http://{ip_val}" if (conn_type != "USB" and ip_val) else "",
+            "notes": str(body.get("notes") or "").strip()[:300],
+            "assignedUsers": [str(x).strip() for x in (body.get("assignedUsers") if "assignedUsers" in body else (existing.get("assignedUsers") if existing else [])) if str(x).strip()],
+            "createdAt": existing.get("createdAt", now_iso) if existing else now_iso,
+            "updatedAt": now_iso,
+        }
+        if sync_assets:
+            arow = conn.execute("SELECT value FROM app_state WHERE key='assets' FOR UPDATE").fetchone()
+            alist = list(arow[0] if arow and isinstance(arow[0], list) else [])
+            matched_a = None
+            if rec["assetTag"]:
+                matched_a = next((a for a in alist if isinstance(a, dict) and str(a.get("tag") or "").casefold() == rec["assetTag"].casefold()), None)
+            if not matched_a and rec["ipAddress"]:
+                matched_a = next((a for a in alist if isinstance(a, dict) and str(a.get("ipAddress") or "").strip() == rec["ipAddress"]), None)
+            if matched_a:
+                matched_a["name"] = rec["name"]
+                matched_a["type"] = "Printer"
+                matched_a["subtype"] = rec["printerType"]
+                if rec["ipAddress"]:
+                    matched_a["ipAddress"] = rec["ipAddress"]
+                if rec["site"]:
+                    matched_a["site"] = rec["site"]
+                if rec["department"]:
+                    matched_a["dept"] = rec["department"]
+                if rec["brand"]:
+                    matched_a["manufacturer"] = rec["brand"]
+                if rec["model"]:
+                    matched_a["model"] = rec["model"]
+                if rec["serial"]:
+                    matched_a["serial"] = rec["serial"]
+                if rec["webUiUrl"]:
+                    matched_a["managementUrl"] = rec["webUiUrl"]
+                rec["assetTag"] = str(matched_a.get("tag") or rec["assetTag"])
+            else:
+                used_tags = {str(a.get("tag") or "").casefold() for a in alist if isinstance(a, dict)}
+                n = 1
+                while f"PRT-{n:03d}".casefold() in used_tags:
+                    n += 1
+                new_tag = rec["assetTag"] or f"PRT-{n:03d}"
+                rec["assetTag"] = new_tag
+                alist.insert(0, {
+                    "tag": new_tag, "name": rec["name"], "type": "Printer", "subtype": rec["printerType"],
+                    "site": rec["site"], "dept": rec["department"], "owner": rec["usbHostPc"] or "Shared",
+                    "ipAddress": rec["ipAddress"], "macAddress": rec["macAddress"],
+                    "manufacturer": rec["brand"], "model": rec["model"], "serial": rec["serial"],
+                    "managementUrl": rec["webUiUrl"], "status": "Active",
+                    "specs": f"{rec['printerType']} · {rec['connectionType']}" + (f" · {rec['location']}" if rec["location"] else ""),
+                    "purchaseDate": now_iso[:10], "photos": [], "linkedInvoiceIds": [],
+                })
+            conn.execute("INSERT INTO app_state(key,value) VALUES('assets',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(alist),))
+            _pg_emit_notify(conn, "pulse", {"source": "assets", "action": "printer_sync"})
+
+        if existing:
+            doc["printers"] = [rec if p.get("id") == rec["id"] else p for p in doc["printers"]]
+            _record_printer_audit(doc, "printer_update", rec["name"], actor, f"Updated {rec['connectionType']} {rec['printerType']} ({rec['ipAddress'] or rec['usbHostPc']})")
+        else:
+            doc["printers"].insert(0, rec)
+            _record_printer_audit(doc, "printer_add", rec["name"], actor, f"Added {rec['connectionType']} {rec['printerType']} ({rec['ipAddress'] or rec['usbHostPc']})")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, printer=rec), (200 if existing else 201)
+
+
+@app.delete("/api/printers/<printer_id>")
+@signed_in
+def delete_printer_item(printer_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        target = next((p for p in doc["printers"] if p.get("id") == printer_id), None)
+        if not target:
+            return jsonify(error="Printer not found."), 404
+        doc["printers"] = [p for p in doc["printers"] if p.get("id") != printer_id]
+        for s in doc["printServers"]:
+            s["printerIds"] = [x for x in (s.get("printerIds") or []) if x != printer_id]
+            if s.get("defaultPrinterId") == printer_id:
+                s["defaultPrinterId"] = (s["printerIds"][0] if s["printerIds"] else "")
+        for m in doc["gpoMappings"]:
+            m["printerIds"] = [x for x in (m.get("printerIds") or []) if x != printer_id]
+            if m.get("defaultPrinterId") == printer_id:
+                m["defaultPrinterId"] = ""
+        _record_printer_audit(doc, "printer_delete", target.get("name") or printer_id, actor, "Removed printer from Printers module")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True)
+
+
+@app.post("/api/printers/probe")
+@signed_in
+def probe_printers_health():
+    """Probes 1 or ALL printers in parallel (non-blocking TCP 9100/631/80/515 + SNMP RFC 3805 toner/counter)."""
+    body = request.get_json(silent=True) or {}
+    only_ids = {str(x).strip() for x in (body.get("printerIds") or []) if str(x).strip()}
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+        a_row = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+    assets_list = [a for a in (a_row[0] if a_row and isinstance(a_row[0], list) else []) if isinstance(a, dict)]
+    assets_by_name = {}
+    for a in assets_list:
+        for k in (a.get("name"), a.get("tag"), a.get("hostname")):
+            if str(k or "").strip():
+                assets_by_name[str(k).strip().casefold()] = a
+
+    targets = [p for p in doc["printers"] if not only_ids or p.get("id") in only_ids]
+    results = {}
+    if targets:
+        with ThreadPoolExecutor(max_workers=min(16, max(1, len(targets)))) as ex:
+            futs = {ex.submit(_printer_probe_one, p, assets_by_name): p["id"] for p in targets}
+            for fut, pid in futs.items():
+                try:
+                    results[pid] = fut.result()
+                except Exception:
+                    results[pid] = {"status": "Offline", "latencyMs": None, "openPorts": [], "lastCheckedAt": _printer_now_iso()}
+
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        for p in doc["printers"]:
+            r = results.get(p.get("id"))
+            if r:
+                p.update(r)
+        _save_printers_doc(conn, doc)
+    online = sum(1 for r in results.values() if r.get("status") == "Online")
+    offline = sum(1 for r in results.values() if r.get("status") == "Offline")
+    return jsonify(ok=True, probed=len(results), online=online, offline=offline, results=results)
+
+
+@app.post("/api/printers/import-from-assets")
+@signed_in
+def import_printers_from_assets():
+    """Safely imports existing Printer assets from Asset Inventory into Printers module (strictly additive)."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        a_row = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+        alist = [a for a in (a_row[0] if a_row and isinstance(a_row[0], list) else []) if isinstance(a, dict)]
+        linked_tags = {str(p.get("assetTag") or "").casefold() for p in doc["printers"] if p.get("assetTag")}
+        linked_ips = {_printer_sanitize_host(p.get("ipAddress") or "").casefold() for p in doc["printers"] if p.get("ipAddress")}
+        now_iso = _printer_now_iso()
+        added = []
+        for a in alist:
+            at = str(a.get("type") or "").strip().lower()
+            an = str(a.get("name") or "").strip().lower()
+            if at != "printer" and not any(k in an for k in ("printer", "laserjet", "barcode", "zebra", "tsc ", "epson l", "canon lbp", "mfp")):
+                continue
+            tag = str(a.get("tag") or "")
+            ip = _printer_sanitize_host(a.get("ipAddress") or "")
+            if (tag and tag.casefold() in linked_tags) or (ip and ip.casefold() in linked_ips):
+                continue
+            sub = str(a.get("subtype") or "").lower()
+            if any(k in (an + " " + sub) for k in ("barcode", "zebra", "tsc", "thermal", "label", "tvs", "godex")):
+                p_type = "Barcode / Thermal"
+            elif any(k in (an + " " + sub) for k in ("inkjet", "ecotank", "deskjet", "ink tank", "epson l")):
+                p_type = "Inkjet"
+            elif any(k in (an + " " + sub) for k in ("mfp", "multifunction", "scanner", "all-in-one")):
+                p_type = "Multifunction MFP"
+            else:
+                p_type = "A4 Laser"
+            conn_t = "LAN" if ip else "USB"
+            dept = str(a.get("dept") or "").strip()
+            rec = {
+                "id": "prt-" + uuid.uuid4().hex[:8],
+                "name": str(a.get("name") or tag or "Printer")[:120],
+                "queueName": _printer_sanitize_queue(f"{dept}-{a.get('name') or tag}" if dept else (a.get("name") or tag)),
+                "assetTag": tag,
+                "brand": str(a.get("manufacturer") or "")[:60],
+                "model": str(a.get("model") or "")[:80],
+                "printerType": p_type,
+                "connectionType": conn_t,
+                "ipAddress": ip,
+                "port": 9100,
+                "protocol": "socket" if ip else "usb",
+                "usbHostPc": "" if ip else str(a.get("owner") or ""),
+                "usbShareName": "",
+                "driverName": "",
+                "cupsModel": "raw" if p_type == "Barcode / Thermal" else "everywhere",
+                "site": str(a.get("site") or "ARG")[:40],
+                "department": dept[:80],
+                "location": "",
+                "serial": str(a.get("serial") or "")[:80],
+                "macAddress": str(a.get("macAddress") or "")[:40],
+                "status": "USB Local" if conn_t == "USB" else (str(a.get("ipStatus") or "Unknown") if str(a.get("ipStatus") or "") in ("Online", "Offline") else "Unknown"),
+                "latencyMs": None, "openPorts": [], "tonerLevel": None, "pageCount": None,
+                "lastCheckedAt": "", "webUiUrl": f"http://{ip}" if ip else "",
+                "notes": "Imported from Asset Inventory",
+                "assignedUsers": [a["owner"]] if (a.get("owner") and a["owner"] not in ("Unassigned", "Shared")) else [],
+                "createdAt": now_iso, "updatedAt": now_iso,
+            }
+            doc["printers"].insert(0, rec)
+            if tag:
+                linked_tags.add(tag.casefold())
+            if ip:
+                linked_ips.add(ip.casefold())
+            added.append(rec["name"])
+        if added:
+            _record_printer_audit(doc, "asset_import", f"{len(added)} printers", actor, f"Imported {len(added)} printer(s) from Asset Inventory: {', '.join(added[:6])}")
+            _save_printers_doc(conn, doc)
+    return jsonify(ok=True, imported=len(added), names=added)
+
+
+@app.put("/api/printers/<printer_id>/assignments")
+@signed_in
+def update_printer_user_assignments(printer_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    users = sorted({str(x).strip() for x in (body.get("assignedUsers") or []) if str(x).strip()})
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        target = next((p for p in doc["printers"] if p.get("id") == printer_id), None)
+        if not target:
+            return jsonify(error="Printer not found."), 404
+        target["assignedUsers"] = users
+        target["updatedAt"] = _printer_now_iso()
+        _record_printer_audit(doc, "user_assign", target["name"], actor, f"Assigned {len(users)} user(s) to {target['name']}")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, assignedUsers=users)
+
+
+@app.put("/api/printers/cups/config")
+@signed_in
+def save_cups_config():
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        c = doc["cupsConfig"]
+        c["enabled"] = bool(body.get("enabled", True))
+        c["host"] = _printer_sanitize_host(body.get("host") or "")
+        c["port"] = max(1, min(65535, int(body.get("port") or 631)))
+        c["protocol"] = "https" if str(body.get("protocol") or "http").lower() == "https" else "http"
+        c["username"] = str(body.get("username") or "").strip()[:80]
+        if body.get("password"):
+            c["encryptedPassword"] = _printer_encrypt_pw(body["password"])
+        c["publishMdns"] = bool(body.get("publishMdns", True))
+        _record_printer_audit(doc, "cups_config", c["host"] or "CUPS", actor, f"Updated Ubuntu CUPS Print Server ({c['protocol']}://{c['host']}:{c['port']})")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, cupsConfig=_sanitize_cups_cfg(c))
+
+
+@app.post("/api/printers/cups/test")
+@signed_in
+def test_cups_server():
+    body = request.get_json(silent=True) or {}
+    host = _printer_sanitize_host(body.get("host") or "")
+    port = max(1, min(65535, int(body.get("port") or 631)))
+    proto = "https" if str(body.get("protocol") or "http").lower() == "https" else "http"
+    if not host:
+        return jsonify(error="Enter Ubuntu CUPS Server IP or hostname first."), 400
+    t0 = time.monotonic()
+    try:
+        with socket.create_connection((host, port), timeout=2.5):
+            ms = round((time.monotonic() - t0) * 1000.0, 1)
+    except OSError as exc:
+        with db() as conn:
+            doc = _load_printers_doc(conn, for_update=True)
+            doc["cupsConfig"]["lastStatus"] = "Unreachable"
+            doc["cupsConfig"]["lastProbeAt"] = _printer_now_iso()
+            _save_printers_doc(conn, doc)
+        return jsonify(error=f"Cannot reach CUPS server {host}:{port} ({exc}). Run the Ubuntu CUPS setup script on that server first."), 400
+
+    queues = []
+    try:
+        req = URLRequest(f"{proto}://{host}:{port}/printers/", headers={"User-Agent": "NorthstarIT-CUPS-Probe"})
+        with urlopen(req, timeout=2.5) as resp:
+            html_txt = resp.read(65536).decode("utf-8", errors="ignore")
+            queues = sorted(set(re.findall(r'href="/printers/([A-Za-z0-9_.-]+)"', html_txt)))[:60]
+    except Exception:
+        pass
+
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        doc["cupsConfig"]["lastStatus"] = "Connected"
+        doc["cupsConfig"]["lastLatencyMs"] = ms
+        doc["cupsConfig"]["lastProbeAt"] = _printer_now_iso()
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, latencyMs=ms, queues=queues, url=f"{proto}://{host}:{port}/printers/")
+
+
+@app.get("/api/printers/cups/setup-script")
+@signed_in
+def download_full_cups_setup_script():
+    srv_id = str(request.args.get("serverId") or "").strip()
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+    script = _printer_build_cups_setup_script(doc, server_ids=[srv_id] if srv_id else None)
+    fname = f"setup-cups-{_printer_sanitize_queue(srv_id or 'all-depts').lower()}.sh"
+    return Response(script, mimetype="text/x-shellscript", headers={"Content-Disposition": f'attachment; filename="{fname}"'})
+
+
+@app.post("/api/printers/servers")
+@signed_in
+def save_department_print_server():
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:100]
+    if not name:
+        return jsonify(error="Department Print Server name is required (e.g. IT Printer Server)."), 400
+    pids = [str(x).strip() for x in (body.get("printerIds") or []) if str(x).strip()]
+    if not pids:
+        return jsonify(error="Select at least one printer to include in this Department Print Server."), 400
+
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        valid_ids = {p["id"] for p in doc["printers"]}
+        pids = [x for x in pids if x in valid_ids]
+        if not pids:
+            return jsonify(error="Selected printers no longer exist."), 400
+        def_id = str(body.get("defaultPrinterId") or "").strip()
+        if def_id not in pids:
+            def_id = pids[0]
+        sid = str(body.get("id") or "").strip()
+        existing = next((s for s in doc["printServers"] if s.get("id") == sid), None) if sid else None
+        now_iso = _printer_now_iso()
+        mode = str(body.get("deliveryMode") or "hybrid").strip().lower()
+        if mode not in ("cups_ipp", "direct_ip", "hybrid"):
+            mode = "hybrid"
+        rec = {
+            "id": existing["id"] if existing else ("psrv-" + uuid.uuid4().hex[:8]),
+            "name": name,
+            "slug": _printer_sanitize_queue(name).lower(),
+            "department": str(body.get("department") or "").strip()[:80],
+            "site": str(body.get("site") or "ARG").strip()[:40],
+            "printerIds": pids,
+            "defaultPrinterId": def_id,
+            "deliveryMode": mode,
+            "selfServiceEnabled": bool(body.get("selfServiceEnabled", True)),
+            "publishAvahi": bool(body.get("publishAvahi", True)),
+            "description": str(body.get("description") or "").strip()[:240],
+            "createdAt": existing.get("createdAt", now_iso) if existing else now_iso,
+            "updatedAt": now_iso,
+        }
+        if existing:
+            doc["printServers"] = [rec if s.get("id") == rec["id"] else s for s in doc["printServers"]]
+        else:
+            doc["printServers"].insert(0, rec)
+        _record_printer_audit(doc, "print_server_save", rec["name"], actor, f"Saved Dept Print Server '{rec['name']}' with {len(pids)} printer(s)")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, printServer=rec), (200 if existing else 201)
+
+
+@app.delete("/api/printers/servers/<srv_id>")
+@signed_in
+def delete_department_print_server(srv_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        target = next((s for s in doc["printServers"] if s.get("id") == srv_id), None)
+        if not target:
+            return jsonify(error="Department Print Server not found."), 404
+        doc["printServers"] = [s for s in doc["printServers"] if s.get("id") != srv_id]
+        _record_printer_audit(doc, "print_server_delete", target["name"], actor, "Deleted Department Print Server")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True)
+
+
+@app.get("/api/public/printers/servers/<srv_id>/install/<os_kind>")
+def download_self_service_printer_installer(srv_id, os_kind):
+    """Self-service 1-click installer for Windows (.bat) or Ubuntu (.sh) — works on BOTH Domain & Non-Domain PCs!"""
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+    srv_obj = next((s for s in doc["printServers"] if s.get("id") == srv_id or s.get("slug") == srv_id), None)
+    if not srv_obj or not srv_obj.get("selfServiceEnabled", True):
+        return jsonify(error="Department Print Server installer not found or self-service disabled."), 404
+    by_id = {p["id"]: p for p in doc["printers"]}
+    printers = [by_id[pid] for pid in (srv_obj.get("printerIds") or []) if pid in by_id]
+    slug = _printer_sanitize_queue(srv_obj.get("slug") or srv_obj.get("name") or "printers")
+    kind = str(os_kind or "").strip().lower()
+    if kind == "windows":
+        bat = _printer_build_windows_installer(srv_obj, printers, doc["cupsConfig"])
+        return Response(bat, mimetype="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="Install-{slug}.bat"'})
+    if kind in ("ubuntu", "linux"):
+        sh = _printer_build_ubuntu_installer(srv_obj, printers, doc["cupsConfig"])
+        return Response(sh, mimetype="text/x-shellscript", headers={"Content-Disposition": f'attachment; filename="install-{slug}.sh"'})
+    return jsonify(error="Unsupported OS kind (use windows or ubuntu)."), 400
+
+
+@app.get("/api/public/printers/servers/<srv_id>/guide")
+def public_printer_server_guide(srv_id):
+    """Clean self-service user guide page (shareable via WhatsApp / Helpdesk) for adding a Department's printers on any PC."""
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+    srv_obj = next((s for s in doc["printServers"] if s.get("id") == srv_id or s.get("slug") == srv_id), None)
+    if not srv_obj or not srv_obj.get("selfServiceEnabled", True):
+        return Response("<h2>Print Server guide not found.</h2>", status=404, mimetype="text/html")
+    by_id = {p["id"]: p for p in doc["printers"]}
+    printers = [by_id[pid] for pid in (srv_obj.get("printerIds") or []) if pid in by_id]
+    cups = doc["cupsConfig"]
+    cups_host = _printer_sanitize_host(cups.get("host") or "")
+    cups_port = int(cups.get("port") or 631)
+    base_url = request.host_url.rstrip("/")
+    win_url = f"{base_url}/api/public/printers/servers/{srv_obj['id']}/install/windows"
+    ubu_url = f"{base_url}/api/public/printers/servers/{srv_obj['id']}/install/ubuntu"
+    row_items = []
+    for p in printers:
+        qn = p.get("queueName") or ""
+        addr_disp = f"http://{cups_host}:{cups_port}/printers/{qn}" if (cups_host and _printer_is_network(p)) else (p.get("ipAddress") or "Local USB")
+        ip_disp = p.get("ipAddress") or ("USB on " + (p.get("usbHostPc") or "Host PC"))
+        row_items.append(
+            f"<tr><td><b>{html.escape(str(p.get('name') or ''))}</b></td>"
+            f"<td>{html.escape(str(p.get('printerType') or ''))}</td>"
+            f"<td>{html.escape(str(p.get('connectionType') or ''))}</td>"
+            f"<td><code>{html.escape(str(ip_disp))}</code></td>"
+            f"<td><code>{html.escape(str(addr_disp))}</code></td></tr>"
+        )
+    rows_html = "".join(row_items)
+    cups_note = (f" (or enter CUPS URL <code>http://{html.escape(cups_host)}:{cups_port}/printers/&lt;Queue&gt;</code>)") if cups_host else " (or add by TCP/IP address listed below)"
+    page = f"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{html.escape(srv_obj['name'])} — Self-Service Printer Setup</title>
+<style>body{{font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a;margin:0;padding:24px}}
+.card{{max-width:780px;margin:0 auto;background:#fff;border:1px solid #e2e8f0;border-radius:16px;padding:24px;box-shadow:0 8px 28px rgba(15,23,42,.06)}}
+h1{{margin:0 0 6px;font-size:22px}} .sub{{color:#64748b;font-size:13.5px;margin-bottom:18px}}
+.btns{{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0 20px}}
+.btn{{display:inline-flex;align-items:center;gap:6px;padding:10px 16px;border-radius:10px;text-decoration:none;font-weight:700;font-size:13.5px}}
+.btn-win{{background:#2563eb;color:#fff}} .btn-ubu{{background:#0f766e;color:#fff}}
+pre{{background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:10px;overflow-x:auto;font-size:12.5px}}
+table{{width:100%;border-collapse:collapse;font-size:13px;margin-top:10px}} th,td{{text-align:left;padding:8px 10px;border-bottom:1px solid #e2e8f0}} th{{background:#f8fafc;color:#475569;font-size:11px;text-transform:uppercase}}</style></head>
+<body><div class="card"><h1>🖨️ {html.escape(srv_obj['name'])}</h1>
+<div class="sub">Department: <b>{html.escape(srv_obj.get('department') or 'All')}</b> · Site: <b>{html.escape(srv_obj.get('site') or 'All')}</b> · Works on Domain &amp; Non-Domain Windows &amp; Ubuntu PCs</div>
+<div class="btns"><a class="btn btn-win" href="{html.escape(win_url)}">🪟 Download 1-Click Windows Installer (.bat)</a><a class="btn btn-ubu" href="{html.escape(ubu_url)}">🐧 Download Ubuntu Installer (.sh)</a></div>
+<h3>Option 1 — Windows 10 / 11 (1-Click)</h3><p>Click <b>Download 1-Click Windows Installer (.bat)</b> above and double-click the downloaded file. All printers below install automatically!</p>
+<h3>Option 2 — Ubuntu / Linux (1 Command)</h3><pre>curl -sSL "{html.escape(ubu_url)}" | sudo bash</pre>
+<h3>Option 3 — Manual Add via Settings / Control Panel</h3>
+<p>Open <b>Settings → Printers &amp; Scanners → Add Device</b> and select any printer labeled <b>[{html.escape(srv_obj['name'])}]</b>{cups_note}.</p>
+<h3>Included Printers ({len(printers)})</h3><table><thead><tr><th>Printer</th><th>Type</th><th>Link</th><th>IP / Host</th><th>Shared Address</th></tr></thead><tbody>{rows_html}</tbody></table>
+</div></body></html>"""
+    return Response(page, mimetype="text/html; charset=utf-8")
+
+
+@app.post("/api/printers/gpo-mappings")
+@signed_in
+def save_printer_gpo_mapping():
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:120]
+    t_type = str(body.get("targetType") or "department").strip().lower()
+    t_val = str(body.get("targetValue") or "").strip()[:220]
+    if not name:
+        return jsonify(error="Rule name is required."), 400
+    if t_type not in ("user", "group", "department", "ou", "all"):
+        return jsonify(error="Invalid GPO target type."), 400
+    if t_type != "all" and not t_val:
+        return jsonify(error="Choose an AD User, Group, Department, or OU target."), 400
+    pids = [str(x).strip() for x in (body.get("printerIds") or []) if str(x).strip()]
+    psrv_id = str(body.get("printServerId") or "").strip()
+    if not pids and not psrv_id:
+        return jsonify(error="Select a Department Print Server or at least one LAN / Wi-Fi printer."), 400
+
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        printers_by_id = {p["id"]: p for p in doc["printers"]}
+        # Filter out USB printers from GPO rule with warning note
+        usb_skipped = [printers_by_id[x]["name"] for x in pids if x in printers_by_id and not _printer_is_network(printers_by_id[x])]
+        net_pids = [x for x in pids if x in printers_by_id and _printer_is_network(printers_by_id[x])]
+        mid = str(body.get("id") or "").strip()
+        existing = next((m for m in doc["gpoMappings"] if m.get("id") == mid), None) if mid else None
+        now_iso = _printer_now_iso()
+        rec = {
+            "id": existing["id"] if existing else ("pgpo-" + uuid.uuid4().hex[:8]),
+            "name": name,
+            "enabled": bool(body.get("enabled", True)),
+            "targetType": t_type,
+            "targetValue": "" if t_type == "all" else t_val,
+            "adDomainId": str(body.get("adDomainId") or "").strip()[:40],
+            "printServerId": psrv_id,
+            "printerIds": net_pids,
+            "defaultPrinterId": str(body.get("defaultPrinterId") or "").strip(),
+            "linkedGpoGuid": existing.get("linkedGpoGuid", "") if existing else "",
+            "linkedGpoName": existing.get("linkedGpoName", "") if existing else "",
+            "notes": str(body.get("notes") or "").strip()[:240],
+            "createdAt": existing.get("createdAt", now_iso) if existing else now_iso,
+            "updatedAt": now_iso,
+        }
+        if existing:
+            doc["gpoMappings"] = [rec if m.get("id") == rec["id"] else m for m in doc["gpoMappings"]]
+        else:
+            doc["gpoMappings"].insert(0, rec)
+        _record_printer_audit(doc, "gpo_rule_save", rec["name"], actor, f"Saved AD GPO Printer Rule '{rec['name']}' ({t_type}: {t_val or 'All'})")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True, mapping=rec, usbSkipped=usb_skipped), (200 if existing else 201)
+
+
+@app.delete("/api/printers/gpo-mappings/<map_id>")
+@signed_in
+def delete_printer_gpo_mapping(map_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        doc = _load_printers_doc(conn, for_update=True)
+        target = next((m for m in doc["gpoMappings"] if m.get("id") == map_id), None)
+        if not target:
+            return jsonify(error="GPO printer mapping not found."), 404
+        doc["gpoMappings"] = [m for m in doc["gpoMappings"] if m.get("id") != map_id]
+        _record_printer_audit(doc, "gpo_rule_delete", target["name"], actor, "Deleted AD GPO printer mapping")
+        _save_printers_doc(conn, doc)
+    return jsonify(ok=True)
+
+
+@app.post("/api/printers/gpo-mappings/<map_id>/push-ad-gpo")
+@signed_in
+def push_printer_mapping_to_ad_gpo(map_id):
+    """Creates & links a real Active Directory GPO container (Northstar Printer Deploy) in the connected AD domain."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+        mapping = next((m for m in doc["gpoMappings"] if m.get("id") == map_id), None)
+        if not mapping:
+            return jsonify(error="GPO printer mapping not found."), 404
+        d_doc = _load_ad_domains_doc(conn)
+        doms = d_doc.get("domains") or []
+        if not doms:
+            return jsonify(error="No Active Directory server connected yet. Connect your AD server in Active Directory first."), 400
+        dom = next((d for d in doms if d["id"] == mapping.get("adDomainId")), doms[0])
+        c_doc = _load_ad_cache_doc(conn)
+        cache = (c_doc.get("byDomain") or {}).get(dom["id"]) or {}
+        base_dn = dom["baseDn"]
+        target_dn = base_dn
+        if mapping["targetType"] == "ou" and "=" in str(mapping.get("targetValue") or ""):
+            target_dn = mapping["targetValue"]
+        elif mapping["targetType"] == "department":
+            ou_match = next((o for o in (cache.get("ous") or []) if str(o.get("name") or "").casefold() == str(mapping.get("targetValue") or "").casefold()), None)
+            if ou_match:
+                target_dn = ou_match["dn"]
+
+    gpo_name = f"Northstar Printers — {mapping['name']}"[:120]
+    guid = "{" + str(uuid.uuid4()).upper() + "}"
+    dns = _ad_domain_dns_from_base_dn(base_dn)
+    gpo_dn = f"CN={guid},CN=Policies,CN=System,{base_dn}"
+    sysvol_path = f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{guid}"
+
+    if not dom.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom.get("encryptedBindPassword"))
+        def _do_push(c, _s):
+            c.add(gpo_dn, ["top", "container", "groupPolicyContainer"], {
+                "cn": guid, "displayName": gpo_name, "flags": 0, "versionNumber": 65536,
+                "gPCFunctionalityVersion": 2, "gPCFileSysPath": sysvol_path,
+                "description": f"Auto-deploy LAN/Wi-Fi printers for {mapping['targetType']}:{mapping['targetValue'] or 'All'}",
+            })
+            _ad_assert_ldap_ok(c, "create printer GPO")
+            for sub in ("User", "Machine"):
+                c.add(f"CN={sub},{gpo_dn}", ["top", "container"], {"cn": sub})
+            c.search(target_dn, "(objectClass=*)", search_scope=_LDAP_BASE, attributes=["gPLink"])
+            cur_str = _ad_attr_str(c.entries[0], "gPLink") if c.entries else ""
+            links = _ad_parse_gplink(cur_str)
+            links.append({"dn": gpo_dn, "guid": guid, "options": 0, "enabled": True, "enforced": False})
+            c.modify(target_dn, {"gPLink": [(_LDAP_MOD_REPLACE, [_ad_build_gplink(links)])]})
+            _ad_assert_ldap_ok(c, "link printer GPO")
+        try:
+            _ad_live_execute(dom, pw_bind, _do_push)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    now_iso = _printer_now_iso()
+    new_gpo = {
+        "guid": guid, "dn": gpo_dn, "displayName": gpo_name, "flags": 0, "statusLabel": "All Enabled",
+        "versionNumber": 65536, "userVersion": 1, "computerVersion": 0, "sysvolPath": sysvol_path,
+        "description": f"Northstar Printer Auto-Deploy ({mapping['targetType']}: {mapping['targetValue'] or 'All'})",
+        "whenCreated": now_iso, "whenChanged": now_iso,
+    }
+    with db() as conn:
+        d_doc, dom_u, c_doc, cache = _ad_get_domain_and_cache(conn, dom["id"], for_update=True)
+        cache.setdefault("gpos", []).append(new_gpo)
+        new_lk = {"dn": gpo_dn, "guid": guid, "options": 0, "enabled": True, "enforced": False}
+        if target_dn.casefold() == base_dn.casefold():
+            cache.setdefault("domainGpLinks", []).append(new_lk)
+        else:
+            for o in (cache.get("ous") or []):
+                if str(o.get("dn") or "").casefold() == target_dn.casefold():
+                    o.setdefault("gpLinks", []).append(new_lk)
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom["id"], dom["name"], "printer_gpo_push", gpo_dn, gpo_name, actor, f"Created & linked Printer Auto-Deploy GPO to {target_dn}")
+
+        doc = _load_printers_doc(conn, for_update=True)
+        for m in doc["gpoMappings"]:
+            if m.get("id") == map_id:
+                m["linkedGpoGuid"] = guid
+                m["linkedGpoName"] = gpo_name
+                m["adDomainId"] = dom["id"]
+                m["updatedAt"] = now_iso
+        _record_printer_audit(doc, "gpo_push", gpo_name, actor, f"Pushed AD GPO '{gpo_name}' to {dom['name']} ({_ad_rdn_value(target_dn)})")
+        _save_printers_doc(conn, doc)
+
+    return jsonify(ok=True, gpo=new_gpo, targetDn=target_dn, domainName=dom["name"])
+
+
+@app.get("/api/printers/gpo-script")
+@signed_in
+def download_ad_gpo_printer_script():
+    with db() as conn:
+        doc = _load_printers_doc(conn)
+    ps1 = _printer_build_ad_gpo_ps1(doc)
+    return Response(ps1, mimetype="text/plain; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="Northstar-AD-Printer-Deploy.ps1"'})
 
 
 init_db()
