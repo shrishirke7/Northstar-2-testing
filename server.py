@@ -2512,6 +2512,14 @@ def get_notification_history():
                 "forName": ev.get("targetHostName") or "",
             }, who, is_adm):
                 continue
+        elif ev_kind == "ad_pwd_expiry":
+            ev_user = str(ev.get("targetUsername") or "").strip().casefold()
+            t_users = {str(u or "").strip().casefold() for u in (ev.get("targetUsers") or []) if str(u).strip()}
+            if ev_user:
+                t_users.add(ev_user)
+            can_ad = is_adm or module_access(who, "ad", write=False)
+            if not can_ad and not (uname_cf and uname_cf in t_users):
+                continue
         elif _is_device_notif_event(ev):
             if _is_cctv_notif_event(ev):
                 if not can_surveillance:
@@ -15169,6 +15177,194 @@ def _ad_filetime_to_iso(raw_val):
         return ""
 
 
+def _ad_parse_timespan_seconds(raw_val, default_sec=0):
+    """Converts AD negative 100ns interval (or timedelta) into positive integer seconds."""
+    if isinstance(raw_val, list):
+        raw_val = raw_val[0] if raw_val else None
+    if raw_val is None or raw_val == "":
+        return default_sec
+    if isinstance(raw_val, timedelta):
+        return abs(int(raw_val.total_seconds()))
+    if isinstance(raw_val, bytes):
+        raw_val = raw_val.decode("utf-8", errors="ignore")
+    s = str(raw_val).strip()
+    if not s:
+        return default_sec
+    try:
+        n = int(s)
+        # AD uses -9223372036854775808 (or -2^63) to mean "Never expires"
+        if abs(n) >= 9000000000000000000:
+            return 0
+        return abs(n) // 10_000_000
+    except (ValueError, TypeError):
+        return default_sec
+
+
+def _ad_seconds_to_neg_filetime(seconds):
+    sec = max(0, int(seconds or 0))
+    if sec == 0:
+        return "-9223372036854775808"
+    return str(-sec * 10_000_000)
+
+
+_AD_GPO_FLAG_LABELS = {
+    0: "All Enabled",
+    1: "User Config Disabled",
+    2: "Computer Config Disabled",
+    3: "All Settings Disabled",
+}
+
+
+def _ad_gpo_status_label(flags):
+    try:
+        return _AD_GPO_FLAG_LABELS.get(int(flags or 0), "All Enabled")
+    except (ValueError, TypeError):
+        return "All Enabled"
+
+
+def _ad_parse_gplink(raw_str):
+    """Parses AD gPLink syntax: [LDAP://cn={GUID},...;0][LDAP://...;2]."""
+    out = []
+    if not raw_str:
+        return out
+    for m in re.finditer(r"\[LDAP://([^;\]]+);(\d+)\]", str(raw_str), flags=re.IGNORECASE):
+        dn = m.group(1).strip()
+        opt = int(m.group(2))
+        guid_m = re.search(r"(\{[0-9A-Fa-f-]{36}\})", dn)
+        guid = guid_m.group(1).upper() if guid_m else _ad_rdn_value(dn)
+        out.append({
+            "dn": dn,
+            "guid": guid,
+            "options": opt,
+            "enabled": not bool(opt & 1),
+            "enforced": bool(opt & 2),
+        })
+    return out
+
+
+def _ad_build_gplink(links):
+    parts = []
+    for lk in (links or []):
+        dn = str(lk.get("dn") or "").strip()
+        if not dn:
+            continue
+        opt = 0
+        if not lk.get("enabled", True):
+            opt |= 1
+        if lk.get("enforced", False):
+            opt |= 2
+        parts.append(f"[LDAP://{dn};{opt}]")
+    return "".join(parts)
+
+
+def _ad_compute_pwd_expiry(user, max_pwd_age_days=90, now_dt=None):
+    """Returns (age_days, expires_at_iso, days_left, bucket) for an AD user."""
+    if not isinstance(user, dict):
+        return None, "", None, "healthy"
+    if user.get("passwordNeverExpires"):
+        return None, "", None, "never"
+    if user.get("mustChangePassword"):
+        return None, "", 0, "expired"
+    max_days = int(max_pwd_age_days or 0)
+    if max_days <= 0:
+        return None, "", None, "never"
+    pls_iso = str(user.get("pwdLastSet") or "").strip()
+    if not pls_iso:
+        return None, "", None, "healthy"
+    pls_dt = _task_parse_dt(pls_iso)
+    if not pls_dt:
+        return None, "", None, "healthy"
+    now_dt = now_dt or datetime.now(timezone.utc)
+    age_days = max(0, int((now_dt - pls_dt).total_seconds() // 86400))
+    exp_dt = pls_dt + timedelta(days=max_days)
+    days_left = int((exp_dt - now_dt).total_seconds() // 86400)
+    if days_left <= 0:
+        bucket = "expired"
+    elif days_left <= 3:
+        bucket = "critical_3d"
+    elif days_left <= 7:
+        bucket = "warn_7d"
+    elif days_left <= 14:
+        bucket = "soon_14d"
+    else:
+        bucket = "healthy"
+    return age_days, exp_dt.isoformat(timespec="seconds"), days_left, bucket
+
+
+def _load_ad_role_rules_doc(conn, for_update=False):
+    sql = "SELECT value FROM app_state WHERE key='ad_role_rules'" + (" FOR UPDATE" if for_update else "")
+    row = conn.execute(sql).fetchone()
+    val = row[0] if row and isinstance(row[0], dict) else {}
+    by_dom = val.get("byDomain") if isinstance(val.get("byDomain"), dict) else {}
+    return {"byDomain": by_dom}
+
+
+def _save_ad_role_rules_doc(conn, doc):
+    conn.execute(
+        "INSERT INTO app_state(key,value) VALUES('ad_role_rules',%s::jsonb) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",
+        (json.dumps({"byDomain": doc.get("byDomain") or {}}),),
+    )
+
+
+def _load_ad_pwd_alert_doc(conn, for_update=False):
+    sql = "SELECT value FROM app_state WHERE key='ad_pwd_alert_cfg'" + (" FOR UPDATE" if for_update else "")
+    row = conn.execute(sql).fetchone()
+    val = row[0] if row and isinstance(row[0], dict) else {}
+    by_dom = val.get("byDomain") if isinstance(val.get("byDomain"), dict) else {}
+    return {"byDomain": by_dom}
+
+
+def _save_ad_pwd_alert_doc(conn, doc):
+    conn.execute(
+        "INSERT INTO app_state(key,value) VALUES('ad_pwd_alert_cfg',%s::jsonb) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",
+        (json.dumps({"byDomain": doc.get("byDomain") or {}}),),
+    )
+
+
+def _ad_match_role_rule(au, rules, resolved_dept="", grp_names=None):
+    """Returns highest-priority matching enabled role-mapping rule for an AD user, or None."""
+    if not rules:
+        return None
+    enabled_rules = [r for r in rules if isinstance(r, dict) and r.get("enabled", True)]
+    enabled_rules.sort(key=lambda x: (int(x.get("priority") or 50), str(x.get("createdAt") or "")))
+    u_dn_cf = str(au.get("dn") or "").strip().casefold()
+    u_parent_cf = str(au.get("parentDn") or "").strip().casefold()
+    u_dept_cf = str(au.get("department") or resolved_dept or "").strip().casefold()
+    u_all_depts = {u_dept_cf} if u_dept_cf else set()
+    for d in (au.get("effectiveDepartments") or []):
+        if str(d).strip():
+            u_all_depts.add(str(d).strip().casefold())
+    u_grps_cf = set()
+    for gdn in (au.get("memberOf") or []):
+        gs = str(gdn or "").strip()
+        if gs:
+            u_grps_cf.add(gs.casefold())
+            u_grps_cf.add(_ad_rdn_value(gs).casefold())
+    for gn in (grp_names or []):
+        if str(gn).strip():
+            u_grps_cf.add(str(gn).strip().casefold())
+
+    for r in enabled_rules:
+        mtype = str(r.get("matchType") or "group").strip().lower()
+        mval = str(r.get("matchValue") or "").strip().casefold()
+        if mtype == "default":
+            return r
+        if not mval:
+            continue
+        if mtype == "group":
+            if mval in u_grps_cf or _ad_rdn_value(mval).casefold() in u_grps_cf:
+                return r
+        elif mtype == "department":
+            if mval in u_all_depts:
+                return r
+        elif mtype == "ou":
+            if u_parent_cf == mval or u_parent_cf.endswith("," + mval) or (f"ou={mval}," in u_dn_cf):
+                return r
+    return None
+
+
 def _ad_parse_uac(uac_val):
     try:
         n = int(uac_val or _AD_UAC_NORMAL)
@@ -15347,14 +15543,28 @@ def _sanitize_ad_domain(d):
 def _ad_seed_demo_cache(dom):
     base = str(dom.get("baseDn") or "DC=swarnshilp,DC=local").strip()
     dns = _ad_domain_dns_from_base_dn(base)
-    now_iso = _ad_now_iso()
+    now_dt = datetime.now(timezone.utc)
+    now_iso = now_dt.isoformat(timespec="seconds")
+    ago_88d = (now_dt - timedelta(days=88)).isoformat(timespec="seconds")
+    ago_85d = (now_dt - timedelta(days=85)).isoformat(timespec="seconds")
+    ago_40d = (now_dt - timedelta(days=40)).isoformat(timespec="seconds")
+
+    gpo1_guid = "{31B2F340-016D-11D2-945F-00C04FB984F9}"
+    gpo2_guid = "{6AC1786C-016F-11D2-945F-00C04FB984F9}"
+    gpo3_guid = "{A7E4B210-4D3C-4E81-9F12-102938475601}"
+    gpo4_guid = "{B8F5C321-5E4D-4F92-8E23-203948576602}"
+    gpo1_dn = f"CN={gpo1_guid},CN=Policies,CN=System,{base}"
+    gpo2_dn = f"CN={gpo2_guid},CN=Policies,CN=System,{base}"
+    gpo3_dn = f"CN={gpo3_guid},CN=Policies,CN=System,{base}"
+    gpo4_dn = f"CN={gpo4_guid},CN=Policies,CN=System,{base}"
+
     ous = [
-        {"dn": f"OU=Departments,{base}", "name": "Departments", "parentDn": base, "description": "All company departments"},
-        {"dn": f"OU=IT,OU=Departments,{base}", "name": "IT", "parentDn": f"OU=Departments,{base}", "description": "IT Infrastructure & Support"},
-        {"dn": f"OU=Finance,OU=Departments,{base}", "name": "Finance", "parentDn": f"OU=Departments,{base}", "description": "Accounts & GST Finance"},
-        {"dn": f"OU=Production,OU=Departments,{base}", "name": "Production", "parentDn": f"OU=Departments,{base}", "description": "Manufacturing & Plant Operations"},
-        {"dn": f"OU=Workstations,{base}", "name": "Workstations", "parentDn": base, "description": "Domain-joined desktops & laptops"},
-        {"dn": f"OU=Security Groups,{base}", "name": "Security Groups", "parentDn": base, "description": "RBAC & File Share Access Groups"},
+        {"dn": f"OU=Departments,{base}", "name": "Departments", "parentDn": base, "description": "All company departments", "gpLinks": [], "blockInheritance": False},
+        {"dn": f"OU=IT,OU=Departments,{base}", "name": "IT", "parentDn": f"OU=Departments,{base}", "description": "IT Infrastructure & Support", "gpLinks": [], "blockInheritance": False},
+        {"dn": f"OU=Finance,OU=Departments,{base}", "name": "Finance", "parentDn": f"OU=Departments,{base}", "description": "Accounts & GST Finance", "gpLinks": [], "blockInheritance": False},
+        {"dn": f"OU=Production,OU=Departments,{base}", "name": "Production", "parentDn": f"OU=Departments,{base}", "description": "Manufacturing & Plant Operations", "gpLinks": [{"dn": gpo3_dn, "guid": gpo3_guid, "options": 0, "enabled": True, "enforced": False}], "blockInheritance": False},
+        {"dn": f"OU=Workstations,{base}", "name": "Workstations", "parentDn": base, "description": "Domain-joined desktops & laptops", "gpLinks": [{"dn": gpo4_dn, "guid": gpo4_guid, "options": 0, "enabled": True, "enforced": False}, {"dn": gpo3_dn, "guid": gpo3_guid, "options": 2, "enabled": True, "enforced": True}], "blockInheritance": False},
+        {"dn": f"OU=Security Groups,{base}", "name": "Security Groups", "parentDn": base, "description": "RBAC & File Share Access Groups", "gpLinks": [], "blockInheritance": False},
     ]
     g_it = f"CN=IT-Admins,OU=Security Groups,{base}"
     g_fin = f"CN=Finance-ERP,OU=Security Groups,{base}"
@@ -15369,10 +15579,10 @@ def _ad_seed_demo_cache(dom):
 
     users = [
         {"dn": u1, "cn": "Shree Patil", "displayName": "Shree Patil", "givenName": "Shree", "sn": "Patil", "samAccountName": "shree.patil", "upn": f"shree.patil@{dns}", "mail": f"shree.patil@{dns}", "department": "IT", "title": "IT Head", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10001", "mobile": "+91-98200-10001", "managerDn": "", "description": "Domain Systems Lead", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": True, "uac": 66048, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_it, g_vpn, g_all]},
-        {"dn": u2, "cn": "Rahul Deshmukh", "displayName": "Rahul Deshmukh", "givenName": "Rahul", "sn": "Deshmukh", "samAccountName": "rahul.d", "upn": f"rahul.d@{dns}", "mail": f"rahul.d@{dns}", "department": "IT", "title": "System Engineer", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10002", "mobile": "", "managerDn": u1, "description": "Network & Samba4 Engineer", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_it, g_all]},
-        {"dn": u3, "cn": "Priya Shah", "displayName": "Priya Shah", "givenName": "Priya", "sn": "Shah", "samAccountName": "priya.shah", "upn": f"priya.shah@{dns}", "mail": f"priya.shah@{dns}", "department": "Finance", "title": "Accounts Manager", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10003", "mobile": "", "managerDn": "", "description": "ERP & Tally Lead", "parentDn": f"OU=Finance,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_fin, g_vpn, g_all]},
-        {"dn": u4, "cn": "Amit Joshi", "displayName": "Amit Joshi", "givenName": "Amit", "sn": "Joshi", "samAccountName": "amit.joshi", "upn": f"amit.joshi@{dns}", "mail": f"amit.joshi@{dns}", "department": "Production", "title": "Shift Supervisor", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": "", "description": "Plant Floor Lead", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": False, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 514, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_all]},
-        {"dn": u5, "cn": "Locked Account", "displayName": "Nikhil Pawar", "givenName": "Nikhil", "sn": "Pawar", "samAccountName": "nikhil.p", "upn": f"nikhil.p@{dns}", "mail": f"nikhil.p@{dns}", "department": "Production", "title": "QC Operator", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": u4, "description": "Locked after failed sign-ins", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": True, "lockedOut": True, "mustChangePassword": True, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": "", "whenCreated": now_iso, "memberOf": [g_all]},
+        {"dn": u2, "cn": "Rahul Deshmukh", "displayName": "Rahul Deshmukh", "givenName": "Rahul", "sn": "Deshmukh", "samAccountName": "rahul.d", "upn": f"rahul.d@{dns}", "mail": f"rahul.d@{dns}", "department": "IT", "title": "System Engineer", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10002", "mobile": "", "managerDn": u1, "description": "Network & Samba4 Engineer", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_88d, "whenCreated": ago_88d, "memberOf": [g_it, g_all]},
+        {"dn": u3, "cn": "Priya Shah", "displayName": "Priya Shah", "givenName": "Priya", "sn": "Shah", "samAccountName": "priya.shah", "upn": f"priya.shah@{dns}", "mail": f"priya.shah@{dns}", "department": "Finance", "title": "Accounts Manager", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10003", "mobile": "", "managerDn": "", "description": "ERP & Tally Lead", "parentDn": f"OU=Finance,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_85d, "whenCreated": ago_85d, "memberOf": [g_fin, g_vpn, g_all]},
+        {"dn": u4, "cn": "Amit Joshi", "displayName": "Amit Joshi", "givenName": "Amit", "sn": "Joshi", "samAccountName": "amit.joshi", "upn": f"amit.joshi@{dns}", "mail": f"amit.joshi@{dns}", "department": "Production", "title": "Shift Supervisor", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": "", "description": "Plant Floor Lead", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": False, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 514, "lastLogon": ago_40d, "pwdLastSet": ago_40d, "whenCreated": ago_40d, "memberOf": [g_all]},
+        {"dn": u5, "cn": "Locked Account", "displayName": "Nikhil Pawar", "givenName": "Nikhil", "sn": "Pawar", "samAccountName": "nikhil.p", "upn": f"nikhil.p@{dns}", "mail": f"nikhil.p@{dns}", "department": "Production", "title": "QC Operator", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": u4, "description": "Locked after failed sign-ins", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": True, "lockedOut": True, "mustChangePassword": True, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": "", "whenCreated": ago_40d, "memberOf": [g_all]},
     ]
     groups = [
         {"dn": g_it, "cn": "IT-Admins", "samAccountName": "IT-Admins", "description": "Full IT Infrastructure Administrators", "mail": f"it-admins@{dns}", "scope": "Global", "category": "Security", "groupType": -2147483646, "parentDn": f"OU=Security Groups,{base}", "members": [u1, u2]},
@@ -15385,7 +15595,29 @@ def _ad_seed_demo_cache(dom):
         {"dn": f"CN=FIN-PC-01,OU=Workstations,{base}", "cn": "FIN-PC-01", "samAccountName": "FIN-PC-01$", "dnsHostName": f"fin-pc-01.{dns}", "os": "Windows 11 Pro", "osVersion": "10.0 (22631)", "parentDn": f"OU=Workstations,{base}", "enabled": True, "lastLogon": now_iso},
         {"dn": f"CN=DES-WS-04,OU=Workstations,{base}", "cn": "DES-WS-04", "samAccountName": "DES-WS-04$", "dnsHostName": f"des-ws-04.{dns}", "os": "Windows 11 Pro for Workstations", "osVersion": "10.0 (26100)", "parentDn": f"OU=Workstations,{base}", "enabled": True, "lastLogon": now_iso},
     ]
-    return {"ous": ous, "users": users, "groups": groups, "computers": computers, "syncedAt": now_iso, "rev": 1}
+    gpos = [
+        {"guid": gpo1_guid, "dn": gpo1_dn, "displayName": "Default Domain Policy", "flags": 0, "statusLabel": "All Enabled", "versionNumber": 65542, "userVersion": 1, "computerVersion": 6, "sysvolPath": f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{gpo1_guid}", "description": "Domain-wide password, Kerberos & account lockout baselines", "whenCreated": ago_88d, "whenChanged": now_iso},
+        {"guid": gpo2_guid, "dn": gpo2_dn, "displayName": "Default Domain Controllers Policy", "flags": 0, "statusLabel": "All Enabled", "versionNumber": 131075, "userVersion": 2, "computerVersion": 3, "sysvolPath": f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{gpo2_guid}", "description": "Audit policy & user rights for Domain Controllers", "whenCreated": ago_88d, "whenChanged": ago_40d},
+        {"guid": gpo3_guid, "dn": gpo3_dn, "displayName": "USB Storage & Removable Media Block", "flags": 0, "statusLabel": "All Enabled", "versionNumber": 196612, "userVersion": 3, "computerVersion": 4, "sysvolPath": f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{gpo3_guid}", "description": "Prevents unauthorized USB pen-drive data transfer on plant & workstation PCs", "whenCreated": ago_40d, "whenChanged": now_iso},
+        {"guid": gpo4_guid, "dn": gpo4_dn, "displayName": "Workstation 10-Min Auto Screen Lock", "flags": 0, "statusLabel": "All Enabled", "versionNumber": 65537, "userVersion": 1, "computerVersion": 1, "sysvolPath": f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{gpo4_guid}", "description": "Enforces password-protected screen lock after 10 minutes idle", "whenCreated": ago_40d, "whenChanged": now_iso},
+    ]
+    domain_policy = {
+        "minPwdLength": 8,
+        "maxPwdAgeDays": 90,
+        "minPwdAgeDays": 1,
+        "pwdHistoryLength": 5,
+        "complexityEnabled": True,
+        "lockoutThreshold": 5,
+        "lockoutDurationMins": 30,
+        "lockoutWindowMins": 30,
+    }
+    domain_gp_links = [{"dn": gpo1_dn, "guid": gpo1_guid, "options": 0, "enabled": True, "enforced": False}]
+    return {
+        "ous": ous, "users": users, "groups": groups, "computers": computers,
+        "gpos": gpos, "domainPolicy": domain_policy,
+        "domainGpLinks": domain_gp_links, "domainBlockInheritance": False,
+        "syncedAt": now_iso, "rev": 1,
+    }
 
 
 def _ad_probe_services(host, backup_host="", demo_mode=False):
@@ -15651,13 +15883,13 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
     try:
         info = getattr(srv_obj, "info", None)
         other = getattr(info, "other", {}) or {}
-        if not base_dn:
+        if not base_dn or "=" not in base_dn:
             if "defaultNamingContext" in other and other["defaultNamingContext"]:
                 base_dn = str(other["defaultNamingContext"][0])
             elif getattr(info, "naming_contexts", None):
                 base_dn = str(info.naming_contexts[0])
-        if not base_dn:
-            raise RuntimeError("Base DN could not be detected. Enter Base DN (e.g. DC=company,DC=local).")
+        if not base_dn or "=" not in base_dn:
+            raise RuntimeError("Base DN must be a valid LDAP DN (e.g. DC=company,DC=local).")
 
         def _paged(flt, attrs, cap=8000):
             out = []
@@ -15711,14 +15943,22 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
         flv = str(dom_cfg.get("flavor") or "samba4").strip().lower()
 
         ous = []
-        for item in _paged(ou_flt, ["ou", "name", "description"] if is_ad else ["ou", "description"], cap=2000):
+        ou_attrs = ["ou", "name", "description", "gPLink", "gPOptions"] if is_ad else ["ou", "description"]
+        for item in _paged(ou_flt, ou_attrs, cap=2000):
             dn = str(item.get("dn") or "")
             a = item.get("attributes") or {}
+            gpo_opts = 0
+            try:
+                gpo_opts = int(_raw_s(a, "gPOptions") or 0)
+            except (ValueError, TypeError):
+                gpo_opts = 0
             ous.append({
                 "dn": dn,
                 "name": _raw_s(a, "ou") or _raw_s(a, "name") or _ad_rdn_value(dn),
                 "parentDn": _ad_parent_dn(dn),
                 "description": _raw_s(a, "description"),
+                "gpLinks": _ad_parse_gplink(_raw_s(a, "gPLink")) if is_ad else [],
+                "blockInheritance": bool(gpo_opts & 1),
             })
 
         if is_ad:
@@ -15838,6 +16078,87 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
                             "isContainer": True,
                         })
 
+        # Sync Domain Password Policy, Domain GPO Links, and Group Policy Objects (GPOs)
+        domain_policy = {
+            "minPwdLength": 8, "maxPwdAgeDays": 90, "minPwdAgeDays": 1,
+            "pwdHistoryLength": 5, "complexityEnabled": True,
+            "lockoutThreshold": 0, "lockoutDurationMins": 30, "lockoutWindowMins": 30,
+        }
+        domain_gp_links = []
+        domain_block_inh = False
+        gpos = []
+        if is_ad:
+            try:
+                conn_obj.search(
+                    search_base=base_dn,
+                    search_filter="(objectClass=*)",
+                    search_scope=_LDAP_BASE,
+                    attributes=[
+                        "minPwdLength", "maxPwdAge", "minPwdAge", "pwdHistoryLength",
+                        "pwdProperties", "lockoutThreshold", "lockoutDuration",
+                        "lockOutObservationWindow", "gPLink", "gPOptions",
+                    ],
+                )
+                if conn_obj.entries:
+                    da = conn_obj.entries[0].entry_attributes_as_dict
+                    max_age_s = _ad_parse_timespan_seconds(_ci_get(da, "maxPwdAge"), default_sec=90 * 86400)
+                    min_age_s = _ad_parse_timespan_seconds(_ci_get(da, "minPwdAge"), default_sec=86400)
+                    lock_dur_s = _ad_parse_timespan_seconds(_ci_get(da, "lockoutDuration"), default_sec=1800)
+                    lock_win_s = _ad_parse_timespan_seconds(_ci_get(da, "lockOutObservationWindow"), default_sec=1800)
+                    pwd_props = int(_raw_s(da, "pwdProperties") or 0)
+                    dom_gp_opts = int(_raw_s(da, "gPOptions") or 0)
+                    domain_policy = {
+                        "minPwdLength": int(_raw_s(da, "minPwdLength") or 0),
+                        "maxPwdAgeDays": round(max_age_s / 86400) if max_age_s > 0 else 0,
+                        "minPwdAgeDays": round(min_age_s / 86400) if min_age_s > 0 else 0,
+                        "pwdHistoryLength": int(_raw_s(da, "pwdHistoryLength") or 0),
+                        "complexityEnabled": bool(pwd_props & 1),
+                        "lockoutThreshold": int(_raw_s(da, "lockoutThreshold") or 0),
+                        "lockoutDurationMins": round(lock_dur_s / 60) if lock_dur_s > 0 else 0,
+                        "lockoutWindowMins": round(lock_win_s / 60) if lock_win_s > 0 else 0,
+                    }
+                    domain_gp_links = _ad_parse_gplink(_raw_s(da, "gPLink"))
+                    domain_block_inh = bool(dom_gp_opts & 1)
+            except Exception:
+                pass
+            try:
+                policies_base = f"CN=Policies,CN=System,{base_dn}"
+                gpo_gen = conn_obj.extend.standard.paged_search(
+                    search_base=policies_base,
+                    search_filter="(objectClass=groupPolicyContainer)",
+                    search_scope=_LDAP_SUBTREE,
+                    attributes=["cn", "displayName", "flags", "versionNumber", "gPCFileSysPath", "description", "whenCreated", "whenChanged"],
+                    paged_size=min(200, page_sz),
+                    generator=True,
+                )
+                for item in gpo_gen:
+                    if item.get("type") != "searchResEntry":
+                        continue
+                    gdn = str(item.get("dn") or "")
+                    ga = item.get("attributes") or {}
+                    guid = (_raw_s(ga, "cn") or _ad_rdn_value(gdn)).upper()
+                    fl = int(_raw_s(ga, "flags") or 0)
+                    vn = int(_raw_s(ga, "versionNumber") or 0)
+                    gpos.append({
+                        "guid": guid,
+                        "dn": gdn,
+                        "displayName": _raw_s(ga, "displayName") or guid,
+                        "flags": fl,
+                        "statusLabel": _ad_gpo_status_label(fl),
+                        "versionNumber": vn,
+                        "userVersion": (vn >> 16) & 0xFFFF,
+                        "computerVersion": vn & 0xFFFF,
+                        "sysvolPath": _raw_s(ga, "gPCFileSysPath"),
+                        "description": _raw_s(ga, "description"),
+                        "whenCreated": _ad_filetime_to_iso(_ci_get(ga, "whenCreated")),
+                        "whenChanged": _ad_filetime_to_iso(_ci_get(ga, "whenChanged")),
+                    })
+                    if len(gpos) >= 1000:
+                        break
+                gpos.sort(key=lambda x: str(x.get("displayName") or "").casefold())
+            except Exception:
+                gpos = []
+
         ms = round((time.monotonic() - t0) * 1000.0, 1)
         sinfo = {
             "dnsHostName": str((other.get("dnsHostName") or [dom_cfg.get("host", "")])[0]),
@@ -15845,7 +16166,12 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
             "domainFunctionality": str((other.get("domainFunctionality") or ["LDAPv3"])[0]),
             "tlsEncrypted": str(dom_cfg.get("security") or "").lower() in ("ldaps", "starttls"),
         }
-        return {"ous": ous, "users": users, "groups": groups, "computers": computers, "syncedAt": _ad_now_iso(), "rev": int((existing_cache or {}).get("rev") or 0) + 1}, ms, sinfo
+        return {
+            "ous": ous, "users": users, "groups": groups, "computers": computers,
+            "gpos": gpos, "domainPolicy": domain_policy,
+            "domainGpLinks": domain_gp_links, "domainBlockInheritance": domain_block_inh,
+            "syncedAt": _ad_now_iso(), "rev": int((existing_cache or {}).get("rev") or 0) + 1,
+        }, ms, sinfo
     finally:
         _ad_close_live_connection(conn_obj, ca_tmp)
 
@@ -16329,6 +16655,7 @@ def get_ad_domain_directory(dom_id):
         d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
         a_row = conn.execute("SELECT value FROM app_state WHERE key='ad_audit'").fetchone()
         dept_row = conn.execute("SELECT value FROM app_state WHERE key='departments'").fetchone()
+        rr_doc = _load_ad_role_rules_doc(conn)
     if not dom:
         return jsonify(error="AD domain not found."), 404
 
@@ -16336,6 +16663,13 @@ def get_ad_domain_directory(dom_id):
     raw_users = list(cache.get("users") or [])
     groups = list(cache.get("groups") or [])
     computers = list(cache.get("computers") or [])
+    gpos = list(cache.get("gpos") or [])
+    domain_policy = dict(cache.get("domainPolicy") or {"minPwdLength": 8, "maxPwdAgeDays": 90, "minPwdAgeDays": 1, "pwdHistoryLength": 5, "complexityEnabled": True, "lockoutThreshold": 0, "lockoutDurationMins": 30, "lockoutWindowMins": 30})
+    domain_gp_links = list(cache.get("domainGpLinks") or [])
+    domain_block_inh = bool(cache.get("domainBlockInheritance"))
+    max_pwd_age_days = int(domain_policy.get("maxPwdAgeDays") or 90)
+    dom_role_rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+    now_dt = datetime.now(timezone.utc)
 
     local_dept_names = [_ad_dept_row_info(d)["name"] for d in (dept_row[0] if dept_row and isinstance(dept_row[0], list) else []) if _ad_dept_row_info(d)["name"]]
     ctx = _ad_build_dept_resolver_ctx(ous, groups, local_dept_names=local_dept_names)
@@ -16352,6 +16686,11 @@ def get_ad_domain_directory(dom_id):
         primary_dept, all_depts = _ad_resolve_user_departments(u, ctx)
         u["effectiveDepartment"] = primary_dept
         u["effectiveDepartments"] = all_depts
+        p_age, p_exp, p_left, p_bkt = _ad_compute_pwd_expiry(u, max_pwd_age_days=max_pwd_age_days, now_dt=now_dt)
+        u["pwdAgeDays"] = p_age
+        u["pwdExpiresAt"] = p_exp
+        u["pwdDaysLeft"] = p_left
+        u["pwdExpiryBucket"] = p_bkt
         users.append(u)
         buckets = all_depts if all_depts else ["Unassigned"]
         for d_name in buckets:
@@ -16373,6 +16712,8 @@ def get_ad_domain_directory(dom_id):
     unassigned_rec = dept_map.get("unassigned")
     departments = real_depts + ([unassigned_rec] if unassigned_rec and unassigned_rec["total"] > 0 else [])
 
+    pwd_expiring_soon = sum(1 for u in users if u.get("enabled", True) and u.get("pwdExpiryBucket") in ("expired", "critical_3d", "warn_7d"))
+
     summary = {
         "ous": len(ous),
         "users": len(users),
@@ -16380,11 +16721,14 @@ def get_ad_domain_directory(dom_id):
         "disabledUsers": sum(1 for u in users if not u.get("enabled", True)),
         "lockedUsers": sum(1 for u in users if u.get("lockedOut")),
         "mustChangePwd": sum(1 for u in users if u.get("mustChangePassword")),
+        "pwdExpiringSoon": pwd_expiring_soon,
         "groups": len(groups),
         "securityGroups": sum(1 for g in groups if g.get("category") != "Distribution"),
         "distGroups": sum(1 for g in groups if g.get("category") == "Distribution"),
         "computers": len(computers),
         "departments": len(real_depts),
+        "gpos": len(gpos),
+        "roleRulesCount": len(dom_role_rules),
     }
     all_audit = (a_row[0].get("events") if a_row and isinstance(a_row[0], dict) else [])
     dom_audit = [e for e in all_audit if e.get("domainId") == dom_id][:60]
@@ -16397,6 +16741,10 @@ def get_ad_domain_directory(dom_id):
         groups=groups,
         computers=computers,
         departments=departments,
+        gpos=gpos,
+        domainPolicy=domain_policy,
+        domainGpLinks=domain_gp_links,
+        domainBlockInheritance=domain_block_inh,
         summary=summary,
         audit=dom_audit,
         canWrite=is_adm or module_access(profile, "ad", write=True),
@@ -17291,6 +17639,9 @@ def _sync_ad_users_into_manual_users(conn, dom, ad_users, default_site="", parti
             groups = list(dom_cache.get("groups") or [])
     local_dept_names = [_ad_dept_row_info(d)["name"] for d in raw_depts if _ad_dept_row_info(d)["name"]]
     dept_ctx = _ad_build_dept_resolver_ctx(ous, groups, local_dept_names=local_dept_names)
+    rr_doc = _load_ad_role_rules_doc(conn)
+    dom_role_rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+    grp_user_map = dept_ctx[3]
 
     known_factories = []
     for f in (settings_val.get("factories") or []):
@@ -17372,17 +17723,30 @@ def _sync_ad_users_into_manual_users(conn, dom, ad_users, default_site="", parti
             updated += 1
         else:
             is_it_member = _is_it_department_name(au_dept)
-            default_perms = (
-                {
-                    "overview": "write", "assets": "write", "data_center": "write",
-                    "surveillance": "write", "tickets": "write", "tasks": "write",
-                    "maintenance": "write", "ageing": "write", "parts": "write",
-                    "software": "write", "firmware": "write", "network": "write",
-                    "snmp": "write", "notifications": "write", "reports": "write",
-                }
-                if is_it_member else
-                {"tasks": "write"}
-            )
+            u_rev_grps = [str(g.get("cn") or "") for g in grp_user_map.get(dn.casefold(), [])]
+            matched_rule = _ad_match_role_rule(au, dom_role_rules, resolved_dept=au_dept, grp_names=u_rev_grps)
+            if matched_rule:
+                default_perms = dict(matched_rule.get("modulePermissions") or {"tasks": "write"})
+                eff_role = str(matched_rule.get("role") or "User")[:40]
+                eff_desks = list(matched_rule.get("allowedComplaintDesks") or (["*"] if default_perms.get("tickets") in ("read", "write") else []))
+                eff_gate_scope = str(matched_rule.get("gateScope") or "dept")[:24]
+                eff_task_scope = str(matched_rule.get("taskScope") or "self")[:24]
+            else:
+                default_perms = (
+                    {
+                        "overview": "write", "assets": "write", "data_center": "write",
+                        "surveillance": "write", "tickets": "write", "tasks": "write",
+                        "maintenance": "write", "ageing": "write", "parts": "write",
+                        "software": "write", "firmware": "write", "network": "write",
+                        "snmp": "write", "notifications": "write", "reports": "write",
+                    }
+                    if is_it_member else
+                    {"tasks": "write"}
+                )
+                eff_role = "User"
+                eff_desks = ["*"] if is_it_member else []
+                eff_gate_scope = "dept"
+                eff_task_scope = "self"
             new_rec = {
                 "username": sam,
                 "id": sam,
@@ -17394,7 +17758,7 @@ def _sync_ad_users_into_manual_users(conn, dom, ad_users, default_site="", parti
                 "subdept": "",
                 "title": au.get("title") or "",
                 "site": matched_site or fallback_site,
-                "role": "User",
+                "role": eff_role,
                 "enabled": au_enabled,
                 "employment": "Active" if au_enabled else "Inactive",
                 "active": "Active" if au_enabled else "Inactive",
@@ -17410,10 +17774,10 @@ def _sync_ad_users_into_manual_users(conn, dom, ad_users, default_site="", parti
                 "adLockedOut": bool(au.get("lockedOut")),
                 "password_hash": "",
                 "module_permissions": default_perms,
-                "allowed_complaint_desks": ["*"] if is_it_member else [],
-                "gate_scope": "dept",
+                "allowed_complaint_desks": eff_desks,
+                "gate_scope": eff_gate_scope,
                 "gate_departments": [],
-                "task_scope": "self",
+                "task_scope": eff_task_scope,
                 "task_departments": [],
             }
             existing.append(new_rec)
@@ -17898,6 +18262,1351 @@ def pull_departments_from_ad(dom_id):
             _record_ad_audit(conn, dom_id, dom["name"], "dept_pull", dom["baseDn"], dom["name"], actor, f"Safely added {len(added)} AD department(s) to Northstar: {', '.join(added[:8])}")
             _pg_emit_notify(conn, "pulse", {"source": "departments", "added": len(added)})
     return jsonify(ok=True, addedCount=len(added), added=added, departments=depts_list)
+
+
+# ============================================================================
+# WAVE 15: AD HIGH-IMPACT TIME SAVERS (BULK, JOINER/LEAVER, ROLE RULES, PWD EXPIRY) + GPO CONSOLE
+# ============================================================================
+
+
+@app.post("/api/ad/domains/<dom_id>/users/bulk")
+@signed_in
+def bulk_ad_users_action(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dns = [str(x).strip() for x in (body.get("dns") or []) if str(x).strip()][:200]
+    action = str(body.get("action") or "").strip().lower()
+    if not dns:
+        return jsonify(error="Select at least one AD user."), 400
+    if action not in ("enable", "disable", "move", "add_group", "remove_group", "update_dept"):
+        return jsonify(error="Invalid bulk action."), 400
+
+    target_ou = str(body.get("targetOuDn") or "").strip()
+    group_dn = str(body.get("groupDn") or "").strip()
+    new_dept = str(body.get("department") or "").strip()[:120]
+    new_office = str(body.get("office") or "").strip()[:120]
+    if action == "move" and not target_ou:
+        return jsonify(error="Destination OU is required for Bulk Move."), 400
+    if action in ("add_group", "remove_group") and not group_dn:
+        return jsonify(error="Target AD Group is required."), 400
+    if action == "update_dept" and not new_dept and not new_office:
+        return jsonify(error="Choose a Department or Factory/Office to update."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        users_by_dn = {str(u.get("dn") or ""): dict(u) for u in (cache.get("users") or [])}
+
+    succeeded_map = {}  # old_dn -> new_dn
+    errors = []
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        preset = AD_FLAVOR_PRESETS.get(dom_copy.get("flavor") or "samba4", AD_FLAVOR_PRESETS["samba4"])
+        is_ad = (preset["schema"] == "ad")
+
+        def _do_bulk(c, _s):
+            for dn in dns:
+                u = users_by_dn.get(dn) or {}
+                try:
+                    if action in ("enable", "disable"):
+                        en = (action == "enable")
+                        if is_ad:
+                            base_uac = int(u.get("uac") or _AD_UAC_NORMAL)
+                            new_uac = (base_uac & ~_AD_UAC_DISABLED) if en else (base_uac | _AD_UAC_DISABLED)
+                            c.modify(dn, {"userAccountControl": [(_LDAP_MOD_REPLACE, [new_uac])]})
+                        else:
+                            c.modify(dn, {"nsAccountLock": [(_LDAP_MOD_REPLACE, ["FALSE" if en else "TRUE"])]})
+                        _ad_assert_ldap_ok(c, f"bulk {action}")
+                        succeeded_map[dn] = dn
+                    elif action == "move":
+                        rdn = dn.split(",", 1)[0]
+                        c.modify_dn(dn, rdn, new_superior=target_ou)
+                        _ad_assert_ldap_ok(c, "bulk move")
+                        succeeded_map[dn] = f"{rdn},{target_ou}"
+                    elif action == "add_group":
+                        c.modify(group_dn, {"member": [(_LDAP_MOD_ADD, [dn])]})
+                        res = c.result or {}
+                        if int(res.get("result", 1)) not in (0, 20):  # 20 = attributeOrValueExists
+                            _ad_assert_ldap_ok(c, "bulk add_group")
+                        succeeded_map[dn] = dn
+                    elif action == "remove_group":
+                        c.modify(group_dn, {"member": [(_LDAP_MOD_DELETE, [dn])]})
+                        res = c.result or {}
+                        if int(res.get("result", 1)) not in (0, 16):  # 16 = noSuchAttribute
+                            _ad_assert_ldap_ok(c, "bulk remove_group")
+                        succeeded_map[dn] = dn
+                    elif action == "update_dept":
+                        mods = {}
+                        if new_dept:
+                            mods["department" if is_ad else "departmentNumber"] = [(_LDAP_MOD_REPLACE, [new_dept])]
+                        if new_office and is_ad:
+                            mods["physicalDeliveryOfficeName"] = [(_LDAP_MOD_REPLACE, [new_office])]
+                        if mods:
+                            c.modify(dn, mods)
+                            _ad_assert_ldap_ok(c, "bulk update_dept")
+                        succeeded_map[dn] = dn
+                except Exception as exc:
+                    errors.append({"dn": dn, "name": u.get("displayName") or _ad_rdn_value(dn), "error": str(exc)[:220]})
+
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_bulk)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        for dn in dns:
+            if dn not in users_by_dn:
+                continue
+            if action == "move":
+                rdn = dn.split(",", 1)[0]
+                succeeded_map[dn] = f"{rdn},{target_ou}"
+            else:
+                succeeded_map[dn] = dn
+
+    changed_users = []
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for u in (cache.get("users") or []):
+            odn = str(u.get("dn") or "")
+            if odn not in succeeded_map:
+                continue
+            ndn = succeeded_map[odn]
+            if action == "enable":
+                u["enabled"] = True
+                u["uac"] = int(u.get("uac") or _AD_UAC_NORMAL) & ~_AD_UAC_DISABLED
+            elif action == "disable":
+                u["enabled"] = False
+                u["uac"] = int(u.get("uac") or _AD_UAC_NORMAL) | _AD_UAC_DISABLED
+            elif action == "move":
+                u["dn"] = ndn
+                u["parentDn"] = target_ou
+                for g in (cache.get("groups") or []):
+                    mems = g.get("members") or []
+                    if odn in mems:
+                        g["members"] = [ndn if m == odn else m for m in mems]
+            elif action == "add_group":
+                mof = list(u.get("memberOf") or [])
+                if not any(m.casefold() == group_dn.casefold() for m in mof):
+                    mof.append(group_dn)
+                u["memberOf"] = mof
+                for g in (cache.get("groups") or []):
+                    if str(g.get("dn") or "").casefold() == group_dn.casefold():
+                        mems = list(g.get("members") or [])
+                        if not any(m.casefold() == odn.casefold() for m in mems):
+                            mems.append(odn)
+                        g["members"] = mems
+            elif action == "remove_group":
+                u["memberOf"] = [m for m in (u.get("memberOf") or []) if m.casefold() != group_dn.casefold()]
+                for g in (cache.get("groups") or []):
+                    if str(g.get("dn") or "").casefold() == group_dn.casefold():
+                        g["members"] = [m for m in (g.get("members") or []) if m.casefold() != odn.casefold()]
+            elif action == "update_dept":
+                if new_dept:
+                    u["department"] = new_dept
+                if new_office:
+                    u["office"] = new_office
+            changed_users.append(u)
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _ad_update_domain_counts(dom, cache)
+        _save_ad_domains_doc(conn, d_doc)
+        if changed_users:
+            _sync_ad_users_into_manual_users(conn, dom, changed_users, partial=True, ous=cache.get("ous"), groups=cache.get("groups"))
+        _record_ad_audit(conn, dom_id, dom["name"], f"bulk_{action}", dom["baseDn"], f"{len(succeeded_map)} users", actor, f"Bulk {action} applied to {len(succeeded_map)} user(s)" + (f" ({len(errors)} failed)" if errors else ""))
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": f"bulk_{action}"})
+
+    return jsonify(ok=True, action=action, succeeded=len(succeeded_map), failed=len(errors), errors=errors[:25])
+
+
+@app.post("/api/ad/domains/<dom_id>/onboard")
+@signed_in
+def onboard_ad_employee(dom_id):
+    """1-Click Employee Onboarding (Joiner) Wizard:
+    AD User Create + Security Groups + Northstar Sync + Role Mapping + Optional Asset Assign."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    sam = str(body.get("samAccountName") or "").strip()[:64]
+    first = str(body.get("givenName") or "").strip()[:80]
+    last = str(body.get("sn") or "").strip()[:80]
+    display = str(body.get("displayName") or f"{first} {last}".strip() or sam).strip()[:120]
+    cn = str(body.get("cn") or display or sam).strip()[:120]
+    password = str(body.get("password") or "")
+    if not sam or not cn:
+        return jsonify(error="Employee Full Name and Logon Username (sAMAccountName) are required."), 400
+    if len(password) < 6:
+        return jsonify(error="Initial password must be at least 6 characters."), 400
+
+    group_dns = [str(g).strip() for g in (body.get("groupDns") or []) if str(g).strip()]
+    sync_ns = bool(body.get("syncToNorthstar", True))
+    assign_asset_tag = str(body.get("assignAssetTag") or "").strip()[:80]
+    dept_val = str(body.get("department") or "").strip()[:120]
+    office_val = str(body.get("office") or "").strip()[:120]
+    title_val = str(body.get("title") or "").strip()[:120]
+    company_val = str(body.get("company") or "").strip()[:120]
+    mail_val = str(body.get("mail") or "").strip()[:160]
+    phone_val = str(body.get("phone") or "").strip()[:40]
+    pne = bool(body.get("passwordNeverExpires"))
+    must_chg = bool(body.get("mustChangePassword", True))
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        base_dn = dom_copy["baseDn"]
+        dns = _ad_domain_dns_from_base_dn(base_dn)
+        parent_dn = str(body.get("parentDn") or f"CN=Users,{base_dn}").strip()
+        upn = str(body.get("upn") or f"{sam}@{dns}").strip()
+        new_dn = f"CN={_ad_escape_rdn(cn)},{parent_dn}"
+        if any(u.get("samAccountName", "").casefold() == sam.casefold() for u in (cache.get("users") or [])):
+            return jsonify(error=f"User '{sam}' already exists in this domain."), 409
+
+    uac_val = _ad_build_uac(enabled=True, password_never_expires=pne)
+    steps_log = []
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        preset = AD_FLAVOR_PRESETS.get(dom_copy.get("flavor") or "samba4", AD_FLAVOR_PRESETS["samba4"])
+        is_ad = (preset["schema"] == "ad")
+
+        def _do_onboard(c, _s):
+            attrs = {
+                "cn": cn, "displayName": display,
+                "givenName": first or display.split()[0],
+                "sn": last or (display.split()[-1] if len(display.split()) > 1 else display),
+            }
+            if is_ad:
+                attrs["sAMAccountName"] = sam
+                attrs["userPrincipalName"] = upn
+            else:
+                attrs["uid"] = sam
+            for k_b, k_l in ((mail_val, "mail"), (dept_val, "department" if is_ad else "departmentNumber"), (title_val, "title"), (company_val, "company" if is_ad else "o"), (office_val, "physicalDeliveryOfficeName"), (phone_val, "telephoneNumber")):
+                if k_b and (is_ad or k_l != "physicalDeliveryOfficeName"):
+                    attrs[k_l] = k_b
+            obj_cls = ["top", "person", "organizationalPerson", "user"] if is_ad else ["top", "person", "organizationalPerson", "inetOrgPerson"]
+            c.add(new_dn, obj_cls, attrs)
+            _ad_assert_ldap_ok(c, "onboard create user")
+            steps_log.append("AD account created")
+            if is_ad:
+                if str(dom_copy.get("security") or "").lower() in ("ldaps", "starttls"):
+                    c.modify(new_dn, {"unicodePwd": [(_LDAP_MOD_REPLACE, [_ad_encode_unicode_pwd(password)])]})
+                    _ad_assert_ldap_ok(c, "onboard set password")
+                    mods = {"userAccountControl": [(_LDAP_MOD_REPLACE, [uac_val])]}
+                    if must_chg and not pne:
+                        mods["pwdLastSet"] = [(_LDAP_MOD_REPLACE, [0])]
+                    c.modify(new_dn, mods)
+                    _ad_assert_ldap_ok(c, "onboard enable user")
+                    steps_log.append("Password set & account enabled")
+                else:
+                    steps_log.append("Created over Plain LDAP 389 (set initial password via LDAPS 636 or DC)")
+            else:
+                c.modify(new_dn, {"userPassword": [(_LDAP_MOD_REPLACE, [password])]})
+                _ad_assert_ldap_ok(c, "onboard set userPassword")
+            added_g = 0
+            for gdn in group_dns:
+                c.modify(gdn, {"member": [(_LDAP_MOD_ADD, [new_dn])]})
+                if int((c.result or {}).get("result", 1)) in (0, 20):
+                    added_g += 1
+            if added_g:
+                steps_log.append(f"Added to {added_g} security group(s)")
+
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_onboard)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        steps_log.append("AD account created (Lab Preview)")
+        if group_dns:
+            steps_log.append(f"Added to {len(group_dns)} security group(s)")
+
+    now_iso = _ad_now_iso()
+    new_user = {
+        "dn": new_dn, "cn": cn, "displayName": display, "givenName": first, "sn": last,
+        "samAccountName": sam, "upn": upn, "mail": mail_val or upn,
+        "department": dept_val, "title": title_val, "company": company_val,
+        "office": office_val, "phone": phone_val, "mobile": "", "managerDn": "",
+        "description": str(body.get("description") or "Onboarded via Joiner Wizard")[:240],
+        "parentDn": parent_dn, "enabled": True, "lockedOut": False,
+        "mustChangePassword": must_chg and not pne, "passwordNeverExpires": pne,
+        "uac": uac_val, "lastLogon": "", "pwdLastSet": "" if (must_chg and not pne) else now_iso,
+        "whenCreated": now_iso, "memberOf": group_dns,
+    }
+
+    assigned_asset_label = ""
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        cache.setdefault("users", []).insert(0, new_user)
+        for g in (cache.get("groups") or []):
+            if any(str(g.get("dn") or "").casefold() == gd.casefold() for gd in group_dns):
+                mems = list(g.get("members") or [])
+                if new_dn not in mems:
+                    mems.append(new_dn)
+                g["members"] = mems
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _ad_update_domain_counts(dom, cache)
+        _save_ad_domains_doc(conn, d_doc)
+        if sync_ns:
+            _sync_ad_users_into_manual_users(conn, dom, [new_user], default_site=office_val, partial=True, ous=cache.get("ous"), groups=cache.get("groups"))
+            steps_log.append("Northstar account provisioned with Auto Role Rules")
+        if assign_asset_tag:
+            arow = conn.execute("SELECT value FROM app_state WHERE key='assets' FOR UPDATE").fetchone()
+            alist = list(arow[0] if arow and isinstance(arow[0], list) else [])
+            for a in alist:
+                if isinstance(a, dict) and str(a.get("tag") or "").casefold() == assign_asset_tag.casefold():
+                    a["owner"] = display
+                    if dept_val:
+                        a["dept"] = dept_val
+                    if office_val:
+                        a["site"] = office_val
+                    assigned_asset_label = f"{a.get('name') or a.get('tag')} ({a.get('tag')})"
+                    break
+            if assigned_asset_label:
+                conn.execute("INSERT INTO app_state(key,value) VALUES('assets',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(alist),))
+                steps_log.append(f"Assigned asset {assigned_asset_label}")
+        _record_ad_audit(conn, dom_id, dom["name"], "user_onboard", new_dn, display, actor, f"1-Click Onboarded {display} ({sam}) · {', '.join(steps_log)}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "user_onboard"})
+        _pg_emit_notify(conn, "pulse", {"source": "manual_users", "action": "onboard"})
+
+    return jsonify(
+        ok=True,
+        user=new_user,
+        steps=steps_log,
+        credentialsCard={
+            "displayName": display,
+            "samAccountName": sam,
+            "upn": upn,
+            "password": password,
+            "domain": dom_copy.get("name") or dom_copy.get("dnsDomain") or "",
+            "department": dept_val,
+            "factory": office_val,
+            "groups": [_ad_rdn_value(g) for g in group_dns],
+            "assignedAsset": assigned_asset_label,
+            "northstarReady": sync_ns,
+        },
+    ), 201
+
+
+@app.get("/api/ad/domains/<dom_id>/offboard/preview")
+@signed_in
+def preview_ad_offboard(dom_id):
+    dn = str(request.args.get("dn") or "").strip()
+    if not dn:
+        return jsonify(error="User DN is required."), 400
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        u = next((x for x in (cache.get("users") or []) if str(x.get("dn") or "") == dn), None)
+        if not u:
+            return jsonify(error="AD user not found."), 404
+        arow = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+        trow = conn.execute("SELECT value FROM app_state WHERE key='workspace_tasks'").fetchone()
+        mrow = conn.execute("SELECT value FROM app_state WHERE key='manual_users'").fetchone()
+        tks_rows = conn.execute("SELECT id, payload FROM tickets").fetchall()
+
+    sam = str(u.get("samAccountName") or "").strip()
+    disp = str(u.get("displayName") or u.get("cn") or sam).strip()
+    match_tokens = {x.casefold() for x in (sam, disp, u.get("upn") or "", u.get("mail") or "") if str(x).strip()}
+
+    assets_list = [a for a in (arow[0] if arow and isinstance(arow[0], list) else []) if isinstance(a, dict)]
+    user_assets = [
+        {"tag": a.get("tag") or "", "name": a.get("name") or "", "type": a.get("type") or "", "site": a.get("site") or "", "ip": a.get("ipAddress") or ""}
+        for a in assets_list if str(a.get("owner") or "").strip().casefold() in match_tokens
+    ]
+    tasks_raw = (trow[0].get("tasks") if trow and isinstance(trow[0], dict) else []) or []
+    user_tasks = [
+        {"id": t.get("id") or "", "title": t.get("title") or "", "status": t.get("status") or "", "cadence": t.get("cadence") or ""}
+        for t in tasks_raw
+        if isinstance(t, dict)
+        and str(t.get("status") or "") not in ("Completed", "Declined")
+        and (str(t.get("assigneeUsername") or "").strip().casefold() in match_tokens or str(t.get("assigneeName") or "").strip().casefold() in match_tokens)
+    ]
+    open_tickets = []
+    for tid, pl in (tks_rows or []):
+        if not isinstance(pl, dict):
+            continue
+        if str(pl.get("status") or "") in ("Resolved", "Closed"):
+            continue
+        if str(pl.get("name") or "").strip().casefold() in match_tokens or str(pl.get("assigned") or "").strip().casefold() in match_tokens:
+            open_tickets.append({"id": tid, "status": pl.get("status") or "Open", "summary": str(pl.get("description") or pl.get("sub") or "")[:90]})
+
+    ns_users = [x for x in (mrow[0] if mrow and isinstance(mrow[0], list) else []) if isinstance(x, dict)]
+    linked_ns = next((x for x in ns_users if str(x.get("adDn") or "").casefold() == dn.casefold() or str(x.get("username") or "").casefold() == sam.casefold()), None)
+
+    ous = cache.get("ous") or []
+    suggested_disabled_ou = next((o["dn"] for o in ous if any(k in str(o.get("name") or "").lower() for k in ("disabled", "exited", "leaver", "inactive", "former"))), "")
+    user_groups = [{"dn": gdn, "name": _ad_rdn_value(gdn)} for gdn in (u.get("memberOf") or [])]
+
+    return jsonify(
+        ok=True,
+        user=u,
+        groups=user_groups,
+        assets=user_assets,
+        pendingTasks=user_tasks,
+        openTickets=open_tickets,
+        hasLinkedNorthstarUser=bool(linked_ns),
+        linkedNorthstarUsername=(linked_ns.get("username") if linked_ns else ""),
+        suggestedDisabledOuDn=suggested_disabled_ou,
+    )
+
+
+@app.post("/api/ad/domains/<dom_id>/offboard")
+@signed_in
+def execute_ad_offboard(dom_id):
+    """1-Click Employee Offboarding (Leaver) Wizard:
+    Disable AD + Randomize Password + Remove Security Groups + Move OU + Disable Northstar + Asset Return Task."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    actor_u = str(profile.get("username") or "admin").strip()
+    body = request.get_json(silent=True) or {}
+    dn = str(body.get("dn") or "").strip()
+    if not dn:
+        return jsonify(error="User DN is required."), 400
+
+    do_disable = bool(body.get("disableAdAccount", True))
+    do_rand_pwd = bool(body.get("randomizePassword", True))
+    do_rm_groups = bool(body.get("removeAllGroups", True))
+    move_ou_dn = str(body.get("moveToOuDn") or "").strip()
+    do_disable_ns = bool(body.get("disableNorthstarUser", True))
+    do_return_task = bool(body.get("createAssetReturnTask", True))
+    reason = str(body.get("reason") or "Employee exit / offboarding").strip()[:240]
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        u_snap = next((dict(x) for x in (cache.get("users") or []) if str(x.get("dn") or "") == dn), None)
+        if not u_snap:
+            return jsonify(error="AD user not found."), 404
+        existing_ous = list(cache.get("ous") or [])
+
+    base_dn = dom_copy["baseDn"]
+    auto_ou_created = None
+    if move_ou_dn == "__auto_disabled__":
+        move_ou_dn = f"OU=Disabled Users,{base_dn}"
+        if not any(str(o.get("dn") or "").casefold() == move_ou_dn.casefold() for o in existing_ous):
+            auto_ou_created = {"dn": move_ou_dn, "name": "Disabled Users", "parentDn": base_dn, "description": "Auto-created container for offboarded / exited accounts", "gpLinks": [], "blockInheritance": False}
+
+    results = []
+    cur_dn = dn
+    rand_pwd = "Exit#" + secrets.token_urlsafe(14) + "9!"
+    removed_group_dns = list(u_snap.get("memberOf") or []) if do_rm_groups else []
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        preset = AD_FLAVOR_PRESETS.get(dom_copy.get("flavor") or "samba4", AD_FLAVOR_PRESETS["samba4"])
+        is_ad = (preset["schema"] == "ad")
+
+        def _do_offboard(c, _s):
+            nonlocal cur_dn
+            if auto_ou_created:
+                c.add(move_ou_dn, ["top", "organizationalUnit"], {"ou": "Disabled Users", "description": auto_ou_created["description"]})
+                if int((c.result or {}).get("result", 1)) in (0, 68):
+                    results.append({"step": "Create Disabled Users OU", "ok": True, "detail": move_ou_dn})
+            if do_disable:
+                if is_ad:
+                    new_uac = int(u_snap.get("uac") or _AD_UAC_NORMAL) | _AD_UAC_DISABLED
+                    c.modify(cur_dn, {"userAccountControl": [(_LDAP_MOD_REPLACE, [new_uac])]})
+                else:
+                    c.modify(cur_dn, {"nsAccountLock": [(_LDAP_MOD_REPLACE, ["TRUE"])]})
+                _ad_assert_ldap_ok(c, "offboard disable")
+                results.append({"step": "Disable AD Account", "ok": True, "detail": "Account disabled in Active Directory"})
+            if do_rand_pwd:
+                if is_ad and str(dom_copy.get("security") or "").lower() not in ("ldaps", "starttls"):
+                    results.append({"step": "Randomize AD Password", "ok": False, "detail": "Skipped (Plain LDAP 389 cannot write unicodePwd; enable LDAPS 636)"})
+                else:
+                    try:
+                        if is_ad:
+                            c.modify(cur_dn, {"unicodePwd": [(_LDAP_MOD_REPLACE, [_ad_encode_unicode_pwd(rand_pwd)])]})
+                        else:
+                            c.modify(cur_dn, {"userPassword": [(_LDAP_MOD_REPLACE, [rand_pwd])]})
+                        _ad_assert_ldap_ok(c, "offboard randomize pwd")
+                        results.append({"step": "Randomize AD Password", "ok": True, "detail": "Password scrambled with 22-char random secret"})
+                    except Exception as ex:
+                        results.append({"step": "Randomize AD Password", "ok": False, "detail": str(ex)[:140]})
+            if do_rm_groups and removed_group_dns:
+                rm_ok = 0
+                for gdn in removed_group_dns:
+                    c.modify(gdn, {"member": [(_LDAP_MOD_DELETE, [cur_dn])]})
+                    if int((c.result or {}).get("result", 1)) in (0, 16):
+                        rm_ok += 1
+                results.append({"step": "Strip AD Security Groups", "ok": True, "detail": f"Removed from {rm_ok}/{len(removed_group_dns)} group(s)"})
+            if move_ou_dn and move_ou_dn.casefold() != str(u_snap.get("parentDn") or "").casefold():
+                rdn = cur_dn.split(",", 1)[0]
+                c.modify_dn(cur_dn, rdn, new_superior=move_ou_dn)
+                _ad_assert_ldap_ok(c, "offboard move OU")
+                cur_dn = f"{rdn},{move_ou_dn}"
+                results.append({"step": "Move to Exited/Disabled OU", "ok": True, "detail": move_ou_dn})
+
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_offboard)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        if auto_ou_created:
+            results.append({"step": "Create Disabled Users OU", "ok": True, "detail": move_ou_dn})
+        if do_disable:
+            results.append({"step": "Disable AD Account", "ok": True, "detail": "Account disabled in Active Directory"})
+        if do_rand_pwd:
+            results.append({"step": "Randomize AD Password", "ok": True, "detail": "Password scrambled with 22-char random secret"})
+        if do_rm_groups:
+            results.append({"step": "Strip AD Security Groups", "ok": True, "detail": f"Removed from {len(removed_group_dns)} group(s)"})
+        if move_ou_dn:
+            rdn = cur_dn.split(",", 1)[0]
+            cur_dn = f"{rdn},{move_ou_dn}"
+            results.append({"step": "Move to Exited/Disabled OU", "ok": True, "detail": move_ou_dn})
+
+    created_return_task_id = ""
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        if auto_ou_created and not any(str(o.get("dn") or "").casefold() == move_ou_dn.casefold() for o in (cache.get("ous") or [])):
+            cache.setdefault("ous", []).append(auto_ou_created)
+        target_u = None
+        for u in (cache.get("users") or []):
+            if str(u.get("dn") or "") == dn:
+                if do_disable:
+                    u["enabled"] = False
+                    u["uac"] = int(u.get("uac") or _AD_UAC_NORMAL) | _AD_UAC_DISABLED
+                if do_rm_groups:
+                    u["memberOf"] = []
+                if move_ou_dn:
+                    u["dn"] = cur_dn
+                    u["parentDn"] = move_ou_dn
+                target_u = u
+                break
+        if do_rm_groups:
+            for g in (cache.get("groups") or []):
+                g["members"] = [m for m in (g.get("members") or []) if m.casefold() != dn.casefold()]
+        elif move_ou_dn:
+            for g in (cache.get("groups") or []):
+                g["members"] = [cur_dn if m.casefold() == dn.casefold() else m for m in (g.get("members") or [])]
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _ad_update_domain_counts(dom, cache)
+        _save_ad_domains_doc(conn, d_doc)
+
+        sam = str(u_snap.get("samAccountName") or "").strip()
+        disp = str(u_snap.get("displayName") or u_snap.get("cn") or sam).strip()
+        match_tokens = {x.casefold() for x in (sam, disp, u_snap.get("upn") or "", u_snap.get("mail") or "") if str(x).strip()}
+
+        if do_disable_ns:
+            mrow = conn.execute("SELECT value FROM app_state WHERE key='manual_users' FOR UPDATE").fetchone()
+            mlist = list(mrow[0] if mrow and isinstance(mrow[0], list) else [])
+            ns_disabled = False
+            for rec in mlist:
+                if isinstance(rec, dict) and (str(rec.get("adDn") or "").casefold() == dn.casefold() or str(rec.get("username") or "").casefold() == sam.casefold()):
+                    rec["enabled"] = False
+                    rec["adEnabled"] = False
+                    rec["employment"] = "Inactive"
+                    rec["active"] = "Inactive"
+                    if move_ou_dn:
+                        rec["adDn"] = cur_dn
+                    ns_disabled = True
+            if ns_disabled:
+                conn.execute("INSERT INTO app_state(key,value) VALUES('manual_users',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(mlist),))
+                results.append({"step": "Disable Northstar Login", "ok": True, "detail": "Linked app account marked Inactive"})
+
+        if do_return_task:
+            arow = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+            alist = [a for a in (arow[0] if arow and isinstance(arow[0], list) else []) if isinstance(a, dict)]
+            user_assets = [a for a in alist if str(a.get("owner") or "").strip().casefold() in match_tokens]
+            if user_assets:
+                tdoc = _load_tasks_doc(conn, for_update=True)
+                tid = "TSK-" + uuid.uuid4().hex[:8].upper()
+                now_t = _task_now_iso()
+                asset_lines = ", ".join([f"{a.get('name') or a.get('tag')} [{a.get('tag')}]" for a in user_assets[:10]])
+                new_t = {
+                    "id": tid,
+                    "title": f"Collect IT Assets — Offboarded: {disp}",
+                    "description": f"Employee {disp} ({sam}) was offboarded from AD ({dom['name']}).\nReason: {reason}\nAssets to recover ({len(user_assets)}): {asset_lines}",
+                    "cadence": "daily",
+                    "priority": "High",
+                    "workMode": "teamwork",
+                    "status": "Pending",
+                    "creatorUsername": actor_u,
+                    "creatorName": actor,
+                    "creatorDept": str(profile.get("dept") or "IT"),
+                    "creatorSite": str(profile.get("site") or "ARG"),
+                    "assigneeUsername": actor_u,
+                    "assigneeName": actor,
+                    "targetDepartment": "IT",
+                    "sourceDepartment": str(u_snap.get("department") or "IT"),
+                    "dueAt": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(timespec="seconds"),
+                    "checklist": [{"id": f"c-{i}", "text": f"Collect & inspect {a.get('name') or a.get('tag')} ({a.get('tag')})", "done": False} for i, a in enumerate(user_assets[:12])],
+                    "attachments": [], "comments": [], "watchers": [], "sharedDepartments": ["IT"],
+                    "delegationChain": [], "involvedUsers": [actor_u.casefold()],
+                    "timeline": [{"id": "tl-init", "action": "created", "actorUsername": actor_u, "actorName": actor, "detail": f"Auto-created by AD Offboarding Wizard for {disp}", "at": now_t}],
+                    "createdAt": now_t, "updatedAt": now_t,
+                }
+                tdoc["tasks"].insert(0, new_t)
+                _save_tasks_doc(conn, tdoc)
+                created_return_task_id = tid
+                _pg_emit_notify(conn, "task", {"taskId": tid, "action": "created"})
+                results.append({"step": "Create Asset Return Task", "ok": True, "detail": f"Created {tid} for {len(user_assets)} asset(s)"})
+
+        _record_ad_audit(conn, dom_id, dom["name"], "user_offboard", cur_dn, disp, actor, f"Offboarded {disp} ({sam}) · {reason}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "user_offboard"})
+        _pg_emit_notify(conn, "pulse", {"source": "manual_users", "action": "offboard"})
+
+    return jsonify(ok=True, dn=cur_dn, results=results, returnTaskId=created_return_task_id)
+
+
+@app.get("/api/ad/domains/<dom_id>/role-rules")
+@signed_in
+def list_ad_role_rules(dom_id):
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        rr_doc = _load_ad_role_rules_doc(conn)
+        dept_row = conn.execute("SELECT value FROM app_state WHERE key='departments'").fetchone()
+
+    rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+    rules.sort(key=lambda x: (int(x.get("priority") or 50), str(x.get("createdAt") or "")))
+    ous = cache.get("ous") or []
+    groups = cache.get("groups") or []
+    users = cache.get("users") or []
+    local_depts = [_ad_dept_row_info(d)["name"] for d in (dept_row[0] if dept_row and isinstance(dept_row[0], list) else []) if _ad_dept_row_info(d)["name"]]
+    ctx = _ad_build_dept_resolver_ctx(ous, groups, local_dept_names=local_depts)
+    grp_user_map = ctx[3]
+
+    match_counts = {str(r.get("id") or ""): 0 for r in rules}
+    for u in users:
+        p_dept, all_d = _ad_resolve_user_departments(u, ctx)
+        u_ext = dict(u)
+        u_ext["effectiveDepartments"] = all_d
+        rev_g = [str(g.get("cn") or "") for g in grp_user_map.get(str(u.get("dn") or "").casefold(), [])]
+        matched = _ad_match_role_rule(u_ext, rules, resolved_dept=p_dept, grp_names=rev_g)
+        if matched and matched.get("id") in match_counts:
+            match_counts[matched["id"]] += 1
+
+    enriched = [{**r, "matchedUsers": match_counts.get(str(r.get("id") or ""), 0)} for r in rules]
+    return jsonify(ok=True, rules=enriched, totalAdUsers=len(users))
+
+
+@app.post("/api/ad/domains/<dom_id>/role-rules")
+@signed_in
+def save_ad_role_rule(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    name = str(body.get("name") or "").strip()[:120]
+    match_type = str(body.get("matchType") or "group").strip().lower()
+    match_val = str(body.get("matchValue") or "").strip()[:240]
+    if not name:
+        return jsonify(error="Rule name is required."), 400
+    if match_type not in ("group", "ou", "department", "default"):
+        return jsonify(error="Invalid match type."), 400
+    if match_type != "default" and not match_val:
+        return jsonify(error="Choose a matching AD Group, OU, or Department."), 400
+
+    raw_perms = body.get("modulePermissions") if isinstance(body.get("modulePermissions"), dict) else {}
+    clean_perms = {str(k)[:40]: (v if v in ("none", "read", "write") else "none") for k, v in raw_perms.items()}
+    role = str(body.get("role") or "User").strip()[:40]
+    if role not in ("User", "Viewer", "IT Ticketing", "Administrator"):
+        role = "User"
+    task_scope = str(body.get("taskScope") or "self").strip().lower()
+    if task_scope not in ("self", "manager", "executive"):
+        task_scope = "self"
+    gate_scope = str(body.get("gateScope") or "dept").strip().lower()
+    if gate_scope not in ("dept", "management", "security"):
+        gate_scope = "dept"
+    priority = max(1, min(999, int(body.get("priority") or 50)))
+    enabled = bool(body.get("enabled", True))
+    desks = [str(x).strip()[:40] for x in (body.get("allowedComplaintDesks") or []) if str(x).strip()]
+    if not desks and clean_perms.get("tickets") in ("read", "write"):
+        desks = ["*"]
+
+    with db() as conn:
+        d_doc, dom, _, _ = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        rr_doc = _load_ad_role_rules_doc(conn, for_update=True)
+        rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+        rule_id = str(body.get("id") or "").strip()
+        now_iso = _ad_now_iso()
+        existing = next((r for r in rules if str(r.get("id") or "") == rule_id), None) if rule_id else None
+        rec = {
+            "id": existing["id"] if existing else ("adrr-" + uuid.uuid4().hex[:10]),
+            "name": name,
+            "enabled": enabled,
+            "priority": priority,
+            "matchType": match_type,
+            "matchValue": "" if match_type == "default" else match_val,
+            "role": role,
+            "modulePermissions": clean_perms,
+            "allowedComplaintDesks": desks,
+            "taskScope": task_scope,
+            "gateScope": gate_scope,
+            "createdAt": existing.get("createdAt", now_iso) if existing else now_iso,
+            "updatedAt": now_iso,
+        }
+        if existing:
+            rules = [rec if r.get("id") == rec["id"] else r for r in rules]
+        else:
+            rules.append(rec)
+        rr_doc["byDomain"][dom_id] = rules
+        _save_ad_role_rules_doc(conn, rr_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "role_rule_save", rec["id"], name, actor, f"Saved Auto Role Rule '{name}' ({match_type}: {match_val or 'All'}) -> {role}")
+    return jsonify(ok=True, rule=rec)
+
+
+@app.delete("/api/ad/domains/<dom_id>/role-rules/<rule_id>")
+@signed_in
+def delete_ad_role_rule(dom_id, rule_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        d_doc, dom, _, _ = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        rr_doc = _load_ad_role_rules_doc(conn, for_update=True)
+        rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+        target = next((r for r in rules if str(r.get("id") or "") == rule_id), None)
+        if not target:
+            return jsonify(error="Role mapping rule not found."), 404
+        rr_doc["byDomain"][dom_id] = [r for r in rules if str(r.get("id") or "") != rule_id]
+        _save_ad_role_rules_doc(conn, rr_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "role_rule_delete", rule_id, target.get("name") or rule_id, actor, f"Deleted Auto Role Rule '{target.get('name')}'")
+    return jsonify(ok=True)
+
+
+@app.post("/api/ad/domains/<dom_id>/role-rules/apply")
+@signed_in
+def apply_ad_role_rules_now(dom_id):
+    """Applies active AD Group/OU Role Mapping Rules to all synced AD users in Northstar."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        rr_doc = _load_ad_role_rules_doc(conn)
+        rules = list((rr_doc.get("byDomain") or {}).get(dom_id) or [])
+        if not rules:
+            return jsonify(error="No Auto Role Rules configured yet."), 400
+        # Ensure all AD users exist in manual_users first
+        _sync_ad_users_into_manual_users(conn, dom, cache.get("users") or [], ous=cache.get("ous"), groups=cache.get("groups"))
+        u_row = conn.execute("SELECT value FROM app_state WHERE key='manual_users' FOR UPDATE").fetchone()
+        existing = list(u_row[0] if u_row and isinstance(u_row[0], list) else [])
+        d_row = conn.execute("SELECT value FROM app_state WHERE key='departments'").fetchone()
+        local_depts = [_ad_dept_row_info(d)["name"] for d in (d_row[0] if d_row and isinstance(d_row[0], list) else []) if _ad_dept_row_info(d)["name"]]
+        ctx = _ad_build_dept_resolver_ctx(cache.get("ous") or [], cache.get("groups") or [], local_dept_names=local_depts)
+        grp_user_map = ctx[3]
+        ad_by_dn = {str(u.get("dn") or "").casefold(): u for u in (cache.get("users") or [])}
+        ad_by_sam = {str(u.get("samAccountName") or "").casefold(): u for u in (cache.get("users") or [])}
+
+        updated_count = 0
+        breakdown = {}
+        for rec in existing:
+            if not isinstance(rec, dict):
+                continue
+            if rec.get("source") != "ad_sync" or str(rec.get("adDomainId") or "") != dom_id:
+                continue
+            if str(rec.get("role") or "") == "Administrator" and rec.get("username", "").casefold() == "admin":
+                continue
+            au = ad_by_dn.get(str(rec.get("adDn") or "").casefold()) or ad_by_sam.get(str(rec.get("adSamAccountName") or rec.get("username") or "").casefold())
+            if not au:
+                continue
+            p_dept, all_d = _ad_resolve_user_departments(au, ctx)
+            au_ext = dict(au)
+            au_ext["effectiveDepartments"] = all_d
+            rev_g = [str(g.get("cn") or "") for g in grp_user_map.get(str(au.get("dn") or "").casefold(), [])]
+            matched = _ad_match_role_rule(au_ext, rules, resolved_dept=p_dept, grp_names=rev_g)
+            if not matched:
+                continue
+            rec["role"] = str(matched.get("role") or "User")
+            rec["module_permissions"] = dict(matched.get("modulePermissions") or {})
+            rec["allowed_complaint_desks"] = list(matched.get("allowedComplaintDesks") or [])
+            rec["task_scope"] = str(matched.get("taskScope") or "self")
+            rec["gate_scope"] = str(matched.get("gateScope") or "dept")
+            rec["appliedRoleRuleName"] = matched.get("name") or ""
+            updated_count += 1
+            rname = matched.get("name") or "Rule"
+            breakdown[rname] = breakdown.get(rname, 0) + 1
+
+        conn.execute("INSERT INTO app_state(key,value) VALUES('manual_users',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(existing),))
+        _record_ad_audit(conn, dom_id, dom["name"], "role_rules_apply", dom["baseDn"], f"{updated_count} users", actor, f"Applied Auto Role Rules to {updated_count} synced AD user(s)")
+        _pg_emit_notify(conn, "pulse", {"source": "manual_users", "action": "role_rules_apply"})
+
+    return jsonify(ok=True, updatedCount=updated_count, breakdown=breakdown)
+
+
+@app.get("/api/ad/domains/<dom_id>/password-expiry")
+@signed_in
+def get_ad_password_expiry(dom_id):
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        cfg_doc = _load_ad_pwd_alert_doc(conn)
+        dept_row = conn.execute("SELECT value FROM app_state WHERE key='departments'").fetchone()
+
+    dom_policy = dict(cache.get("domainPolicy") or {})
+    max_days = int(dom_policy.get("maxPwdAgeDays") or 90)
+    alert_cfg = dict((cfg_doc.get("byDomain") or {}).get(dom_id) or {
+        "enabled": True, "warnDays": [7, 3, 1], "notifyAdmins": True, "notifyUsers": True, "lastNotifiedAt": "",
+    })
+    local_depts = [_ad_dept_row_info(d)["name"] for d in (dept_row[0] if dept_row and isinstance(dept_row[0], list) else []) if _ad_dept_row_info(d)["name"]]
+    ctx = _ad_build_dept_resolver_ctx(cache.get("ous") or [], cache.get("groups") or [], local_dept_names=local_depts)
+    now_dt = datetime.now(timezone.utc)
+
+    counts = {"expired": 0, "critical_3d": 0, "warn_7d": 0, "soon_14d": 0, "never": 0, "healthy": 0}
+    items = []
+    for raw_u in (cache.get("users") or []):
+        if not isinstance(raw_u, dict) or not raw_u.get("enabled", True):
+            continue
+        p_dept, _ = _ad_resolve_user_departments(raw_u, ctx)
+        p_age, p_exp, p_left, p_bkt = _ad_compute_pwd_expiry(raw_u, max_pwd_age_days=max_days, now_dt=now_dt)
+        counts[p_bkt] = counts.get(p_bkt, 0) + 1
+        items.append({
+            "dn": raw_u.get("dn") or "",
+            "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+            "samAccountName": raw_u.get("samAccountName") or "",
+            "upn": raw_u.get("upn") or "",
+            "mail": raw_u.get("mail") or "",
+            "department": raw_u.get("department") or p_dept or "",
+            "pwdLastSet": raw_u.get("pwdLastSet") or "",
+            "mustChangePassword": bool(raw_u.get("mustChangePassword")),
+            "passwordNeverExpires": bool(raw_u.get("passwordNeverExpires")),
+            "pwdAgeDays": p_age,
+            "pwdExpiresAt": p_exp,
+            "pwdDaysLeft": p_left,
+            "bucket": p_bkt,
+        })
+    order_rank = {"expired": 0, "critical_3d": 1, "warn_7d": 2, "soon_14d": 3, "healthy": 4, "never": 5}
+    items.sort(key=lambda x: (order_rank.get(x["bucket"], 9), x["pwdDaysLeft"] if x["pwdDaysLeft"] is not None else 99999, x["displayName"].casefold()))
+
+    return jsonify(ok=True, maxPwdAgeDays=max_days, counts=counts, users=items, settings=alert_cfg)
+
+
+@app.put("/api/ad/domains/<dom_id>/password-expiry/settings")
+@signed_in
+def save_ad_pwd_expiry_settings(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    warn_days = sorted({max(1, min(60, int(x))) for x in (body.get("warnDays") or [7, 3, 1]) if str(x).isdigit()}, reverse=True) or [7, 3, 1]
+    with db() as conn:
+        d_doc, dom, _, _ = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        cfg_doc = _load_ad_pwd_alert_doc(conn, for_update=True)
+        prev = dict((cfg_doc.get("byDomain") or {}).get(dom_id) or {})
+        cfg = {
+            "enabled": bool(body.get("enabled", True)),
+            "warnDays": warn_days,
+            "notifyAdmins": bool(body.get("notifyAdmins", True)),
+            "notifyUsers": bool(body.get("notifyUsers", True)),
+            "lastNotifiedAt": prev.get("lastNotifiedAt", ""),
+        }
+        cfg_doc["byDomain"][dom_id] = cfg
+        _save_ad_pwd_alert_doc(conn, cfg_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "pwd_alert_cfg", dom["baseDn"], dom["name"], actor, f"Updated Password Expiry alert rules (warn at {warn_days} days)")
+    return jsonify(ok=True, settings=cfg)
+
+
+@app.post("/api/ad/domains/<dom_id>/password-expiry/notify")
+@signed_in
+def notify_ad_pwd_expiry_now(dom_id):
+    """Sends live Northstar notifications for AD users whose passwords are expired or expiring within threshold."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    within_days = max(1, min(60, int(body.get("withinDays") or 7)))
+    target_dns = {str(x).strip().casefold() for x in (body.get("dns") or []) if str(x).strip()}
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_policy = dict(cache.get("domainPolicy") or {})
+        max_days = int(dom_policy.get("maxPwdAgeDays") or 90)
+        now_dt = datetime.now(timezone.utc)
+        today_str = now_dt.strftime("%Y-%m-%d")
+
+        expiring = []
+        for u in (cache.get("users") or []):
+            if not isinstance(u, dict) or not u.get("enabled", True):
+                continue
+            if target_dns and str(u.get("dn") or "").casefold() not in target_dns:
+                continue
+            _, p_exp, p_left, p_bkt = _ad_compute_pwd_expiry(u, max_pwd_age_days=max_days, now_dt=now_dt)
+            if p_bkt == "expired" or (p_left is not None and p_left <= within_days):
+                expiring.append((u, p_left, p_bkt))
+
+        sent = 0
+        recipients = []
+        for u, p_left, p_bkt in expiring[:100]:
+            sam = str(u.get("samAccountName") or "").strip()
+            disp = str(u.get("displayName") or sam).strip()
+            msg_days = "already EXPIRED / must change now" if (p_bkt == "expired" or (p_left is not None and p_left <= 0)) else f"expires in {p_left} day(s)"
+            _record_notification_event(conn, {
+                "eventKey": f"ad-pwd-exp:{dom_id}:{sam.casefold()}:{today_str}:{uuid.uuid4().hex[:5]}",
+                "kind": "ad_pwd_expiry",
+                "level": "critical" if (p_bkt == "expired" or (p_left is not None and p_left <= 3)) else "warning",
+                "title": f"⏳ AD Password Reminder: {disp}",
+                "body": f"Active Directory password for {disp} ({sam} · {dom['name']}) {msg_days}. Please update password to avoid sign-in lockout.",
+                "targetView": "ad",
+                "targetUsername": sam.casefold(),
+                "targetUsers": [sam.casefold()],
+            })
+            sent += 1
+            recipients.append({"displayName": disp, "samAccountName": sam, "daysLeft": p_left, "bucket": p_bkt})
+
+        cfg_doc = _load_ad_pwd_alert_doc(conn, for_update=True)
+        cur_cfg = dict((cfg_doc.get("byDomain") or {}).get(dom_id) or {"enabled": True, "warnDays": [7, 3, 1], "notifyAdmins": True, "notifyUsers": True})
+        cur_cfg["lastNotifiedAt"] = _ad_now_iso()
+        cfg_doc["byDomain"][dom_id] = cur_cfg
+        _save_ad_pwd_alert_doc(conn, cfg_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "pwd_expiry_notify", dom["baseDn"], f"{sent} users", actor, f"Dispatched {sent} AD password expiry reminder notification(s) (≤ {within_days}d)")
+
+    return jsonify(ok=True, sentCount=sent, recipients=recipients)
+
+
+# ==================== GROUP POLICY MANAGEMENT (GPO CONSOLE) ====================
+
+def _ad_gpo_link_summary(dom, cache):
+    """Builds container list (Domain Root + OUs) and maps every GPO to where it is linked."""
+    base_dn = str(dom.get("baseDn") or "").strip()
+    dom_name = str(dom.get("dnsDomain") or dom.get("name") or base_dn)
+    gpos = list(cache.get("gpos") or [])
+    gpo_by_guid = {str(g.get("guid") or "").upper(): g for g in gpos}
+    gpo_by_dn = {str(g.get("dn") or "").casefold(): g for g in gpos}
+
+    def _enrich_links(raw_links):
+        out = []
+        for idx, lk in enumerate(raw_links or []):
+            guid = str(lk.get("guid") or "").upper()
+            gdn = str(lk.get("dn") or "").strip()
+            g_obj = gpo_by_guid.get(guid) or gpo_by_dn.get(gdn.casefold())
+            out.append({
+                "order": idx + 1,
+                "dn": gdn,
+                "guid": guid,
+                "displayName": g_obj["displayName"] if g_obj else (guid or _ad_rdn_value(gdn)),
+                "gpoStatus": g_obj.get("statusLabel", "All Enabled") if g_obj else "Unknown",
+                "gpoFlags": g_obj.get("flags", 0) if g_obj else 0,
+                "enabled": bool(lk.get("enabled", True)),
+                "enforced": bool(lk.get("enforced", False)),
+                "options": int(lk.get("options", 0)),
+            })
+        return out
+
+    containers = [{
+        "dn": base_dn,
+        "name": dom_name,
+        "isDomain": True,
+        "parentDn": "",
+        "blockInheritance": bool(cache.get("domainBlockInheritance")),
+        "gpLinks": _enrich_links(cache.get("domainGpLinks") or []),
+    }]
+    for o in (cache.get("ous") or []):
+        if o.get("isContainer"):
+            continue
+        containers.append({
+            "dn": o.get("dn") or "",
+            "name": o.get("name") or _ad_rdn_value(o.get("dn") or ""),
+            "isDomain": False,
+            "parentDn": o.get("parentDn") or "",
+            "blockInheritance": bool(o.get("blockInheritance")),
+            "gpLinks": _enrich_links(o.get("gpLinks") or []),
+        })
+
+    linked_map = {}
+    for ct in containers:
+        for lk in ct["gpLinks"]:
+            k = str(lk.get("guid") or "").upper()
+            linked_map.setdefault(k, []).append({
+                "targetDn": ct["dn"],
+                "targetName": ct["name"],
+                "isDomain": ct["isDomain"],
+                "enabled": lk["enabled"],
+                "enforced": lk["enforced"],
+            })
+
+    enriched_gpos = []
+    for g in gpos:
+        k = str(g.get("guid") or "").upper()
+        enriched_gpos.append({**g, "linkedTargets": linked_map.get(k, [])})
+    return enriched_gpos, containers
+
+
+@app.get("/api/ad/domains/<dom_id>/gpos")
+@signed_in
+def list_ad_gpos(dom_id):
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+    gpos, containers = _ad_gpo_link_summary(dom, cache)
+    dom_policy = dict(cache.get("domainPolicy") or {"minPwdLength": 8, "maxPwdAgeDays": 90, "minPwdAgeDays": 1, "pwdHistoryLength": 5, "complexityEnabled": True, "lockoutThreshold": 0, "lockoutDurationMins": 30, "lockoutWindowMins": 30})
+    return jsonify(ok=True, gpos=gpos, containers=containers, domainPolicy=dom_policy, domain=_sanitize_ad_domain(dom))
+
+
+@app.post("/api/ad/domains/<dom_id>/gpos")
+@signed_in
+def create_ad_gpo(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    display_name = str(body.get("displayName") or "").strip()[:140]
+    description = str(body.get("description") or "").strip()[:300]
+    flags = max(0, min(3, int(body.get("flags") or 0)))
+    link_target_dn = str(body.get("linkTargetDn") or "").strip()
+    if not display_name:
+        return jsonify(error="Group Policy display name is required."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        existing_gpos = list(cache.get("gpos") or [])
+        if any(str(g.get("displayName") or "").casefold() == display_name.casefold() for g in existing_gpos):
+            return jsonify(error=f"A Group Policy named '{display_name}' already exists."), 409
+
+    base_dn = dom_copy["baseDn"]
+    dns = _ad_domain_dns_from_base_dn(base_dn)
+    guid = "{" + str(uuid.uuid4()).upper() + "}"
+    gpo_dn = f"CN={guid},CN=Policies,CN=System,{base_dn}"
+    sysvol_path = f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{guid}"
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_create_gpo(c, _s):
+            attrs = {
+                "cn": guid,
+                "displayName": display_name,
+                "flags": flags,
+                "versionNumber": 0,
+                "gPCFunctionalityVersion": 2,
+                "gPCFileSysPath": sysvol_path,
+            }
+            if description:
+                attrs["description"] = description
+            c.add(gpo_dn, ["top", "container", "groupPolicyContainer"], attrs)
+            _ad_assert_ldap_ok(c, "create GPO container")
+            for sub in ("User", "Machine"):
+                c.add(f"CN={sub},{gpo_dn}", ["top", "container"], {"cn": sub})
+            if link_target_dn:
+                c.search(link_target_dn, "(objectClass=*)", search_scope=_LDAP_BASE, attributes=["gPLink"])
+                cur_str = _ad_attr_str(c.entries[0], "gPLink") if c.entries else ""
+                links = _ad_parse_gplink(cur_str)
+                links.append({"dn": gpo_dn, "guid": guid, "options": 0, "enabled": True, "enforced": False})
+                c.modify(link_target_dn, {"gPLink": [(_LDAP_MOD_REPLACE, [_ad_build_gplink(links)])]})
+                _ad_assert_ldap_ok(c, "link new GPO")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_create_gpo)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    now_iso = _ad_now_iso()
+    new_gpo = {
+        "guid": guid, "dn": gpo_dn, "displayName": display_name,
+        "flags": flags, "statusLabel": _ad_gpo_status_label(flags),
+        "versionNumber": 0, "userVersion": 0, "computerVersion": 0,
+        "sysvolPath": sysvol_path, "description": description,
+        "whenCreated": now_iso, "whenChanged": now_iso,
+    }
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        cache.setdefault("gpos", []).append(new_gpo)
+        cache["gpos"].sort(key=lambda x: str(x.get("displayName") or "").casefold())
+        if link_target_dn:
+            new_lk = {"dn": gpo_dn, "guid": guid, "options": 0, "enabled": True, "enforced": False}
+            if link_target_dn.casefold() == base_dn.casefold():
+                cache.setdefault("domainGpLinks", []).append(new_lk)
+            else:
+                for o in (cache.get("ous") or []):
+                    if str(o.get("dn") or "").casefold() == link_target_dn.casefold():
+                        o.setdefault("gpLinks", []).append(new_lk)
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "gpo_create", gpo_dn, display_name, actor, f"Created Group Policy '{display_name}' ({guid})" + (f" & linked to {_ad_rdn_value(link_target_dn)}" if link_target_dn else ""))
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "gpo_create"})
+    return jsonify(ok=True, gpo=new_gpo), 201
+
+
+@app.patch("/api/ad/domains/<dom_id>/gpos")
+@signed_in
+def update_ad_gpo(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dn = str(body.get("dn") or "").strip()
+    guid = str(body.get("guid") or "").strip().upper()
+    if not dn and not guid:
+        return jsonify(error="GPO DN or GUID is required."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        g_cur = next((g for g in (cache.get("gpos") or []) if (dn and str(g.get("dn") or "").casefold() == dn.casefold()) or (guid and str(g.get("guid") or "").upper() == guid)), None)
+        if not g_cur:
+            return jsonify(error="Group Policy not found."), 404
+        dn = g_cur["dn"]
+
+    new_name = str(body.get("displayName") if "displayName" in body else g_cur.get("displayName") or "").strip()[:140]
+    new_desc = str(body.get("description") if "description" in body else g_cur.get("description") or "").strip()[:300]
+    new_flags = max(0, min(3, int(body.get("flags") if "flags" in body else g_cur.get("flags") or 0)))
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_upd(c, _s):
+            mods = {"flags": [(_LDAP_MOD_REPLACE, [new_flags])]}
+            if new_name:
+                mods["displayName"] = [(_LDAP_MOD_REPLACE, [new_name])]
+            mods["description"] = [(_LDAP_MOD_REPLACE, [new_desc] if new_desc else [])]
+            c.modify(dn, mods)
+            _ad_assert_ldap_ok(c, "update GPO")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_upd)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for g in (cache.get("gpos") or []):
+            if str(g.get("dn") or "").casefold() == dn.casefold():
+                if new_name:
+                    g["displayName"] = new_name
+                g["description"] = new_desc
+                g["flags"] = new_flags
+                g["statusLabel"] = _ad_gpo_status_label(new_flags)
+                g["whenChanged"] = _ad_now_iso()
+                break
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "gpo_update", dn, new_name, actor, f"Updated GPO '{new_name}' -> {_ad_gpo_status_label(new_flags)}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "gpo_update"})
+    return jsonify(ok=True, dn=dn, flags=new_flags, statusLabel=_ad_gpo_status_label(new_flags))
+
+
+@app.delete("/api/ad/domains/<dom_id>/gpos")
+@signed_in
+def delete_ad_gpo(dom_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dn = str(body.get("dn") or request.args.get("dn") or "").strip()
+    guid = str(body.get("guid") or request.args.get("guid") or "").strip().upper()
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        g_cur = next((g for g in (cache.get("gpos") or []) if (dn and str(g.get("dn") or "").casefold() == dn.casefold()) or (guid and str(g.get("guid") or "").upper() == guid)), None)
+        if not g_cur:
+            return jsonify(error="Group Policy not found."), 404
+        dn = g_cur["dn"]
+        guid = str(g_cur.get("guid") or "").upper()
+        if guid in ("{31B2F340-016D-11D2-945F-00C04FB984F9}", "{6AC1786C-016F-11D2-945F-00C04FB984F9}"):
+            return jsonify(error="Built-in Default Domain / Domain Controllers Policies cannot be deleted for AD safety."), 400
+        g_name = g_cur.get("displayName") or guid
+        base_dn = dom_copy["baseDn"]
+        linked_targets = []
+        if any(str(l.get("guid") or "").upper() == guid for l in (cache.get("domainGpLinks") or [])):
+            linked_targets.append(base_dn)
+        for o in (cache.get("ous") or []):
+            if any(str(l.get("guid") or "").upper() == guid for l in (o.get("gpLinks") or [])):
+                linked_targets.append(o["dn"])
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_del(c, _s):
+            for tdn in linked_targets:
+                c.search(tdn, "(objectClass=*)", search_scope=_LDAP_BASE, attributes=["gPLink"])
+                if c.entries:
+                    links = [l for l in _ad_parse_gplink(_ad_attr_str(c.entries[0], "gPLink")) if str(l.get("guid") or "").upper() != guid]
+                    new_str = _ad_build_gplink(links)
+                    c.modify(tdn, {"gPLink": [(_LDAP_MOD_REPLACE, [new_str] if new_str else [])]})
+            for sub in ("User", "Machine"):
+                c.delete(f"CN={sub},{dn}")
+            c.delete(dn)
+            _ad_assert_ldap_ok(c, "delete GPO")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_del)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        cache["gpos"] = [g for g in (cache.get("gpos") or []) if str(g.get("dn") or "").casefold() != dn.casefold()]
+        cache["domainGpLinks"] = [l for l in (cache.get("domainGpLinks") or []) if str(l.get("guid") or "").upper() != guid]
+        for o in (cache.get("ous") or []):
+            o["gpLinks"] = [l for l in (o.get("gpLinks") or []) if str(l.get("guid") or "").upper() != guid]
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "gpo_delete", dn, g_name, actor, f"Unlinked & deleted Group Policy '{g_name}'")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "gpo_delete"})
+    return jsonify(ok=True)
+
+
+@app.post("/api/ad/domains/<dom_id>/gpos/link")
+@signed_in
+def manage_ad_gpo_link(dom_id):
+    """Live LDAP gPLink & gPOptions manager: link, unlink, toggle_enabled, toggle_enforced, move_up, move_down, block_inheritance."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    target_dn = str(body.get("targetDn") or "").strip()
+    action = str(body.get("action") or "").strip().lower()
+    gpo_dn = str(body.get("gpoDn") or "").strip()
+    gpo_guid = str(body.get("gpoGuid") or "").strip().upper()
+    if not target_dn:
+        return jsonify(error="Target Domain or OU DN is required."), 400
+    if action not in ("link", "unlink", "toggle_enabled", "toggle_enforced", "move_up", "move_down", "block_inheritance"):
+        return jsonify(error="Invalid GPO link action."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        base_dn = dom_copy["baseDn"]
+        is_dom_root = (target_dn.casefold() == base_dn.casefold())
+        ou_obj = None if is_dom_root else next((o for o in (cache.get("ous") or []) if str(o.get("dn") or "").casefold() == target_dn.casefold()), None)
+        if not is_dom_root and not ou_obj:
+            return jsonify(error="Target OU not found."), 404
+        if action != "block_inheritance":
+            g_obj = next((g for g in (cache.get("gpos") or []) if (gpo_dn and str(g.get("dn") or "").casefold() == gpo_dn.casefold()) or (gpo_guid and str(g.get("guid") or "").upper() == gpo_guid)), None)
+            if g_obj:
+                gpo_dn = g_obj["dn"]
+                gpo_guid = str(g_obj["guid"]).upper()
+            if not gpo_guid and gpo_dn:
+                gpo_guid = _ad_rdn_value(gpo_dn).upper()
+            if not gpo_dn and not gpo_guid:
+                return jsonify(error="GPO selection is required."), 400
+        cur_links = list((cache.get("domainGpLinks") if is_dom_root else ou_obj.get("gpLinks")) or [])
+        cur_block = bool(cache.get("domainBlockInheritance") if is_dom_root else ou_obj.get("blockInheritance"))
+
+    next_links = [dict(l) for l in cur_links]
+    next_block = cur_block
+    if action == "block_inheritance":
+        next_block = bool(body.get("blockInheritance")) if "blockInheritance" in body else (not cur_block)
+    elif action == "link":
+        if not any(str(l.get("guid") or "").upper() == gpo_guid for l in next_links):
+            next_links.append({"dn": gpo_dn, "guid": gpo_guid, "options": 0, "enabled": True, "enforced": False})
+    elif action == "unlink":
+        next_links = [l for l in next_links if str(l.get("guid") or "").upper() != gpo_guid]
+    elif action == "toggle_enabled":
+        for l in next_links:
+            if str(l.get("guid") or "").upper() == gpo_guid:
+                l["enabled"] = not bool(l.get("enabled", True))
+                l["options"] = (0 if l["enabled"] else 1) | (2 if l.get("enforced") else 0)
+    elif action == "toggle_enforced":
+        for l in next_links:
+            if str(l.get("guid") or "").upper() == gpo_guid:
+                l["enforced"] = not bool(l.get("enforced", False))
+                l["options"] = (0 if l.get("enabled", True) else 1) | (2 if l["enforced"] else 0)
+    elif action in ("move_up", "move_down"):
+        idx = next((i for i, l in enumerate(next_links) if str(l.get("guid") or "").upper() == gpo_guid), -1)
+        if idx >= 0:
+            swap = idx - 1 if action == "move_up" else idx + 1
+            if 0 <= swap < len(next_links):
+                next_links[idx], next_links[swap] = next_links[swap], next_links[idx]
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_link(c, _s):
+            if action == "block_inheritance":
+                c.modify(target_dn, {"gPOptions": [(_LDAP_MOD_REPLACE, [1 if next_block else 0])]})
+                _ad_assert_ldap_ok(c, "set gPOptions block inheritance")
+            else:
+                gpl_str = _ad_build_gplink(next_links)
+                c.modify(target_dn, {"gPLink": [(_LDAP_MOD_REPLACE, [gpl_str] if gpl_str else [])]})
+                _ad_assert_ldap_ok(c, f"GPO {action}")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_link)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        if is_dom_root:
+            cache["domainGpLinks"] = next_links
+            cache["domainBlockInheritance"] = next_block
+        else:
+            for o in (cache.get("ous") or []):
+                if str(o.get("dn") or "").casefold() == target_dn.casefold():
+                    o["gpLinks"] = next_links
+                    o["blockInheritance"] = next_block
+                    break
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], f"gpo_{action}", target_dn, _ad_rdn_value(target_dn), actor, f"Group Policy {action} on {target_dn}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": f"gpo_{action}"})
+        gpos, containers = _ad_gpo_link_summary(dom, cache)
+
+    return jsonify(ok=True, gpos=gpos, containers=containers)
+
+
+@app.put("/api/ad/domains/<dom_id>/gpos/password-policy")
+@signed_in
+def update_ad_domain_password_policy(dom_id):
+    """Updates real AD Default Domain Password & Account Lockout Policy attributes on <baseDn>."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+
+    min_len = max(0, min(24, int(body.get("minPwdLength") or 0)))
+    max_age_days = max(0, min(999, int(body.get("maxPwdAgeDays") or 0)))
+    min_age_days = max(0, min(max(0, max_age_days - 1) if max_age_days else 998, int(body.get("minPwdAgeDays") or 0)))
+    history_len = max(0, min(24, int(body.get("pwdHistoryLength") or 0)))
+    complexity = bool(body.get("complexityEnabled", True))
+    lock_thresh = max(0, min(999, int(body.get("lockoutThreshold") or 0)))
+    lock_dur_mins = max(0, min(99999, int(body.get("lockoutDurationMins") or 30)))
+    lock_win_mins = max(0, min(lock_dur_mins if lock_dur_mins else 99999, int(body.get("lockoutWindowMins") or 30)))
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        base_dn = dom_copy["baseDn"]
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_pol(c, _s):
+            mods = {
+                "minPwdLength": [(_LDAP_MOD_REPLACE, [min_len])],
+                "maxPwdAge": [(_LDAP_MOD_REPLACE, [_ad_seconds_to_neg_filetime(max_age_days * 86400)])],
+                "minPwdAge": [(_LDAP_MOD_REPLACE, [_ad_seconds_to_neg_filetime(min_age_days * 86400)])],
+                "pwdHistoryLength": [(_LDAP_MOD_REPLACE, [history_len])],
+                "pwdProperties": [(_LDAP_MOD_REPLACE, [1 if complexity else 0])],
+                "lockoutThreshold": [(_LDAP_MOD_REPLACE, [lock_thresh])],
+                "lockoutDuration": [(_LDAP_MOD_REPLACE, [_ad_seconds_to_neg_filetime(lock_dur_mins * 60)])],
+                "lockOutObservationWindow": [(_LDAP_MOD_REPLACE, [_ad_seconds_to_neg_filetime(lock_win_mins * 60)])],
+            }
+            c.modify(base_dn, mods)
+            _ad_assert_ldap_ok(c, "update Domain Password & Lockout Policy")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_pol)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    new_pol = {
+        "minPwdLength": min_len, "maxPwdAgeDays": max_age_days, "minPwdAgeDays": min_age_days,
+        "pwdHistoryLength": history_len, "complexityEnabled": complexity,
+        "lockoutThreshold": lock_thresh, "lockoutDurationMins": lock_dur_mins, "lockoutWindowMins": lock_win_mins,
+    }
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        cache["domainPolicy"] = new_pol
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "gpo_pwd_policy", base_dn, dom["name"], actor, f"Updated Domain Password Policy (Min {min_len} chars · Max {max_age_days}d · Lockout {lock_thresh} tries)")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "gpo_pwd_policy"})
+
+    return jsonify(ok=True, domainPolicy=new_pol)
 
 
 init_db()

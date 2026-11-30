@@ -2178,6 +2178,9 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
           <button type="button" class="ns-ad-nav-item" data-ad-view="departments" onclick="window.nsAdModule?.setView?.('departments')"><span>🏢 Departments</span><b id="nsAdNavDepts">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="computers" onclick="window.nsAdModule?.setView?.('computers')"><span>💻 Computers</span><b id="nsAdNavComputers">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="alerts" onclick="window.nsAdModule?.setView?.('alerts')"><span>🔒 Locked &amp; Disabled</span><b id="nsAdNavAlerts">0</b></button>
+          <button type="button" class="ns-ad-nav-item" data-ad-view="expiry" onclick="window.nsAdModule?.setView?.('expiry')"><span>⏳ Password Expiry</span><b id="nsAdNavExpiry">0</b></button>
+          <button type="button" class="ns-ad-nav-item" data-ad-view="gpos" onclick="window.nsAdModule?.setView?.('gpos')"><span>📜 Group Policies</span><b id="nsAdNavGpos">0</b></button>
+          <button type="button" class="ns-ad-nav-item" data-ad-view="roles" onclick="window.nsAdModule?.setView?.('roles')"><span>🎭 Auto Role Rules</span><b id="nsAdNavRoles">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="services" onclick="window.nsAdModule?.setView?.('services')"><span>🩺 Samba / AD Services</span><b id="nsAdNavSvc">●</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="audit" onclick="window.nsAdModule?.setView?.('audit')"><span>🕒 Live Audit Log</span><b id="nsAdNavAudit">0</b></button>
         </div>
@@ -2198,6 +2201,7 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
           </div>
           <div class="ns-ad-pane-actions" id="nsAdPaneActions">
             <button type="button" class="btn primary ns-ad-write-only" id="nsAdNewUserBtn" onclick="window.nsAdModule?.openUserModal?.(null)">＋ New User</button>
+            <button type="button" class="btn ns-ad-onboard-cta ns-ad-write-only" id="nsAdOnboardBtn" title="1-Click Employee Onboarding Wizard (AD + Groups + Northstar + Asset)" onclick="window.nsAdModule?.openOnboardModal?.()">🚀 Onboard</button>
             <div class="ns-ad-btn-group ns-ad-write-only">
               <button type="button" class="btn ns-ad-write-only" id="nsAdNewGroupBtn" onclick="window.nsAdModule?.openGroupModal?.(null)">＋ Group</button>
               <button type="button" class="btn ns-ad-write-only" id="nsAdNewOuBtn" onclick="window.nsAdModule?.openOuModal?.(null)">＋ OU</button>
@@ -2205,6 +2209,21 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
             <span class="ns-ad-act-sep ns-ad-write-only" aria-hidden="true"></span>
             <button type="button" class="btn ns-ad-ghost-btn ns-ad-write-only" id="nsAdDeptSyncBtn" title="Safely push/sync Northstar Departments with AD OUs" onclick="window.nsAdModule?.openDeptSyncModal?.()">🏢 Sync Depts</button>
             <button type="button" class="btn ns-ad-ghost-btn ns-ad-write-only" id="nsAdImportNsBtn" title="Sync AD users into Northstar Users directory" onclick="window.nsAdModule?.importToNorthstar?.()">⇅ Sync Users</button>
+          </div>
+        </div>
+
+        <!-- Bulk Selection Action Bar (shown only when >= 1 user checked) -->
+        <div id="nsAdBulkBar" class="ns-ad-bulk-bar" style="display:none">
+          <span class="ns-ad-bulk-cnt" id="nsAdBulkCountLbl">0 selected</span>
+          <div class="ns-ad-bulk-btns">
+            <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('move')">📦 Move OU</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('add_group')">🛡️ ＋ Group</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('remove_group')">➖ Group</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('update_dept')">🏢 Dept / Factory</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.runBulkDirect?.('enable')">▶ Enable</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.runBulkDirect?.('disable')">⏸ Disable</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.exportSelectedCsv?.()">📊 Export CSV</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.clearBulkSelection?.()">✕ Clear</button>
           </div>
         </div>
 
@@ -33382,6 +33401,294 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
   </div>
 </div>
 
+<!-- 9. WAVE 15: 1-Click Employee Onboarding (Joiner) Wizard Modal -->
+<div class="modal-backdrop" id="nsAdOnboardModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdOnboardModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:760px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">🚀</span>
+        <div>
+          <h2>1-Click Employee Onboarding Wizard (Joiner)</h2>
+          <div class="ns-ad-head-sub">Create AD account, assign OU &amp; Security Groups, provision Northstar login with Auto Role Rules &amp; optionally assign IT Asset</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdOnboardModal')">×</button>
+    </div>
+    <form id="nsAdOnboardForm" autocomplete="off" class="ns-ad-modal-form">
+      <div class="ns-ad-modal-body" id="nsAdOnboardBody">
+        <div class="ns-ad-sec-hd">1. Employee Identity &amp; OU Placement</div>
+        <div class="ns-ad-grid-2">
+          <div class="ns-ad-field"><label for="nsAdObFn">First Name *</label><input type="text" id="nsAdObFn" required oninput="window.nsAdModule?.autoFillOnboardNames?.()"></div>
+          <div class="ns-ad-field"><label for="nsAdObLn">Last Name *</label><input type="text" id="nsAdObLn" required oninput="window.nsAdModule?.autoFillOnboardNames?.()"></div>
+          <div class="ns-ad-field"><label for="nsAdObDisp">Display Name *</label><input type="text" id="nsAdObDisp" required></div>
+          <div class="ns-ad-field"><label for="nsAdObSam">Logon Username (sAMAccountName) *</label><input type="text" id="nsAdObSam" required placeholder="e.g. rohit.sharma"></div>
+          <div class="ns-ad-field"><label for="nsAdObUpn">User Principal Name (UPN)</label><input type="text" id="nsAdObUpn" placeholder="rohit.sharma@domain.com"></div>
+          <div class="ns-ad-field"><label for="nsAdObOu">Organizational Unit (OU)</label><select id="nsAdObOu"></select></div>
+        </div>
+        <div class="ns-ad-sec-hd" style="margin-top:12px">2. Department, Factory &amp; Role</div>
+        <div class="ns-ad-grid-3">
+          <div class="ns-ad-field"><label for="nsAdObDept">Department</label><select id="nsAdObDept"></select></div>
+          <div class="ns-ad-field"><label for="nsAdObOffice">Factory / Office</label><select id="nsAdObOffice"></select></div>
+          <div class="ns-ad-field"><label for="nsAdObTitle">Job Title</label><input type="text" id="nsAdObTitle" placeholder="e.g. Design Engineer"></div>
+        </div>
+        <div class="ns-ad-grid-2" style="margin-top:8px">
+          <div class="ns-ad-field"><label for="nsAdObMail">Email Address</label><input type="email" id="nsAdObMail" placeholder="rohit.sharma@company.com"></div>
+          <div class="ns-ad-field"><label for="nsAdObPhone">Phone / Mobile</label><input type="text" id="nsAdObPhone" placeholder="+91-..."></div>
+        </div>
+        <div class="ns-ad-sec-hd" style="margin-top:12px">3. Initial Password &amp; Security Groups</div>
+        <div class="ns-ad-field">
+          <label for="nsAdObPwd">Initial AD Password *</label>
+          <div style="display:flex;gap:8px">
+            <input type="text" id="nsAdObPwd" required minlength="6" placeholder="Strong initial password" style="flex:1">
+            <button type="button" class="btn" onclick="window.nsAdModule?.genStrongPwd?.('nsAdObPwd')">⚡ Generate</button>
+          </div>
+        </div>
+        <div class="ns-ad-grid-2" style="margin-top:8px">
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdObMustChg" checked> Must change password at next logon</label>
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdObNeverExp"> Password never expires</label>
+        </div>
+        <div class="ns-ad-field" style="margin-top:9px">
+          <label>Default AD Security Groups</label>
+          <div id="nsAdObGroupsPicker" class="ns-ad-chip-picker" style="max-height:130px;overflow-y:auto"></div>
+        </div>
+        <div class="ns-ad-sec-hd" style="margin-top:12px">4. Northstar Provisioning &amp; Asset Handover</div>
+        <div class="ns-ad-grid-2">
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdObSyncNs" checked> Auto-provision Northstar Login + Apply Role Rules</label>
+          <div class="ns-ad-field"><label for="nsAdObAsset">Assign Unassigned IT Asset (Optional)</label><select id="nsAdObAsset"><option value="">— Skip asset assignment —</option></select></div>
+        </div>
+        <div id="nsAdObResultCard" style="display:none;margin-top:14px"></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdOnboardModal')">Close</button>
+        <button type="submit" class="btn primary" id="nsAdObSaveBtn">🚀 Onboard Employee Now</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 10. WAVE 15: 1-Click Employee Offboarding (Leaver) Wizard Modal -->
+<div class="modal-backdrop" id="nsAdOffboardModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdOffboardModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:720px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico" style="background:linear-gradient(135deg,#fee2e2,#ffedd5);color:#b91c1c">🚪</span>
+        <div>
+          <h2>1-Click Employee Offboarding Wizard (Leaver)</h2>
+          <div class="ns-ad-head-sub" id="nsAdOffbSub">Safe exit workflow with Asset, Task, Ticket &amp; Group impact check</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdOffboardModal')">×</button>
+    </div>
+    <form id="nsAdOffboardForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdOffbDn" value="">
+      <div class="ns-ad-modal-body" id="nsAdOffbBody">
+        <div id="nsAdOffbImpact" class="ns-ad-offb-impact">Loading impact preview...</div>
+        <div class="ns-ad-sec-hd" style="margin-top:12px">Offboarding Actions Checklist</div>
+        <div class="ns-ad-grid-2">
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdOffbDisable" checked> ⏸ Disable Active Directory account</label>
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdOffbRandPwd" checked> 🔐 Scramble / randomize AD password</label>
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdOffbRmGrps" checked> 🛡️ Strip all AD Security Groups</label>
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdOffbDisableNs" checked> 🚫 Disable linked Northstar Login</label>
+          <label class="ns-ad-chk-card"><input type="checkbox" id="nsAdOffbAssetTask" checked> 📦 Auto-create IT Asset Return Task</label>
+          <div class="ns-ad-field"><label for="nsAdOffbMoveOu">Move Account to Exited / Disabled OU</label><select id="nsAdOffbMoveOu"></select></div>
+        </div>
+        <div class="ns-ad-field" style="margin-top:10px">
+          <label for="nsAdOffbReason">Offboarding Note / Reason</label>
+          <input type="text" id="nsAdOffbReason" placeholder="e.g. Resignation — Last working day handover">
+        </div>
+        <div id="nsAdOffbResult" style="display:none;margin-top:12px"></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdOffboardModal')">Close</button>
+        <button type="submit" class="btn primary" style="background:#dc2626!important;border-color:#dc2626!important" id="nsAdOffbSaveBtn">🚪 Execute Offboarding</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 11. WAVE 15: Bulk User Action Modal -->
+<div class="modal-backdrop" id="nsAdBulkModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdBulkModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:520px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">⚡</span>
+        <div>
+          <h2 id="nsAdBulkModalTitle">Bulk AD User Action</h2>
+          <div class="ns-ad-head-sub" id="nsAdBulkModalSub">Applies live to selected AD accounts</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdBulkModal')">×</button>
+    </div>
+    <form id="nsAdBulkForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdBulkActionType" value="">
+      <div class="ns-ad-modal-body" id="nsAdBulkModalBody"></div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdBulkModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdBulkSaveBtn">⚡ Apply to Selected</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 12. WAVE 15: AD Group / OU -> Auto Role Mapping Rule Modal -->
+<div class="modal-backdrop" id="nsAdRoleRuleModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdRoleRuleModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:740px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">🎭</span>
+        <div>
+          <h2 id="nsAdRoleRuleTitle">Create Auto Role Mapping Rule</h2>
+          <div class="ns-ad-head-sub">Automatically assign Northstar modules &amp; role based on AD Group, Department, or OU</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdRoleRuleModal')">×</button>
+    </div>
+    <form id="nsAdRoleRuleForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdRrId" value="">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-grid-3">
+          <div class="ns-ad-field"><label for="nsAdRrName">Rule Name *</label><input type="text" id="nsAdRrName" required placeholder="e.g. IT Team Full Access"></div>
+          <div class="ns-ad-field"><label for="nsAdRrMatchType">Match Condition *</label>
+            <select id="nsAdRrMatchType" onchange="window.nsAdModule?.refreshRoleRuleMatchValues?.()">
+              <option value="group">🛡️ AD Security Group</option>
+              <option value="department">🏢 AD Department</option>
+              <option value="ou">📁 AD Organizational Unit</option>
+              <option value="default">🌐 Default (All Other AD Users)</option>
+            </select>
+          </div>
+          <div class="ns-ad-field"><label for="nsAdRrPriority">Priority (1 = First)</label><input type="number" id="nsAdRrPriority" min="1" max="999" value="10"></div>
+        </div>
+        <div class="ns-ad-grid-2" style="margin-top:9px">
+          <div class="ns-ad-field" id="nsAdRrMatchValWrap"><label for="nsAdRrMatchVal">Target Group / Dept / OU *</label><select id="nsAdRrMatchVal"></select></div>
+          <div class="ns-ad-field"><label for="nsAdRrRole">Northstar Account Role</label>
+            <select id="nsAdRrRole"><option value="User">User</option><option value="IT Ticketing">IT Ticketing</option><option value="Viewer">Viewer</option><option value="Administrator">Administrator</option></select>
+          </div>
+        </div>
+        <div class="ns-ad-grid-2" style="margin-top:9px">
+          <div class="ns-ad-field"><label for="nsAdRrTaskScope">Task's Oversight Scope</label>
+            <select id="nsAdRrTaskScope"><option value="self">👤 Member (Own &amp; Assigned)</option><option value="manager">👔 Department Manager</option><option value="executive">🏛️ Executive Pulse (All)</option></select>
+          </div>
+          <div class="ns-ad-field"><label for="nsAdRrGateScope">Visitor / Gate Pass Scope</label>
+            <select id="nsAdRrGateScope"><option value="dept">🏢 Department / Own</option><option value="management">👔 Management (All)</option><option value="security">🛡️ Security Incharge</option></select>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:14px;margin-bottom:6px">
+          <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">Module Permissions</span>
+          <div style="display:flex;gap:5px;flex-wrap:wrap">
+            <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsAdModule?.applyRolePreset?.('staff_basic')">🎯 Staff (Helpdesk + Tasks)</button>
+            <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsAdModule?.applyRolePreset?.('it_full')">💻 IT Full Write</button>
+            <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsAdModule?.applyRolePreset?.('viewer')">👁 Read Only</button>
+            <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsAdModule?.applyRolePreset?.('none')">✕ Clear All</button>
+          </div>
+        </div>
+        <div id="nsAdRrPermsGrid" class="ns-ad-rr-perms-grid"></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <label class="ns-ad-chk-inline" style="margin-right:auto"><input type="checkbox" id="nsAdRrEnabled" checked> Rule Enabled</label>
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdRoleRuleModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdRrSaveBtn">💾 Save Role Rule</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 13. WAVE 15: Create / Edit Group Policy Object (GPO) Modal -->
+<div class="modal-backdrop" id="nsAdGpoModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdGpoModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:540px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">📜</span>
+        <div>
+          <h2 id="nsAdGpoModalTitle">Create Group Policy Object (GPO)</h2>
+          <div class="ns-ad-head-sub">Writes live groupPolicyContainer directly to Active Directory</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdGpoModal')">×</button>
+    </div>
+    <form id="nsAdGpoForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdGpoEditDn" value="">
+      <input type="hidden" id="nsAdGpoEditGuid" value="">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-field"><label for="nsAdGpoName">Policy Display Name *</label><input type="text" id="nsAdGpoName" required placeholder="e.g. USB Storage Block Policy"></div>
+        <div class="ns-ad-field" style="margin-top:10px"><label for="nsAdGpoFlags">GPO Status</label>
+          <select id="nsAdGpoFlags">
+            <option value="0">✅ All Settings Enabled</option>
+            <option value="1">👤 User Configuration Disabled</option>
+            <option value="2">💻 Computer Configuration Disabled</option>
+            <option value="3">⏸ All Settings Disabled</option>
+          </select>
+        </div>
+        <div class="ns-ad-field" id="nsAdGpoInitLinkWrap" style="margin-top:10px"><label for="nsAdGpoInitLink">Optionally Link Immediately To (Domain / OU)</label><select id="nsAdGpoInitLink"></select></div>
+        <div class="ns-ad-field" style="margin-top:10px"><label for="nsAdGpoDesc">Description / Notes</label><textarea id="nsAdGpoDesc" rows="2" placeholder="What this policy enforces..."></textarea></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdGpoModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdGpoSaveBtn">💾 Save Group Policy</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 14. WAVE 15: Link Existing GPO to Domain / OU Modal -->
+<div class="modal-backdrop" id="nsAdGpoLinkModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdGpoLinkModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:480px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">🔗</span>
+        <div>
+          <h2>Link Existing Group Policy</h2>
+          <div class="ns-ad-head-sub" id="nsAdGpoLinkSub">Select a GPO to link</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdGpoLinkModal')">×</button>
+    </div>
+    <form id="nsAdGpoLinkForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdGpoLinkTargetDn" value="">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-field"><label for="nsAdGpoLinkSelect">Choose Group Policy Object *</label><select id="nsAdGpoLinkSelect" required></select></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdGpoLinkModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdGpoLinkSaveBtn">🔗 Link GPO Now</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 15. WAVE 15: Edit Domain Password & Lockout Policy Modal -->
+<div class="modal-backdrop" id="nsAdPwdPolicyModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdPwdPolicyModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:580px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">🔐</span>
+        <div>
+          <h2>Edit Domain Password &amp; Lockout Policy</h2>
+          <div class="ns-ad-head-sub">Updates real Default Domain Policy attributes on Active Directory root</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdPwdPolicyModal')">×</button>
+    </div>
+    <form id="nsAdPwdPolicyForm" autocomplete="off" class="ns-ad-modal-form">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-grid-2">
+          <div class="ns-ad-field"><label for="nsAdPpMinLen">Minimum Password Length (chars)</label><input type="number" id="nsAdPpMinLen" min="0" max="24" value="8"></div>
+          <div class="ns-ad-field"><label for="nsAdPpMaxAge">Maximum Password Age (days · 0 = Never)</label><input type="number" id="nsAdPpMaxAge" min="0" max="999" value="90"></div>
+          <div class="ns-ad-field"><label for="nsAdPpMinAge">Minimum Password Age (days)</label><input type="number" id="nsAdPpMinAge" min="0" max="998" value="1"></div>
+          <div class="ns-ad-field"><label for="nsAdPpHist">Password History Remembered</label><input type="number" id="nsAdPpHist" min="0" max="24" value="5"></div>
+          <div class="ns-ad-field"><label for="nsAdPpLockThresh">Lockout Threshold (bad attempts · 0 = Off)</label><input type="number" id="nsAdPpLockThresh" min="0" max="999" value="5"></div>
+          <div class="ns-ad-field"><label for="nsAdPpLockDur">Lockout Duration (minutes)</label><input type="number" id="nsAdPpLockDur" min="0" max="99999" value="30"></div>
+          <div class="ns-ad-field"><label for="nsAdPpLockWin">Reset Lockout Counter After (minutes)</label><input type="number" id="nsAdPpLockWin" min="0" max="99999" value="30"></div>
+          <div class="ns-ad-field" style="justify-content:end"><label class="ns-ad-chk-card"><input type="checkbox" id="nsAdPpComplex" checked> Enforce Password Complexity</label></div>
+        </div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdPwdPolicyModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdPpSaveBtn">💾 Apply Domain Policy</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <style id="ns-wave14-ad-css">
 /* WAVE 14.8: ACTIVE DIRECTORY — CLEAN MODERN SAAS LIGHT & DARK UI (ZERO BLINK) */
 #view-ad{padding-bottom:76px}
@@ -33506,16 +33813,16 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
 #view-ad .ns-ad-main-body table tbody tr:hover td.ns-ad-td-act{background:#f8fafc}
 
 /* User / Group / Computer Rows — Crisp Single-Line-First Layout (ZERO horizontal overflow) */
-#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:8px;min-width:0;max-width:175px}
-#view-ad .ns-ad-avatar{width:28px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:10.5px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
+#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:7px;min-width:0;max-width:142px}
+#view-ad .ns-ad-avatar{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:10px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
 #view-ad .ns-ad-avatar.dis{background:linear-gradient(135deg,#64748b,#94a3b8)}
 #view-ad .ns-ad-avatar.lck{background:linear-gradient(135deg,#e11d48,#f97316)}
-#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:12px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:138px}
-#view-ad .ns-ad-u-meta{font-size:10.5px;color:#64748b;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:162px}
-#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:162px}
-#view-ad .ns-ad-dept-inline{display:inline-flex;align-items:center;gap:5px;flex-wrap:nowrap;white-space:nowrap;max-width:195px}
-#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:128px}
-#view-ad .ns-ad-status-inline{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap}
+#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:12px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:108px}
+#view-ad .ns-ad-u-meta{font-size:10.5px;color:#64748b;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:126px}
+#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px}
+#view-ad .ns-ad-dept-inline{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;max-width:152px}
+#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:94px}
+#view-ad .ns-ad-status-inline{display:inline-flex;align-items:center;gap:3.5px;flex-wrap:nowrap;white-space:nowrap}
 #view-ad .ns-ad-main-body .ns-ad-pill{padding:2px 6px;font-size:10px}
 #view-ad .ns-ad-row-acts{display:inline-flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:flex-end}
 #view-ad .ns-ad-act-btn{border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:7px;padding:2.5px 6px;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;transition:background .13s,border-color .13s,color .13s}
@@ -33602,7 +33909,8 @@ html[data-theme="dark"] .ns-ad-act-menu-sep{background:rgba(148,163,184,.14)}
 .ns-ad-details summary{padding:10px 13px;font-size:12.5px;font-weight:700;color:#334155;cursor:pointer}
 .ns-ad-details-body{padding:0 13px 13px}
 .ns-ad-chip-picker{display:flex;flex-wrap:wrap;gap:7px;padding:10px;border-radius:11px;border:1px solid #e2e8f0;background:#f8fafc}
-.ns-ad-chip-opt{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:#fff;border:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#1e293b;cursor:pointer;transition:border-color .14s,background .14s}
+.ns-ad-chip-opt{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:9px;background:#fff;border:1px solid #cbd5e1;font-size:12px;font-weight:600;color:#1e293b;cursor:pointer;white-space:nowrap;transition:border-color .14s,background .14s}
+.ns-ad-chip-opt input[type="checkbox"],.ns-ad-chk-card input[type="checkbox"]{width:auto!important;padding:0!important;margin:0;flex-shrink:0}
 .ns-ad-chip-opt:hover{border-color:#6366f1}
 .ns-ad-chip-opt.is-selected{background:#eef2ff;border-color:#6366f1;color:#312e81;font-weight:700;box-shadow:0 2px 6px rgba(79,70,229,.12)}
 .ns-ad-mem-tabs{display:inline-flex;gap:4px;padding:2px;border-radius:8px;background:#f1f5f9;border:1px solid #e2e8f0;text-transform:none;letter-spacing:0}
@@ -33612,6 +33920,59 @@ html[data-theme="dark"] .ns-ad-chip-opt.is-selected{background:rgba(99,102,241,.
 html[data-theme="dark"] .ns-ad-mem-tabs{background:#0b1220;border-color:rgba(148,163,184,.25)}
 html[data-theme="dark"] .ns-ad-mem-tab{color:#94a3b8}
 html[data-theme="dark"] .ns-ad-mem-tab.active{background:#6366f1;color:#fff}
+
+/* WAVE 15: ONBOARD CTA, BULK BAR, EXPIRY TRACKER, ROLE RULES & GPO CONSOLE */
+#view-ad .ns-ad-onboard-cta{background:linear-gradient(135deg,#0d9488,#0284c7)!important;border:0!important;color:#fff!important;box-shadow:0 3px 10px rgba(2,132,199,.22)}
+#view-ad .ns-ad-onboard-cta:hover{filter:brightness(1.06)}
+#view-ad .ns-ad-bulk-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding:9px 12px;border-radius:12px;background:linear-gradient(90deg,#eef2ff,#f0f9ff);border:1.5px solid #c7d2fe}
+#view-ad .ns-ad-bulk-cnt{font:800 12.5px Manrope,system-ui,sans-serif;color:#3730a3;white-space:nowrap}
+#view-ad .ns-ad-bulk-btns{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#view-ad .ns-ad-bulk-btns .btn{height:29px;padding:0 9px;font-size:11.5px;font-weight:700;border-radius:8px}
+#view-ad .ns-ad-chk-col{width:28px;text-align:center;padding-right:2px!important}
+#view-ad .ns-ad-chk-col input{width:15px;height:15px;cursor:pointer;accent-color:#4f46e5;margin:0}
+#view-ad .ns-ad-exp-pills{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:12px}
+#view-ad .ns-ad-exp-pill{display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border-radius:11px;border:1px solid #e2e8f0;background:#fff;color:#334155;font-size:12px;font-weight:700;cursor:pointer;transition:all .14s}
+#view-ad .ns-ad-exp-pill:hover{border-color:#94a3b8;transform:translateY(-1px)}
+#view-ad .ns-ad-exp-pill.active{border-color:#4f46e5;background:#eef2ff;color:#312e81}
+#view-ad .ns-ad-exp-pill b{padding:1px 7px;border-radius:999px;font-size:11px;background:#f1f5f9;color:#0f172a}
+#view-ad .ns-ad-exp-pill.active b{background:#4f46e5;color:#fff}
+#view-ad .ns-ad-subtabs{display:inline-flex;gap:4px;padding:4px;border-radius:11px;background:#f1f5f9;border:1px solid #e2e8f0;margin-bottom:12px;flex-wrap:wrap}
+#view-ad .ns-ad-subtab{padding:6px 12px;border-radius:8px;border:0;background:transparent;color:#475569;font-size:12px;font-weight:700;cursor:pointer;transition:all .14s}
+#view-ad .ns-ad-subtab.active{background:#fff;color:#3730a3;box-shadow:0 2px 6px rgba(15,23,42,.08)}
+#view-ad .ns-ad-gpo-split{display:grid;grid-template-columns:196px minmax(0,1fr);gap:11px;align-items:start}
+#view-ad .ns-ad-gpo-tree{border:1px solid #e5eaf0;border-radius:12px;padding:10px;background:#fafcff;max-height:480px;overflow-y:auto}
+#view-ad .ns-ad-gpo-box{border:1px solid #e5eaf0;border-radius:12px;padding:14px;background:#fff;min-width:0}
+#view-ad .ns-ad-pol-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-bottom:14px}
+#view-ad .ns-ad-pol-card{padding:13px 14px;border-radius:13px;background:#f8fafc;border:1px solid #e2e8f0}
+#view-ad .ns-ad-pol-card span{display:block;font-size:11px;font-weight:700;color:#64748b}
+#view-ad .ns-ad-pol-card b{display:block;font:800 21px/1.2 Manrope,system-ui,sans-serif;color:#0f172a;margin-top:4px}
+#view-ad .ns-ad-pol-card small{display:block;font-size:11px;color:#64748b;margin-top:2px}
+#view-ad .ns-ad-tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-top:10px}
+#view-ad .ns-ad-tpl-card{padding:12px 13px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px}
+#view-ad .ns-ad-tpl-card code{display:block;font-size:10.5px;padding:7px 8px;border-radius:8px;background:#0f172a;color:#e2e8f0;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
+.ns-ad-rr-perms-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;max-height:240px;overflow-y:auto;padding:8px;border:1px solid #e2e8f0;border-radius:11px;background:#f8fafc}
+.ns-ad-rr-perm-item{display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 8px;border-radius:8px;background:#fff;border:1px solid #e2e8f0;font-size:11.5px;font-weight:600}
+.ns-ad-rr-perm-item select{width:96px;padding:3px 5px;font-size:11px;border-radius:6px;border:1px solid #cbd5e1}
+.ns-ad-offb-impact{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.ns-ad-offb-stat{padding:10px 12px;border-radius:11px;background:#f8fafc;border:1px solid #e2e8f0}
+.ns-ad-offb-stat span{display:block;font-size:10.5px;font-weight:700;color:#64748b}
+.ns-ad-offb-stat b{font:800 20px Manrope,system-ui,sans-serif;color:#0f172a}
+.ns-ad-cred-card{padding:14px 16px;border-radius:13px;background:linear-gradient(135deg,#ecfdf5,#eff6ff);border:1.5px solid #86efac}
+.ns-ad-cred-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px;font-size:12px}
+html[data-theme="dark"] #view-ad .ns-ad-bulk-bar{background:linear-gradient(90deg,rgba(79,70,229,.22),rgba(14,165,233,.18));border-color:rgba(129,140,248,.4)}
+html[data-theme="dark"] #view-ad .ns-ad-bulk-cnt{color:#c7d2fe}
+html[data-theme="dark"] #view-ad .ns-ad-exp-pill{background:#11192c;border-color:rgba(148,163,184,.2);color:#cbd5e1}
+html[data-theme="dark"] #view-ad .ns-ad-exp-pill.active{background:rgba(99,102,241,.24);border-color:#818cf8;color:#e0e7ff}
+html[data-theme="dark"] #view-ad .ns-ad-exp-pill b{background:rgba(148,163,184,.18);color:#e2e8f0}
+html[data-theme="dark"] #view-ad .ns-ad-subtabs{background:#0b1220;border-color:rgba(148,163,184,.2)}
+html[data-theme="dark"] #view-ad .ns-ad-subtab{color:#94a3b8}
+html[data-theme="dark"] #view-ad .ns-ad-subtab.active{background:#1e293b;color:#c7d2fe}
+html[data-theme="dark"] #view-ad .ns-ad-gpo-tree,html[data-theme="dark"] #view-ad .ns-ad-gpo-box,html[data-theme="dark"] #view-ad .ns-ad-pol-card,html[data-theme="dark"] #view-ad .ns-ad-tpl-card{background:#0d1526;border-color:rgba(148,163,184,.18);color:#e2e8f0}
+html[data-theme="dark"] #view-ad .ns-ad-pol-card b,html[data-theme="dark"] .ns-ad-offb-stat b{color:#f8fafc}
+html[data-theme="dark"] .ns-ad-rr-perms-grid,html[data-theme="dark"] .ns-ad-offb-stat{background:#0d1526;border-color:rgba(148,163,184,.2);color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-rr-perm-item{background:#162038;border-color:rgba(148,163,184,.2);color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-rr-perm-item select{background:#0b1220;border-color:rgba(148,163,184,.25);color:#f1f5f9}
+html[data-theme="dark"] .ns-ad-cred-card{background:linear-gradient(135deg,rgba(16,185,129,.16),rgba(14,165,233,.16));border-color:rgba(74,222,128,.35);color:#e2e8f0}
 
 /* WAVE 14.8: SIDEBAR LIVE COUNT BADGE POLISH */
 .sidebar .nav .nav-badge{min-width:22px;height:20px;padding:0 7px;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;margin-left:auto;flex-shrink:0;line-height:1;font-variant-numeric:tabular-nums;color:#fff;transition:background-color .16s ease,color .16s ease,opacity .16s ease}
@@ -33785,7 +34146,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     activeDomainId: '',
     directory: null,
     services: null,
-    view: 'users',        // users | groups | departments | computers | alerts | services | audit
+    view: 'users',        // users | groups | departments | computers | alerts | expiry | gpos | roles | services | audit
     selectedOuDn: '',     // '' = whole domain
     expandedOus: new Set(),
     loading: false,
@@ -33794,6 +34155,17 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     grpMemFilter: 'all',
     ugSelectedSet: new Set(),
     ugOrigSet: new Set(),
+    // Wave 15 state
+    bulkSelectedDns: new Set(),
+    expiryData: null,
+    expiryFilter: 'all',
+    roleRulesData: null,
+    gpoData: null,
+    gpoTab: 'links',      // links | gpos | policy
+    selectedGpoContainerDn: '',
+    selectedGpoTemplateGuid: '',
+    onboardGroupSet: new Set(),
+    offboardPreview: null,
   };
 
   const $ = id => document.getElementById(id);
@@ -33935,9 +34307,15 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     renderKpis();
     renderOuTree();
     populateDeptFilter();
+    // Prune bulk selection to existing user DNs
+    const liveDns = new Set((res.users || []).map(u => u.dn));
+    [...state.bulkSelectedDns].forEach(d => { if(!liveDns.has(d)) state.bulkSelectedDns.delete(d); });
     renderMain();
     applyAccessUi();
     if(state.view === 'services') loadServices();
+    if(state.view === 'expiry') loadPasswordExpiry();
+    if(state.view === 'roles') loadRoleRules();
+    if(state.view === 'gpos') loadGpos();
   }
 
   async function selectDomain(domId){
@@ -33945,7 +34323,13 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     state.activeDomainId = domId;
     state.selectedOuDn = '';
     state.expandedOus.clear();
+    state.bulkSelectedDns.clear();
     state.services = null;
+    state.expiryData = null;
+    state.roleRulesData = null;
+    state.gpoData = null;
+    state.selectedGpoContainerDn = '';
+    syncBulkBar();
     await loadDirectory(domId);
   }
 
@@ -34042,6 +34426,9 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     set('nsAdNavDepts', s.departments || 0);
     set('nsAdNavComputers', s.computers || 0);
     set('nsAdNavAlerts', (s.lockedUsers || 0) + (s.disabledUsers || 0));
+    set('nsAdNavExpiry', s.pwdExpiringSoon || 0);
+    set('nsAdNavGpos', s.gpos || (state.directory?.gpos || []).length || 0);
+    set('nsAdNavRoles', s.roleRulesCount || 0);
     set('nsAdNavAudit', (state.directory?.audit || []).length);
   }
 
@@ -34199,9 +34586,14 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
 
   function setView(v){
     state.view = v;
+    if(v !== 'users' && v !== 'alerts') state.bulkSelectedDns.clear();
     document.querySelectorAll('#nsAdSideViews .ns-ad-nav-item').forEach(b => b.classList.toggle('active', b.dataset.adView === v));
+    syncBulkBar();
     renderMain();
     if(v === 'services') loadServices();
+    if(v === 'expiry') loadPasswordExpiry();
+    if(v === 'roles') loadRoleRules();
+    if(v === 'gpos') loadGpos();
   }
 
   function selectOu(dn){
@@ -34271,10 +34663,13 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
       if(q) rows = rows.filter(u => [u.displayName, u.samAccountName, u.upn, u.mail, u.department, u.effectiveDepartment, ...(u.effectiveDepartments || []), u.title, u.office, u.dn].join(' ').toLowerCase().includes(q));
 
       if(!rows.length){
+        syncBulkBar();
         body.innerHTML = `<div class="empty-state" style="padding:36px 16px;text-align:center">No Active Directory users match the current OU or filter.</div>`;
         return;
       }
+      const allVisibleChecked = state.canWrite && rows.length > 0 && rows.every(u => state.bulkSelectedDns.has(u.dn));
       body.innerHTML = `<div class="table-wrap"><table><thead><tr>
+        ${state.canWrite ? `<th class="ns-ad-chk-col"><input type="checkbox" id="nsAdSelectAllUsers" aria-label="Select all visible AD users" ${allVisibleChecked?'checked':''} onchange="window.nsAdModule?.toggleSelectAllUsers?.(this.checked)"></th>` : ''}
         <th>USER</th><th>LOGON / UPN</th><th>DEPT · OU</th><th>GROUPS &amp; STATUS</th>${state.canWrite ? '<th class="ns-ad-th-act">ACTION</th>' : ''}
       </tr></thead><tbody>` + rows.map(u => {
         const avCls = u.lockedOut ? 'lck' : (!u.enabled ? 'dis' : '');
@@ -34284,23 +34679,33 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
         const isInferredDept = !u.department && !!u.effectiveDepartment;
         const contactLine = u.mail || u.phone || '';
         const roleLine = [u.title, u.office].filter(Boolean).join(' · ');
+        const isChecked = state.bulkSelectedDns.has(u.dn);
+        let expBadge = '';
+        if(u.enabled && !u.passwordNeverExpires && !u.mustChangePassword && typeof u.pwdDaysLeft === 'number' && u.pwdDaysLeft <= 7){
+          expBadge = u.pwdDaysLeft <= 0
+            ? '<span class="ns-ad-pill err" title="Password expired">⏳ Exp</span>'
+            : `<span class="ns-ad-pill ${u.pwdDaysLeft<=3?'err':'warn'}" title="Password expires in ${u.pwdDaysLeft} day(s)">⏳ ${u.pwdDaysLeft}d</span>`;
+        }
         const badges = [
           u.enabled ? '<span class="ns-ad-pill ok">● Enabled</span>' : '<span class="ns-ad-pill muted">⏸ Disabled</span>',
           u.lockedOut ? '<span class="ns-ad-pill err">🔒 Locked</span>' : '',
-          u.mustChangePassword ? '<span class="ns-ad-pill warn" title="User must change password at next logon">🔑 Change Pwd</span>' : '',
+          u.mustChangePassword ? '<span class="ns-ad-pill warn" title="User must change password at next logon">🔑 Reset</span>' : '',
+          expBadge,
           u.passwordNeverExpires ? '<span class="ns-ad-pill info" title="Password never expires">∞</span>' : '',
         ].filter(Boolean).join('');
-        return `<tr>
+        return `<tr data-ad-user-dn="${escH(u.dn)}">
+          ${state.canWrite ? `<td class="ns-ad-chk-col"><input type="checkbox" class="ns-ad-user-chk" value="${escH(u.dn)}" ${isChecked?'checked':''} aria-label="Select ${escH(u.displayName || u.samAccountName)}" onchange="window.nsAdModule?.toggleUserSelect?.('${dnEsc}',this.checked)"></td>` : ''}
           <td><div class="ns-ad-u-cell"><span class="ns-ad-avatar ${avCls}">${escH(inits(u.displayName || u.samAccountName))}</span><div style="min-width:0"><div class="ns-ad-u-name" title="${escH(u.displayName || u.cn)}">${escH(u.displayName || u.cn)}</div>${contactLine ? `<div class="ns-ad-u-meta" title="${escH(contactLine)}">${escH(contactLine)}</div>` : ''}</div></div></td>
           <td><div class="ns-ad-mono" style="font-weight:700;white-space:nowrap">${escH(u.samAccountName)}</div>${u.upn ? `<div class="ns-ad-u-meta ns-ad-mono" title="${escH(u.upn)}">${escH(u.upn)}</div>` : ''}</td>
           <td><div class="ns-ad-dept-inline"><span class="ns-ad-dept-lbl" title="${escH(isInferredDept ? 'Mapped via AD Group / OU' : (effDept || 'No department'))}">${escH(effDept || '—')}</span><span class="ns-ad-pill muted" title="${escH(u.parentDn)}">📁 ${escH(rdnVal(u.parentDn))}</span></div>${roleLine ? `<div class="ns-ad-u-meta" title="${escH(roleLine)}">${escH(roleLine)}</div>` : ''}</td>
           <td><div class="ns-ad-status-inline">${badges}<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 6px;font-size:10.5px" title="${escH(grpNames.join(', ') || 'No groups — click to manage')}" onclick="window.nsAdModule?.openUserGroupsModal?.('${dnEsc}')">🛡️ ${grpNames.length}</button></div></td>
           ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
             ${u.lockedOut ? `<button type="button" class="ns-ad-act-btn unlock" title="Unlock account" onclick="window.nsAdModule?.unlockUser?.('${dnEsc}')">🔓 Unlock</button>` : ''}
-            <button type="button" class="ns-ad-gear-btn" title="Manage user (Edit, Password, Groups, Disable/Enable, Move OU, Copy, Delete)" aria-haspopup="true" aria-label="Manage ${escH(u.displayName || u.samAccountName)}" onclick="event.stopPropagation();window.nsAdModule?.openUserActionMenu?.(this,'${dnEsc}')">⚙</button>
+            <button type="button" class="ns-ad-gear-btn" title="Manage user (Edit, Password, Groups, Disable/Enable, Move OU, Offboard, Copy, Delete)" aria-haspopup="true" aria-label="Manage ${escH(u.displayName || u.samAccountName)}" onclick="event.stopPropagation();window.nsAdModule?.openUserActionMenu?.(this,'${dnEsc}')">⚙</button>
           </div></td>` : ''}
         </tr>`;
       }).join('') + '</tbody></table></div>';
+      syncBulkBar();
       return;
     }
 
@@ -34385,6 +34790,317 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
           </div></td>` : ''}
         </tr>`;
       }).join('') + '</tbody></table></div>';
+      return;
+    }
+
+    if(state.view === 'expiry'){
+      crumb.textContent = 'Password Expiry Tracker & Alerts';
+      sub.textContent = `Real-time AD password age tracking & automated expiry reminders · ${syncTag}`;
+      const ed = state.expiryData;
+      if(!ed){
+        body.innerHTML = `<div class="empty-state" style="padding:36px 16px;text-align:center">⏳ Calculating Active Directory password ages...</div>`;
+        return;
+      }
+      const c = ed.counts || {};
+      const maxD = Number(ed.maxPwdAgeDays || 90);
+      const cfg = ed.settings || { enabled:true, warnDays:[7,3,1], notifyAdmins:true, notifyUsers:true };
+      const warnSet = new Set((cfg.warnDays || [7,3,1]).map(Number));
+      const f = state.expiryFilter || 'all';
+      const pills = [
+        ['all', '👥 All Active', (ed.users||[]).length],
+        ['expired', '🔴 Expired / Must Change', c.expired || 0],
+        ['critical_3d', '🟠 ≤ 3 Days', c.critical_3d || 0],
+        ['warn_7d', '🟡 ≤ 7 Days', c.warn_7d || 0],
+        ['soon_14d', '🔵 ≤ 14 Days', c.soon_14d || 0],
+        ['never', '∞ Never Expires', c.never || 0],
+      ];
+      const rows = (ed.users || []).filter(u => f === 'all' || u.bucket === f);
+      body.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="ns-ad-pill info">🔐 Domain Max Password Age: <b>${maxD > 0 ? maxD + ' days' : 'Never Expires'}</b></span>
+            ${state.canWrite ? `<button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openPwdPolicyModal?.()">✏️ Edit Domain Policy</button>` : ''}
+            ${cfg.lastNotifiedAt ? `<span class="ns-ad-u-meta">Last reminder sent: ${escH(fmtTime(cfg.lastNotifiedAt))}</span>` : ''}
+          </div>
+          ${state.canWrite ? `<button type="button" class="btn primary" id="nsAdSendExpiryNotifyBtn" style="height:33px;padding:0 12px;font-size:12px" onclick="window.nsAdModule?.sendExpiryRemindersNow?.()">🔔 Send Expiry Reminders Now</button>` : ''}
+        </div>
+        <div class="ns-ad-exp-pills">${pills.map(([k,lbl,cnt]) => `
+          <button type="button" class="ns-ad-exp-pill ${f===k?'active':''}" onclick="window.nsAdModule?.setExpiryFilter?.('${k}')">${lbl} <b>${cnt}</b></button>`).join('')}
+        </div>
+        ${state.canWrite ? `<div class="ns-ad-toolbar" style="margin-bottom:12px;justify-content:space-between">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:12px;font-weight:600">
+            <span>🔔 Auto-Alert Thresholds:</span>
+            ${[14,7,3,1].map(d => `<label class="ns-ad-chk-inline" style="padding:2px 4px"><input type="checkbox" class="ns-ad-exp-day-chk" value="${d}" ${warnSet.has(d)?'checked':''}> ${d}d</label>`).join('')}
+          </div>
+          <button type="button" class="btn" style="height:30px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.saveExpirySettings?.()">💾 Save Alert Rules</button>
+        </div>` : ''}
+        ${rows.length ? `<div class="table-wrap"><table><thead><tr>
+          <th>USER</th><th>DEPARTMENT</th><th>LAST CHANGED</th><th>AGE / EXPIRY</th><th>STATUS</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:150px">ACTIONS</th>' : ''}
+        </tr></thead><tbody>` + rows.map(u => {
+          const dnEsc = escH(u.dn).replace(/'/g, "\\'");
+          let stBadge = '<span class="ns-ad-pill ok">● Healthy</span>';
+          if(u.bucket === 'expired') stBadge = '<span class="ns-ad-pill err">🔴 Expired / Reset Due</span>';
+          else if(u.bucket === 'critical_3d') stBadge = `<span class="ns-ad-pill err">🟠 ${u.pwdDaysLeft}d left</span>`;
+          else if(u.bucket === 'warn_7d') stBadge = `<span class="ns-ad-pill warn">🟡 ${u.pwdDaysLeft}d left</span>`;
+          else if(u.bucket === 'soon_14d') stBadge = `<span class="ns-ad-pill info">🔵 ${u.pwdDaysLeft}d left</span>`;
+          else if(u.bucket === 'never') stBadge = '<span class="ns-ad-pill muted">∞ Never Expires</span>';
+          const ageTxt = u.pwdAgeDays != null ? `${u.pwdAgeDays}d old` : '—';
+          const expTxt = u.pwdExpiresAt ? `Expires ${fmtTime(u.pwdExpiresAt)}` : (u.passwordNeverExpires ? 'Exempt (Never Expires)' : (u.mustChangePassword ? 'Must change at next logon' : '—'));
+          return `<tr>
+            <td><div class="ns-ad-u-name">${escH(u.displayName || u.samAccountName)}</div><div class="ns-ad-u-meta ns-ad-mono">${escH(u.samAccountName)}</div></td>
+            <td>${escH(u.department || '—')}</td>
+            <td class="ns-ad-u-meta">${escH(u.pwdLastSet ? fmtTime(u.pwdLastSet) : 'Reset Pending')}</td>
+            <td><div style="font-weight:700;font-size:12px">${escH(ageTxt)}</div><div class="ns-ad-u-meta">${escH(expTxt)}</div></td>
+            <td>${stBadge}</td>
+            ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+              <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openPwdModal?.('${dnEsc}')">🔑 Reset</button>
+              <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.sendSingleExpiryReminder?.('${dnEsc}')">🔔 Remind</button>
+            </div></td>` : ''}
+          </tr>`;
+        }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:36px 16px;text-align:center">✅ No accounts in this password expiry bucket!</div>'}`;
+      return;
+    }
+
+    if(state.view === 'roles'){
+      crumb.textContent = 'AD Group / OU ➔ Auto Role Rules';
+      sub.textContent = 'Automatically map AD Security Groups, Departments or OUs to Northstar roles & module permissions';
+      const rd = state.roleRulesData;
+      if(!rd){
+        body.innerHTML = `<div class="empty-state" style="padding:36px 16px;text-align:center">⏳ Loading Auto Role Mapping Rules...</div>`;
+        return;
+      }
+      const rules = rd.rules || [];
+      const typeLabel = t => ({ group:'🛡️ AD Group', department:'🏢 Department', ou:'📁 AD OU', default:'🌐 Default' }[t] || t);
+      body.innerHTML = `
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+          <div style="font-size:12.5px;color:#64748b">Rules evaluate top-to-bottom by <b>Priority</b> during AD Sync and 1-Click Employee Onboarding (${rd.totalAdUsers || 0} synced AD users).</div>
+          ${state.canWrite ? `<div style="display:flex;gap:7px;flex-wrap:wrap">
+            <button type="button" class="btn" id="nsAdAddRoleRuleBtn" style="height:33px;padding:0 12px;font-size:12px" onclick="window.nsAdModule?.openRoleRuleModal?.(null)">＋ Add Role Rule</button>
+            <button type="button" class="btn primary" id="nsAdApplyRoleRulesBtn" style="height:33px;padding:0 12px;font-size:12px" ${rules.length?'':'disabled'} onclick="window.nsAdModule?.applyRoleRulesNow?.()">⚡ Apply Rules Now</button>
+          </div>` : ''}
+        </div>
+        ${rules.length ? `<div class="table-wrap"><table><thead><tr>
+          <th style="width:66px">PRIO</th><th>RULE NAME</th><th>MATCH CONDITION</th><th>ROLE &amp; SCOPES</th><th>MODULES GRANTED</th><th>MATCHED</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:126px">ACTIONS</th>' : ''}
+        </tr></thead><tbody>` + rules.map(r => {
+          const perms = r.modulePermissions || {};
+          const wCnt = Object.values(perms).filter(v => v === 'write').length;
+          const rCnt = Object.values(perms).filter(v => v === 'read').length;
+          const ridEsc = escH(r.id).replace(/'/g, "\\'");
+          return `<tr>
+            <td><span class="ns-ad-pill muted">#${escH(r.priority || 50)}</span></td>
+            <td><div style="font-weight:700">${escH(r.name)}</div>${r.enabled===false?'<span class="ns-ad-pill muted">Paused</span>':''}</td>
+            <td><span class="ns-ad-pill info">${typeLabel(r.matchType)}</span> <span style="font-weight:700;font-size:12px">${escH(r.matchType==='default'?'All Other AD Users':(r.matchValue||'—'))}</span></td>
+            <td><span class="ns-ad-pill vio">${escH(r.role || 'User')}</span> <span class="ns-ad-u-meta">Tasks: ${escH(r.taskScope||'self')} · Gate: ${escH(r.gateScope||'dept')}</span></td>
+            <td><span class="ns-ad-pill ok">✏️ ${wCnt} Write</span> <span class="ns-ad-pill info">👁 ${rCnt} Read</span></td>
+            <td><b>${r.matchedUsers || 0}</b> <span class="ns-ad-u-meta">users</span></td>
+            ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+              <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openRoleRuleModal?.('${ridEsc}')">✏️ Edit</button>
+              <button type="button" class="ns-ad-act-btn danger" onclick="window.nsAdModule?.deleteRoleRule?.('${ridEsc}')">🗑</button>
+            </div></td>` : ''}
+          </tr>`;
+        }).join('') + '</tbody></table></div>' : `<div class="empty-state" style="padding:36px 16px;text-align:center">
+          <div style="font-size:28px;margin-bottom:6px">🎭</div>
+          <b>No Auto Role Rules created yet</b><br>
+          <span style="font-size:12.5px;color:#64748b">Create a rule like <b>IT-Admins ➔ Full IT Write</b> or <b>Finance OU ➔ Helpdesk + Tasks + Valuation</b> so every new AD user automatically receives the right Northstar permissions!</span>
+        </div>`}`;
+      return;
+    }
+
+    if(state.view === 'gpos'){
+      crumb.textContent = 'Group Policy Management';
+      sub.textContent = `Manage Domain & OU policy links, inheritance, GPO status & Default Domain Password Policy · ${syncTag}`;
+      const gd = state.gpoData;
+      if(!gd){
+        body.innerHTML = `<div class="empty-state" style="padding:36px 16px;text-align:center">⏳ Loading Group Policy Objects from Active Directory...</div>`;
+        return;
+      }
+      const gpos = gd.gpos || [];
+      const containers = gd.containers || [];
+      const pol = gd.domainPolicy || {};
+      const tab = state.gpoTab || 'links';
+      if(!state.selectedGpoContainerDn || !containers.some(c => c.dn === state.selectedGpoContainerDn)){
+        state.selectedGpoContainerDn = containers[0]?.dn || '';
+      }
+      if(!state.selectedGpoTemplateGuid || !gpos.some(g => g.guid === state.selectedGpoTemplateGuid)){
+        state.selectedGpoTemplateGuid = gpos[0]?.guid || '';
+      }
+
+      let tabHtml = '';
+      if(tab === 'links'){
+        const selCt = containers.find(c => c.dn === state.selectedGpoContainerDn) || containers[0];
+        // Compute inherited GPOs from ancestor containers
+        const inherited = [];
+        if(selCt && !selCt.isDomain){
+          const ctByDn = new Map(containers.map(c => [String(c.dn||'').toLowerCase(), c]));
+          let curParent = String(selCt.parentDn || '').toLowerCase();
+          const guard = new Set();
+          while(curParent && !guard.has(curParent)){
+            guard.add(curParent);
+            const anc = ctByDn.get(curParent);
+            if(anc){
+              (anc.gpLinks || []).forEach(lk => {
+                if(!lk.enabled) return;
+                if(selCt.blockInheritance && !lk.enforced) return;
+                inherited.push({ ...lk, sourceName: anc.name, isDomain: anc.isDomain });
+              });
+              curParent = String(anc.parentDn || '').toLowerCase();
+            } else {
+              // Fallback to domain root
+              const domCt = containers.find(c => c.isDomain);
+              if(domCt && !guard.has(String(domCt.dn||'').toLowerCase())){
+                (domCt.gpLinks || []).forEach(lk => {
+                  if(!lk.enabled) return;
+                  if(selCt.blockInheritance && !lk.enforced) return;
+                  inherited.push({ ...lk, sourceName: domCt.name, isDomain: true });
+                });
+              }
+              break;
+            }
+          }
+        }
+        const ctDnEsc = escH(selCt?.dn || '').replace(/'/g, "\\'");
+        const directLinks = selCt?.gpLinks || [];
+        tabHtml = `
+          <div class="ns-ad-gpo-split">
+            <div class="ns-ad-gpo-tree">
+              <div class="ns-ad-tree-section-lbl" style="margin-bottom:6px">DOMAIN &amp; OU POLICY SCOPE</div>
+              ${containers.map(ct => {
+                const act = selCt && ct.dn === selCt.dn;
+                const dEsc = escH(ct.dn).replace(/'/g, "\\'");
+                return `<div class="ns-ad-ou-row ${act?'active':''}" style="padding-left:${ct.isDomain?8:18}px" onclick="window.nsAdModule?.selectGpoContainer?.('${dEsc}')">
+                  <span>${ct.isDomain ? '🌐' : '📁'}</span>
+                  <span class="ns-ad-ou-name" title="${escH(ct.dn)}">${ct.isDomain ? '<b>'+escH(ct.name)+'</b>' : escH(ct.name)}</span>
+                  ${ct.blockInheritance ? '<span title="Block Inheritance active" style="font-size:10px">🛡️</span>' : ''}
+                  <span class="ns-ad-ou-cnt">${(ct.gpLinks||[]).length}</span>
+                </div>`;
+              }).join('')}
+            </div>
+            <div class="ns-ad-gpo-box">
+              ${selCt ? `
+                <div style="display:flex;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;gap:10px;padding-bottom:10px;border-bottom:1px solid rgba(148,163,184,.2);margin-bottom:12px">
+                  <div style="min-width:0">
+                    <div style="font:800 15px Manrope,system-ui,sans-serif">${selCt.isDomain ? '🌐' : '📁'} ${escH(selCt.name)}</div>
+                    <div class="ns-ad-u-meta ns-ad-mono" style="max-width:none">${escH(selCt.dn)}</div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                    ${state.canWrite && !selCt.isDomain ? `<button type="button" class="ns-ad-act-btn ${selCt.blockInheritance?'unlock':''}" id="nsAdGpoBlockInhBtn" onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','block_inheritance','','',${selCt.blockInheritance?'false':'true'})">${selCt.blockInheritance ? '🛡️ Inheritance Blocked (Click to Allow)' : '🛡️ Block Inheritance'}</button>` : ''}
+                    ${state.canWrite ? `<button type="button" class="btn primary" id="nsAdGpoLinkExistingBtn" style="height:31px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.openGpoLinkModal?.('${ctDnEsc}')">🔗 Link Existing GPO</button>` : ''}
+                  </div>
+                </div>
+                <div class="ns-ad-sec-hd" style="margin-top:0">Direct Linked Group Policies (${directLinks.length})</div>
+                ${directLinks.length ? `<div class="table-wrap" style="margin-bottom:14px"><table><thead><tr>
+                  <th style="width:42px">#</th><th>GROUP POLICY OBJECT</th><th>LINK STATUS</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:108px">ACTIONS</th>' : ''}
+                </tr></thead><tbody>` + directLinks.map((lk, idx) => {
+                  const gGuidEsc = escH(lk.guid).replace(/'/g, "\\'");
+                  const gDnEsc = escH(lk.dn).replace(/'/g, "\\'");
+                  const enBtn = state.canWrite
+                    ? `<button type="button" class="ns-ad-act-btn" style="padding:1.5px 5px" title="Toggle Link Enabled/Disabled" onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','toggle_enabled','${gDnEsc}','${gGuidEsc}')">${lk.enabled?'<span class="ns-ad-pill ok">● Enabled</span>':'<span class="ns-ad-pill muted">⏸ Disabled</span>'}</button>`
+                    : (lk.enabled?'<span class="ns-ad-pill ok">● Enabled</span>':'<span class="ns-ad-pill muted">⏸ Disabled</span>');
+                  const enfBtn = state.canWrite
+                    ? `<button type="button" class="ns-ad-act-btn" style="padding:1.5px 5px" title="Toggle Enforced (No Override)" onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','toggle_enforced','${gDnEsc}','${gGuidEsc}')">${lk.enforced?'<span class="ns-ad-pill warn">🔒 Enforced</span>':'<span class="ns-ad-pill muted">Normal</span>'}</button>`
+                    : (lk.enforced?'<span class="ns-ad-pill warn">🔒 Enforced</span>':'<span class="ns-ad-pill muted">Normal</span>');
+                  return `<tr>
+                    <td><span class="ns-ad-pill muted">#${idx+1}</span></td>
+                    <td><div style="font-weight:700;font-size:12px">📜 ${escH(lk.displayName)}</div><div class="ns-ad-u-meta">${escH(lk.gpoStatus || 'All Enabled')}</div></td>
+                    <td><div style="display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap">${enBtn}${enfBtn}</div></td>
+                    ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+                      <button type="button" class="ns-ad-act-btn ico-only" title="Move Up (Higher Precedence)" ${idx===0?'disabled':''} onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','move_up','${gDnEsc}','${gGuidEsc}')">▲</button>
+                      <button type="button" class="ns-ad-act-btn ico-only" title="Move Down" ${idx===directLinks.length-1?'disabled':''} onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','move_down','${gDnEsc}','${gGuidEsc}')">▼</button>
+                      <button type="button" class="ns-ad-act-btn danger" title="Unlink GPO from this container" onclick="window.nsAdModule?.manageGpoLink?.('${ctDnEsc}','unlink','${gDnEsc}','${gGuidEsc}')">Unlink</button>
+                    </div></td>` : ''}
+                  </tr>`;
+                }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:18px;margin-bottom:14px">No policies directly linked to this container yet. Click <b>🔗 Link Existing GPO</b> to attach one.</div>'}
+                <div class="ns-ad-sec-hd">Effective Inherited Policies (${inherited.length}) ${selCt.blockInheritance ? '· 🛡️ Block Inheritance Active (Only Enforced parent policies apply)' : ''}</div>
+                ${inherited.length ? `<div style="display:flex;flex-wrap:wrap;gap:6px">${inherited.map(ih => `<span class="ns-ad-pill ${ih.enforced?'warn':'info'}">📜 ${escH(ih.displayName)} <small style="opacity:.8">← ${escH(ih.sourceName)}${ih.enforced?' (Enforced)':''}</small></span>`).join('')}</div>` : '<div class="ns-ad-u-meta">No inherited parent policies apply here.</div>'}
+              ` : '<div class="empty-state">Select a Domain or OU container on the left.</div>'}
+            </div>
+          </div>`;
+      } else if(tab === 'gpos'){
+        const selGpo = gpos.find(g => g.guid === state.selectedGpoTemplateGuid) || gpos[0];
+        const gNameSafe = (selGpo?.displayName || 'New Security Policy').replace(/"/g, '');
+        const gGuidSafe = selGpo?.guid || '{GUID}';
+        const isSamba = (dom.flavor || 'samba4') === 'samba4';
+        const templates = [
+          { ico:'🔌', title:'Block USB Mass Storage', desc:'Prevents unauthorized USB pen drives on domain PCs', cmd: isSamba
+              ? `samba-tool gpo manage scripts startup add ${gGuidSafe} /opt/gpo/block_usb.bat -U Administrator`
+              : `Set-GPRegistryValue -Name "${gNameSafe}" -Key "HKLM\\SYSTEM\\CurrentControlSet\\Services\\USBSTOR" -ValueName "Start" -Type DWord -Value 4` },
+          { ico:'🔒', title:'Auto Screen Lock (10 Min)', desc:'Locks idle desktop sessions after 600 seconds', cmd: isSamba
+              ? `samba-tool gpo show ${gGuidSafe} -U Administrator  # Configure ScreenSaveTimeOut=600 in RSAT`
+              : `Set-GPRegistryValue -Name "${gNameSafe}" -Key "HKCU\\Software\\Policies\\Microsoft\\Windows\\Control Panel\\Desktop" -ValueName "ScreenSaveTimeOut" -Type String -Value "600"` },
+          { ico:'🚫', title:'Disable Control Panel & Regedit', desc:'Restricts end-users from changing system settings', cmd: isSamba
+              ? `samba-tool gpo aclcheck -U Administrator && samba-tool gpo show ${gGuidSafe}`
+              : `Set-GPRegistryValue -Name "${gNameSafe}" -Key "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer" -ValueName "NoControlPanel" -Type DWord -Value 1` },
+          { ico:'🔄', title:'Force Instant Client Policy Refresh', desc:'Run on any domain PC to apply linked GPOs immediately', cmd: `gpupdate /force && gpresult /r` },
+        ];
+        tabHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:10px">
+            <div style="font-size:12.5px;color:#64748b">Showing <b>${gpos.length}</b> Group Policy Objects stored in <code>CN=Policies,CN=System</code></div>
+            ${state.canWrite ? `<button type="button" class="btn primary" id="nsAdCreateGpoBtn" style="height:33px;padding:0 12px;font-size:12px" onclick="window.nsAdModule?.openGpoModal?.(null)">＋ Create Group Policy</button>` : ''}
+          </div>
+          ${gpos.length ? `<div class="table-wrap" style="margin-bottom:16px"><table><thead><tr>
+            <th>GROUP POLICY NAME &amp; GUID</th><th>GPO STATUS</th><th>VERSIONS</th><th>LINKED SCOPE</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:120px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + gpos.map(g => {
+            const gDnEsc = escH(g.dn).replace(/'/g, "\\'");
+            const gGuidEsc = escH(g.guid).replace(/'/g, "\\'");
+            const isBuiltin = ['{31B2F340-016D-11D2-945F-00C04FB984F9}', '{6AC1786C-016F-11D2-945F-00C04FB984F9}'].includes(String(g.guid||'').toUpperCase());
+            const lks = g.linkedTargets || [];
+            return `<tr>
+              <td><div style="font-weight:700">📜 ${escH(g.displayName)} ${isBuiltin?'<span class="ns-ad-pill muted">Built-in</span>':''}</div><div class="ns-ad-u-meta ns-ad-mono" style="max-width:290px">${escH(g.guid)}</div>${g.description?`<div class="ns-ad-u-meta" style="max-width:290px">${escH(g.description)}</div>`:''}</td>
+              <td>${state.canWrite
+                ? `<select class="filter-select" style="height:28px;font-size:11.5px;padding:2px 6px" onchange="window.nsAdModule?.updateGpoFlags?.('${gDnEsc}','${gGuidEsc}',this.value)">
+                    <option value="0" ${Number(g.flags)===0?'selected':''}>✅ All Enabled</option>
+                    <option value="1" ${Number(g.flags)===1?'selected':''}>👤 User Disabled</option>
+                    <option value="2" ${Number(g.flags)===2?'selected':''}>💻 Computer Disabled</option>
+                    <option value="3" ${Number(g.flags)===3?'selected':''}>⏸ All Disabled</option>
+                  </select>`
+                : `<span class="ns-ad-pill info">${escH(g.statusLabel || 'All Enabled')}</span>`}</td>
+              <td class="ns-ad-u-meta">U: <b>${g.userVersion||0}</b> · C: <b>${g.computerVersion||0}</b></td>
+              <td>${lks.length ? lks.map(t => `<span class="ns-ad-pill ${t.enforced?'warn':(t.enabled?'ok':'muted')}" style="margin:1px">${t.isDomain?'🌐':'📁'} ${escH(t.targetName)}</span>`).join('') : '<span class="ns-ad-u-meta">Not linked</span>'}</td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+                <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openGpoModal?.('${gDnEsc}')">✏️ Edit</button>
+                ${isBuiltin ? '' : `<button type="button" class="ns-ad-act-btn danger" onclick="window.nsAdModule?.deleteGpo?.('${gDnEsc}','${gGuidEsc}')">🗑</button>`}
+              </div></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:26px">No Group Policy Objects synced yet.</div>'}
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-top:8px">
+            <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">⚡ Ready-Made Policy Enforcement Snippets (${isSamba ? 'Samba 4 AD DC' : 'Windows Server AD PowerShell'})</span>
+            ${gpos.length ? `<select class="filter-select" style="height:29px;font-size:11.5px" onchange="window.nsAdModule?.selectGpoTemplate?.(this.value)">${gpos.map(g => `<option value="${escH(g.guid)}" ${g.guid===state.selectedGpoTemplateGuid?'selected':''}>Target GPO: ${escH(g.displayName)}</option>`).join('')}</select>` : ''}
+          </div>
+          <div class="ns-ad-tpl-grid">${templates.map((tp, i) => `
+            <div class="ns-ad-tpl-card">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+                <b style="font-size:12.5px">${tp.ico} ${escH(tp.title)}</b>
+                <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.copyGpoSnippet?.(${i})">📋 Copy</button>
+              </div>
+              <div class="ns-ad-u-meta" style="white-space:normal">${escH(tp.desc)}</div>
+              <code id="nsAdGpoTplCode${i}">${escH(tp.cmd)}</code>
+            </div>`).join('')}
+          </div>`;
+      } else {
+        tabHtml = `
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px">
+            <div style="font-size:12.5px;color:#64748b">Live Default Domain Password &amp; Account Lockout Policy read directly from <code>${escH(dom.baseDn || '')}</code></div>
+            ${state.canWrite ? `<button type="button" class="btn primary" id="nsAdEditPwdPolicyBtn" style="height:33px;padding:0 12px;font-size:12px" onclick="window.nsAdModule?.openPwdPolicyModal?.()">✏️ Edit Domain Password Policy</button>` : ''}
+          </div>
+          <div class="ns-ad-pol-grid">
+            <div class="ns-ad-pol-card"><span>MINIMUM PASSWORD LENGTH</span><b>${pol.minPwdLength ?? 8} chars</b><small>Required minimum characters</small></div>
+            <div class="ns-ad-pol-card"><span>MAXIMUM PASSWORD AGE</span><b>${Number(pol.maxPwdAgeDays) > 0 ? pol.maxPwdAgeDays + ' days' : 'Never'}</b><small>Force rotation cycle</small></div>
+            <div class="ns-ad-pol-card"><span>MINIMUM PASSWORD AGE</span><b>${pol.minPwdAgeDays ?? 1} day(s)</b><small>Prevent rapid password cycling</small></div>
+            <div class="ns-ad-pol-card"><span>PASSWORD HISTORY</span><b>${pol.pwdHistoryLength ?? 5} remembered</b><small>Blocks reusing old passwords</small></div>
+            <div class="ns-ad-pol-card"><span>COMPLEXITY REQUIREMENTS</span><b>${pol.complexityEnabled !== false ? '✅ Enforced' : '⚠️ Disabled'}</b><small>Upper, lower, digit, symbol</small></div>
+            <div class="ns-ad-pol-card"><span>LOCKOUT THRESHOLD</span><b>${Number(pol.lockoutThreshold) > 0 ? pol.lockoutThreshold + ' attempts' : 'Disabled'}</b><small>Invalid logons before lockout</small></div>
+            <div class="ns-ad-pol-card"><span>LOCKOUT DURATION</span><b>${pol.lockoutDurationMins ?? 30} mins</b><small>Auto-unlock cooldown period</small></div>
+            <div class="ns-ad-pol-card"><span>RESET COUNTER AFTER</span><b>${pol.lockoutWindowMins ?? 30} mins</b><small>Bad logon observation window</small></div>
+          </div>`;
+      }
+
+      body.innerHTML = `
+        <div class="ns-ad-subtabs">
+          <button type="button" class="ns-ad-subtab ${tab==='links'?'active':''}" data-gpo-tab="links" onclick="window.nsAdModule?.setGpoTab?.('links')">🔗 Domain &amp; OU Policy Links</button>
+          <button type="button" class="ns-ad-subtab ${tab==='gpos'?'active':''}" data-gpo-tab="gpos" onclick="window.nsAdModule?.setGpoTab?.('gpos')">📜 All Group Policy Objects (${gpos.length})</button>
+          <button type="button" class="ns-ad-subtab ${tab==='policy'?'active':''}" data-gpo-tab="policy" onclick="window.nsAdModule?.setGpoTab?.('policy')">🔐 Domain Password &amp; Lockout Policy</button>
+        </div>
+        ${tabHtml}`;
       return;
     }
 
@@ -35408,6 +36124,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.toggleUserStatus('${dnEsc}',${u.enabled?'false':'true'})"><span>${u.enabled?'⏸':'▶'}</span><span>${u.enabled?'Disable Account':'Enable Account'}</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openMoveModal('${dnEsc}','user')"><span>📦</span><span>Move to Another OU</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.copyUser('${dnEsc}')"><span>📋</span><span>Copy User Template</span></button>
+      <button type="button" class="ns-ad-act-menu-item warn" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openOffboardModal('${dnEsc}')"><span>🚪</span><span>Offboard Employee (Leaver)</span></button>
       <div class="ns-ad-act-menu-sep"></div>
       <button type="button" class="ns-ad-act-menu-item danger" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.deleteUser('${dnEsc}')"><span>🗑</span><span>Delete User from AD</span></button>`;
     positionActionMenu(btn, html);
@@ -35435,6 +36152,731 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
   document.addEventListener('keydown', (e) => { if(e.key === 'Escape') closeActionMenu(); });
   window.addEventListener('scroll', closeActionMenu, true);
 
+  /* ============================================================================
+     WAVE 15: BULK ACTIONS, JOINER/LEAVER WIZARDS, AUTO ROLE RULES, PWD EXPIRY & GPO CONSOLE
+     ============================================================================ */
+
+  const FALLBACK_MOD_DEFS = [
+    ['dashboard','Overview'],['assets','Asset inventory'],['datacenter','Data Center'],['tickets','IT help desk'],
+    ['messages','Messages'],['tasks',"Task's"],['ad','Active Directory'],['visitors','Visitor Pass'],
+    ['gatepass','Material Gate Pass'],['maintenance','Maintenance & repairs'],['ageing','Asset ageing & risk'],
+    ['users','Users'],['departments','Departments'],['factories','Factories'],['valuation','Valuation'],
+    ['billing','Billing / Invoices'],['software','Software & licenses'],['firmware','Backups & Firmware'],
+    ['credentials','Credentials Vault'],['monitoring','Network monitoring'],['networkmap','Network Map'],
+    ['snmp','SNMP bandwidth'],['notifications','Notifications'],['surveillance','Surveillance'],
+    ['parts','Parts inventory'],['reports','Reports'],['backups','Backup & restore'],['settings','Settings']
+  ];
+  function getModuleDefs(){
+    try{
+      if(typeof NS_MODULE_LABEL_DEFS !== 'undefined' && Array.isArray(NS_MODULE_LABEL_DEFS) && NS_MODULE_LABEL_DEFS.length){
+        return NS_MODULE_LABEL_DEFS;
+      }
+    }catch(_){}
+    return FALLBACK_MOD_DEFS;
+  }
+
+  /* ---- 1. Bulk User Actions ---- */
+  function syncBulkBar(){
+    const bar = $('nsAdBulkBar');
+    const lbl = $('nsAdBulkCountLbl');
+    if(!bar) return;
+    const n = state.bulkSelectedDns.size;
+    const onUserView = state.view === 'users' || state.view === 'alerts';
+    bar.style.display = (state.canWrite && onUserView && n > 0) ? 'flex' : 'none';
+    if(lbl) lbl.textContent = `${n} user${n===1?'':'s'} selected`;
+    const allChk = $('nsAdSelectAllUsers');
+    if(allChk){
+      const boxes = [...document.querySelectorAll('#nsAdMainBody .ns-ad-user-chk')];
+      allChk.checked = boxes.length > 0 && boxes.every(b => b.checked);
+    }
+  }
+  function toggleUserSelect(dn, checked){
+    if(checked) state.bulkSelectedDns.add(dn);
+    else state.bulkSelectedDns.delete(dn);
+    syncBulkBar();
+  }
+  function toggleSelectAllUsers(checked){
+    document.querySelectorAll('#nsAdMainBody .ns-ad-user-chk').forEach(chk => {
+      chk.checked = !!checked;
+      if(checked) state.bulkSelectedDns.add(chk.value);
+      else state.bulkSelectedDns.delete(chk.value);
+    });
+    syncBulkBar();
+  }
+  function clearBulkSelection(){
+    state.bulkSelectedDns.clear();
+    document.querySelectorAll('#nsAdMainBody .ns-ad-user-chk, #nsAdSelectAllUsers').forEach(c => { c.checked = false; });
+    syncBulkBar();
+  }
+
+  function openBulkModal(action){
+    const dns = [...state.bulkSelectedDns];
+    if(!dns.length){ toast('Select at least one AD user first.'); return; }
+    $('nsAdBulkActionType').value = action;
+    const body = $('nsAdBulkModalBody');
+    const title = $('nsAdBulkModalTitle');
+    const sub = $('nsAdBulkModalSub');
+    sub.textContent = `Applies live in Active Directory to ${dns.length} selected user(s)`;
+    if(action === 'move'){
+      title.textContent = `Bulk Move ${dns.length} User(s) to OU`;
+      body.innerHTML = `<div class="ns-ad-field"><label for="nsAdBulkTargetOu">Destination Organizational Unit *</label><select id="nsAdBulkTargetOu" required></select></div>`;
+      fillOuSelect('nsAdBulkTargetOu', state.selectedOuDn || state.directory?.domain?.baseDn || '');
+    } else if(action === 'add_group' || action === 'remove_group'){
+      title.textContent = (action === 'add_group' ? `Add ${dns.length} User(s) to AD Group` : `Remove ${dns.length} User(s) from AD Group`);
+      const groups = state.directory?.groups || [];
+      body.innerHTML = `<div class="ns-ad-field"><label for="nsAdBulkGroupDn">Select Active Directory Group *</label>
+        <select id="nsAdBulkGroupDn" required>${groups.map(g => `<option value="${escH(g.dn)}">🛡️ ${escH(g.cn)} (${escH(g.category||'Security')})</option>`).join('')}</select></div>`;
+    } else if(action === 'update_dept'){
+      title.textContent = `Bulk Update Department & Factory (${dns.length} Users)`;
+      const depts = collectAllDepartmentOptions();
+      let codes = [];
+      try{ codes = (typeof factoryCodes === 'function' ? factoryCodes() : []) || []; }catch(_){}
+      if(!codes.length) codes = ['SS-ALL','ARG','ARB','ARC','ARF'];
+      body.innerHTML = `
+        <div class="ns-ad-field"><label for="nsAdBulkDept">Department (leave blank to keep existing)</label>
+          <select id="nsAdBulkDept"><option value="">— Do not change —</option>${depts.map(d => `<option value="${escH(d)}">${escH(d)}</option>`).join('')}</select></div>
+        <div class="ns-ad-field" style="margin-top:10px"><label for="nsAdBulkOffice">Factory / Office (leave blank to keep existing)</label>
+          <select id="nsAdBulkOffice"><option value="">— Do not change —</option>${[...new Set(codes)].map(c => `<option value="${escH(c)}">${escH(c)}</option>`).join('')}</select></div>`;
+    }
+    openModal('nsAdBulkModal');
+  }
+
+  async function runBulkDirect(action){
+    const dns = [...state.bulkSelectedDns];
+    if(!dns.length){ toast('Select at least one AD user first.'); return; }
+    if(!confirm(`${action === 'enable' ? 'Enable' : 'Disable'} ${dns.length} selected Active Directory user account(s)?`)) return;
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/bulk`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ action, dns })
+      });
+      toast(`✅ Bulk ${action}: ${res.succeeded} succeeded` + (res.failed ? `, ${res.failed} failed` : ''));
+      clearBulkSelection();
+      await loadDirectory(state.activeDomainId);
+      window.refreshNorthstarDirectorySilent?.();
+    }catch(err){ toast('Bulk action failed: ' + err.message); }
+  }
+
+  $('nsAdBulkForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const action = $('nsAdBulkActionType').value;
+    const dns = [...state.bulkSelectedDns];
+    if(!dns.length) return;
+    const payload = { action, dns };
+    if(action === 'move') payload.targetOuDn = $('nsAdBulkTargetOu')?.value || '';
+    if(action === 'add_group' || action === 'remove_group') payload.groupDn = $('nsAdBulkGroupDn')?.value || '';
+    if(action === 'update_dept'){
+      payload.department = $('nsAdBulkDept')?.value || '';
+      payload.office = $('nsAdBulkOffice')?.value || '';
+    }
+    const btn = $('nsAdBulkSaveBtn');
+    btn.disabled = true; btn.textContent = '⏳ Applying...';
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/bulk`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      closeModal('nsAdBulkModal');
+      toast(`✅ Bulk ${action}: ${res.succeeded} user(s) updated` + (res.failed ? ` (${res.failed} failed)` : ''));
+      clearBulkSelection();
+      await loadDirectory(state.activeDomainId);
+      window.refreshNorthstarDirectorySilent?.();
+    }catch(err){ toast('Bulk action failed: ' + err.message); }
+    finally{ btn.disabled = false; btn.textContent = '⚡ Apply to Selected'; }
+  });
+
+  function exportSelectedCsv(){
+    const dns = new Set(state.bulkSelectedDns);
+    const list = (state.directory?.users || []).filter(u => dns.has(u.dn));
+    if(!list.length){ toast('No users selected.'); return; }
+    const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const hdr = ['DisplayName','Username','UPN','Email','Department','Factory','Title','Status','OU','Groups'];
+    const lines = [hdr.join(','), ...list.map(u => [
+      u.displayName, u.samAccountName, u.upn, u.mail, userEffectiveDept(u), u.office, u.title,
+      u.enabled ? 'Enabled' : 'Disabled', rdnVal(u.parentDn), (u.memberOf||[]).map(rdnVal).join('; ')
+    ].map(escCsv).join(','))];
+    const blob = new Blob([lines.join('\r\n')], { type:'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `ad-users-selected-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast(`📊 Exported ${list.length} selected AD user(s) to CSV`);
+  }
+
+  /* ---- 2. 1-Click Employee Onboarding (Joiner) Wizard ---- */
+  let _lastCredCard = null;
+  function autoFillOnboardNames(){
+    const fn = ($('nsAdObFn')?.value || '').trim();
+    const ln = ($('nsAdObLn')?.value || '').trim();
+    const full = [fn, ln].filter(Boolean).join(' ');
+    if(full && $('nsAdObDisp')) $('nsAdObDisp').value = full;
+    if(fn){
+      const sam = (fn + (ln ? '.' + ln : '')).toLowerCase().replace(/[^a-z0-9._-]/g,'').slice(0,30);
+      const dns = state.directory?.domain?.dnsDomain || 'company.local';
+      if($('nsAdObSam')) $('nsAdObSam').value = sam;
+      if($('nsAdObUpn')) $('nsAdObUpn').value = `${sam}@${dns}`;
+      if($('nsAdObMail')) $('nsAdObMail').value = `${sam}@${dns}`;
+    }
+  }
+  function renderOnboardGroupChips(){
+    const host = $('nsAdObGroupsPicker');
+    if(!host) return;
+    const groups = state.directory?.groups || [];
+    if(!groups.length){ host.innerHTML = '<span class="ns-ad-u-meta">No AD groups synced yet.</span>'; return; }
+    host.innerHTML = groups.map(g => {
+      const sel = state.onboardGroupSet.has(g.dn);
+      const gEsc = escH(g.dn).replace(/'/g, "\\'");
+      return `<label class="ns-ad-chip-opt ${sel?'is-selected':''}"><input type="checkbox" ${sel?'checked':''} onchange="window.nsAdModule?.toggleOnboardGroup?.('${gEsc}',this.checked)"> 🛡️ ${escH(g.cn)}</label>`;
+    }).join('');
+  }
+  function toggleOnboardGroup(gdn, checked){
+    if(checked) state.onboardGroupSet.add(gdn);
+    else state.onboardGroupSet.delete(gdn);
+    renderOnboardGroupChips();
+  }
+  function openOnboardModal(){
+    if(!state.directory){ toast('Connect an Active Directory server first.'); return; }
+    $('nsAdOnboardForm').reset();
+    state.onboardGroupSet.clear();
+    _lastCredCard = null;
+    $('nsAdObResultCard').style.display = 'none';
+    $('nsAdObSaveBtn').style.display = '';
+    $('nsAdObSaveBtn').disabled = false;
+    $('nsAdObSaveBtn').textContent = '🚀 Onboard Employee Now';
+    const defOu = state.selectedOuDn || state.directory.ous?.[0]?.dn || state.directory.domain?.baseDn || '';
+    fillOuSelect('nsAdObOu', defOu);
+    const dSel = $('nsAdObDept');
+    if(dSel){
+      const list = collectAllDepartmentOptions();
+      dSel.innerHTML = '<option value="">— Select Department —</option>' + list.map(d => `<option value="${escH(d)}">${escH(d)}</option>`).join('');
+    }
+    const oSel = $('nsAdObOffice');
+    if(oSel){
+      let codes = [];
+      try{ codes = (typeof factoryCodes === 'function' ? factoryCodes() : []) || []; }catch(_){}
+      if(!codes.length) codes = ['SS-ALL','ARG','ARB','ARC','ARF'];
+      oSel.innerHTML = '<option value="">— Select Factory / Office —</option>' + [...new Set(codes)].map(c => `<option value="${escH(c)}">${escH(c)}</option>`).join('');
+    }
+    const aSel = $('nsAdObAsset');
+    if(aSel){
+      const allA = (typeof assets !== 'undefined' && Array.isArray(assets)) ? assets : [];
+      const freeA = allA.filter(a => a && !String(a.owner || '').trim()).slice(0, 120);
+      aSel.innerHTML = '<option value="">— Skip asset assignment —</option>' + freeA.map(a => `<option value="${escH(a.tag)}">${escH(a.tag)} · ${escH(a.name || a.type || 'Asset')} (${escH(a.site || '—')})</option>`).join('');
+    }
+    genStrongPwd('nsAdObPwd');
+    renderOnboardGroupChips();
+    openModal('nsAdOnboardModal');
+  }
+  function copyCredentialsCard(){
+    if(!_lastCredCard) return;
+    const c = _lastCredCard;
+    const txt = [
+      `Welcome ${c.displayName}!`,
+      `Domain: ${c.domain}`,
+      `Username: ${c.samAccountName}`,
+      `Login / UPN: ${c.upn}`,
+      `Temporary Password: ${c.password}`,
+      c.department ? `Department: ${c.department}` : '',
+      c.factory ? `Factory / Office: ${c.factory}` : '',
+      c.groups?.length ? `Security Groups: ${c.groups.join(', ')}` : '',
+      c.assignedAsset ? `Assigned IT Asset: ${c.assignedAsset}` : '',
+      c.northstarReady ? `Northstar Portal Login: Ready (Use your AD username & password)` : '',
+    ].filter(Boolean).join('\n');
+    navigator.clipboard?.writeText(txt).then(() => toast('📋 Welcome credentials copied to clipboard!')).catch(() => toast('Copy failed — select text manually'));
+  }
+
+  $('nsAdOnboardForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = $('nsAdObSaveBtn');
+    btn.disabled = true; btn.textContent = '⏳ Onboarding...';
+    const payload = {
+      givenName: $('nsAdObFn').value.trim(),
+      sn: $('nsAdObLn').value.trim(),
+      displayName: $('nsAdObDisp').value.trim(),
+      samAccountName: $('nsAdObSam').value.trim(),
+      upn: $('nsAdObUpn').value.trim(),
+      parentDn: $('nsAdObOu').value,
+      department: $('nsAdObDept').value,
+      office: $('nsAdObOffice').value,
+      title: $('nsAdObTitle').value.trim(),
+      mail: $('nsAdObMail').value.trim(),
+      phone: $('nsAdObPhone').value.trim(),
+      password: $('nsAdObPwd').value,
+      mustChangePassword: $('nsAdObMustChg').checked,
+      passwordNeverExpires: $('nsAdObNeverExp').checked,
+      groupDns: [...state.onboardGroupSet],
+      syncToNorthstar: $('nsAdObSyncNs').checked,
+      assignAssetTag: $('nsAdObAsset').value,
+    };
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/onboard`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      const cc = res.credentialsCard || {};
+      _lastCredCard = cc;
+      const card = $('nsAdObResultCard');
+      card.style.display = '';
+      card.innerHTML = `<div class="ns-ad-cred-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+          <b style="font-size:14px">🎉 Employee Onboarded Successfully!</b>
+          <button type="button" class="btn primary" style="height:30px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.copyCredentialsCard?.()">📋 Copy Welcome Credentials</button>
+        </div>
+        <div style="font-size:11.5px;margin-top:4px;opacity:.85">${(res.steps||[]).map(s => '✅ ' + escH(s)).join(' · ')}</div>
+        <div class="ns-ad-cred-grid">
+          <div><b>Name:</b> ${escH(cc.displayName)}</div>
+          <div><b>Username:</b> <code>${escH(cc.samAccountName)}</code></div>
+          <div><b>UPN / Login:</b> <code>${escH(cc.upn)}</code></div>
+          <div><b>Temp Password:</b> <code>${escH(cc.password)}</code></div>
+          ${cc.department ? `<div><b>Department:</b> ${escH(cc.department)}</div>` : ''}
+          ${cc.assignedAsset ? `<div><b>Assigned Asset:</b> ${escH(cc.assignedAsset)}</div>` : ''}
+        </div>
+      </div>`;
+      btn.style.display = 'none';
+      card.scrollIntoView({ behavior:'smooth', block:'nearest' });
+      toast(`🚀 Onboarded ${cc.displayName} (${cc.samAccountName})!`);
+      await loadDirectory(state.activeDomainId);
+      window.refreshNorthstarDirectorySilent?.();
+    }catch(err){
+      toast('Onboarding failed: ' + err.message);
+      btn.disabled = false; btn.textContent = '🚀 Onboard Employee Now';
+    }
+  });
+
+  /* ---- 3. 1-Click Employee Offboarding (Leaver) Wizard ---- */
+  async function openOffboardModal(dn){
+    const u = (state.directory?.users || []).find(x => x.dn === dn);
+    if(!u) return;
+    $('nsAdOffboardForm').reset();
+    $('nsAdOffbDn').value = u.dn;
+    $('nsAdOffbSub').textContent = `${u.displayName || u.cn} (${u.samAccountName}) · ${u.dn}`;
+    $('nsAdOffbResult').style.display = 'none';
+    $('nsAdOffbSaveBtn').style.display = '';
+    $('nsAdOffbSaveBtn').disabled = false;
+    $('nsAdOffbSaveBtn').textContent = '🚪 Execute Offboarding';
+    $('nsAdOffbImpact').innerHTML = '<div class="ns-ad-offb-stat" style="grid-column:1/-1"><span>ANALYZING IMPACT...</span><b>Loading...</b></div>';
+    const moveSel = $('nsAdOffbMoveOu');
+    if(moveSel){
+      const ous = state.directory?.ous || [];
+      moveSel.innerHTML = `<option value="">— Keep in current OU —</option><option value="__auto_disabled__">📁 Disabled Users (Auto-create if missing)</option>` +
+        ous.map(o => `<option value="${escH(o.dn)}">📁 ${escH(o.name)} — ${escH(o.dn)}</option>`).join('');
+    }
+    openModal('nsAdOffboardModal');
+    try{
+      const pv = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/offboard/preview?dn=${encodeURIComponent(u.dn)}`);
+      state.offboardPreview = pv;
+      if(moveSel){
+        moveSel.value = pv.suggestedDisabledOuDn || '__auto_disabled__';
+      }
+      const assetTags = (pv.assets||[]).map(a => `${a.name||a.tag} [${a.tag}]`).join(', ');
+      $('nsAdOffbImpact').innerHTML = `
+        <div class="ns-ad-offb-stat"><span>AD GROUPS</span><b>${(pv.groups||[]).length}</b></div>
+        <div class="ns-ad-offb-stat"><span>ASSIGNED ASSETS</span><b style="color:${(pv.assets||[]).length?'#dc2626':'inherit'}">${(pv.assets||[]).length}</b></div>
+        <div class="ns-ad-offb-stat"><span>PENDING TASKS</span><b>${(pv.pendingTasks||[]).length}</b></div>
+        <div class="ns-ad-offb-stat"><span>OPEN TICKETS</span><b>${(pv.openTickets||[]).length}</b></div>
+        ${assetTags ? `<div style="grid-column:1/-1;font-size:12px;padding:8px 10px;border-radius:9px;background:rgba(220,38,38,.08);color:#b91c1c">📦 <b>Assets to recover:</b> ${escH(assetTags)}</div>` : ''}`;
+    }catch(err){
+      $('nsAdOffbImpact').innerHTML = `<div class="ns-ad-test-box err" style="grid-column:1/-1">❌ ${escH(err.message)}</div>`;
+    }
+  }
+
+  $('nsAdOffboardForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const dn = $('nsAdOffbDn').value;
+    if(!dn) return;
+    if(!confirm('Confirm 1-Click Employee Offboarding? This will immediately revoke Active Directory access per the selected checklist.')) return;
+    const btn = $('nsAdOffbSaveBtn');
+    btn.disabled = true; btn.textContent = '⏳ Offboarding...';
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/offboard`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          dn,
+          disableAdAccount: $('nsAdOffbDisable').checked,
+          randomizePassword: $('nsAdOffbRandPwd').checked,
+          removeAllGroups: $('nsAdOffbRmGrps').checked,
+          moveToOuDn: $('nsAdOffbMoveOu').value,
+          disableNorthstarUser: $('nsAdOffbDisableNs').checked,
+          createAssetReturnTask: $('nsAdOffbAssetTask').checked,
+          reason: $('nsAdOffbReason').value.trim() || 'Employee exit / offboarding',
+        })
+      });
+      const rbox = $('nsAdOffbResult');
+      rbox.style.display = '';
+      rbox.innerHTML = `<div class="ns-ad-test-box ok"><b>✅ Offboarding Completed</b><ul style="margin:6px 0 0 18px;padding:0">${
+        (res.results||[]).map(x => `<li>${x.ok?'✅':'⚠️'} <b>${escH(x.step)}:</b> ${escH(x.detail)}</li>`).join('')
+      }</ul></div>`;
+      btn.style.display = 'none';
+      toast('🚪 Employee offboarded safely' + (res.returnTaskId ? ` · Asset Return Task ${res.returnTaskId} created` : ''));
+      await loadDirectory(state.activeDomainId);
+      window.refreshNorthstarDirectorySilent?.();
+    }catch(err){
+      toast('Offboarding failed: ' + err.message);
+      btn.disabled = false; btn.textContent = '🚪 Execute Offboarding';
+    }
+  });
+
+  /* ---- 4. AD Group / OU -> Auto Role Mapping Rules ---- */
+  async function loadRoleRules(){
+    if(!state.activeDomainId) return;
+    try{
+      state.roleRulesData = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/role-rules`);
+      const navB = $('nsAdNavRoles');
+      if(navB) navB.textContent = (state.roleRulesData.rules || []).length;
+      if(state.view === 'roles') renderMain();
+    }catch(err){ toast('Could not load role rules: ' + err.message); }
+  }
+
+  function refreshRoleRuleMatchValues(selectedVal=''){
+    const mt = $('nsAdRrMatchType')?.value || 'group';
+    const wrap = $('nsAdRrMatchValWrap');
+    const sel = $('nsAdRrMatchVal');
+    if(!wrap || !sel) return;
+    if(mt === 'default'){
+      wrap.style.display = 'none';
+      sel.required = false;
+      return;
+    }
+    wrap.style.display = '';
+    sel.required = true;
+    let opts = [];
+    if(mt === 'group'){
+      opts = (state.directory?.groups || []).map(g => ({ v: g.cn, l: `🛡️ ${g.cn}` }));
+    } else if(mt === 'department'){
+      opts = collectAllDepartmentOptions().map(d => ({ v: d, l: `🏢 ${d}` }));
+    } else if(mt === 'ou'){
+      opts = (state.directory?.ous || []).map(o => ({ v: o.dn, l: `📁 ${o.name} — ${o.dn}` }));
+    }
+    if(selectedVal && !opts.some(o => o.v.toLowerCase() === selectedVal.toLowerCase())){
+      opts.unshift({ v: selectedVal, l: selectedVal });
+    }
+    sel.innerHTML = opts.length
+      ? opts.map(o => `<option value="${escH(o.v)}"${o.v.toLowerCase()===String(selectedVal||'').toLowerCase()?' selected':''}>${escH(o.l)}</option>`).join('')
+      : '<option value="">— No targets found —</option>';
+  }
+
+  function renderRoleRulePermsGrid(perms={}){
+    const host = $('nsAdRrPermsGrid');
+    if(!host) return;
+    host.innerHTML = getModuleDefs().map(([k, lbl]) => {
+      const val = perms[k] || 'none';
+      return `<div class="ns-ad-rr-perm-item"><span>${escH(lbl)}</span>
+        <select data-rr-mod="${escH(k)}">
+          <option value="none" ${val==='none'?'selected':''}>No access</option>
+          <option value="read" ${val==='read'?'selected':''}>Read only</option>
+          <option value="write" ${val==='write'?'selected':''}>Read &amp; write</option>
+        </select></div>`;
+    }).join('');
+  }
+
+  function applyRolePreset(kind){
+    const map = {};
+    getModuleDefs().forEach(([k]) => { map[k] = 'none'; });
+    if(kind === 'staff_basic'){
+      map.tickets = 'write'; map.tasks = 'write'; map.messages = 'write'; map.visitors = 'write'; map.notifications = 'read';
+    } else if(kind === 'it_full'){
+      getModuleDefs().forEach(([k]) => { map[k] = 'write'; });
+    } else if(kind === 'viewer'){
+      getModuleDefs().forEach(([k]) => { map[k] = 'read'; });
+    }
+    renderRoleRulePermsGrid(map);
+  }
+
+  function openRoleRuleModal(ruleId=null){
+    const rules = state.roleRulesData?.rules || [];
+    const r = ruleId ? rules.find(x => x.id === ruleId) : null;
+    $('nsAdRoleRuleForm').reset();
+    $('nsAdRrId').value = r ? r.id : '';
+    $('nsAdRoleRuleTitle').textContent = r ? ('Edit Role Rule — ' + r.name) : 'Create Auto Role Mapping Rule';
+    $('nsAdRrName').value = r?.name || '';
+    $('nsAdRrMatchType').value = r?.matchType || 'group';
+    $('nsAdRrPriority').value = r?.priority ?? 10;
+    $('nsAdRrRole').value = r?.role || 'User';
+    $('nsAdRrTaskScope').value = r?.taskScope || 'self';
+    $('nsAdRrGateScope').value = r?.gateScope || 'dept';
+    $('nsAdRrEnabled').checked = r ? (r.enabled !== false) : true;
+    refreshRoleRuleMatchValues(r?.matchValue || '');
+    renderRoleRulePermsGrid(r?.modulePermissions || { tickets:'write', tasks:'write', messages:'write', notifications:'read' });
+    openModal('nsAdRoleRuleModal');
+  }
+
+  $('nsAdRoleRuleForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const perms = {};
+    document.querySelectorAll('#nsAdRrPermsGrid select[data-rr-mod]').forEach(s => {
+      perms[s.dataset.rrMod] = s.value;
+    });
+    const payload = {
+      id: $('nsAdRrId').value,
+      name: $('nsAdRrName').value.trim(),
+      matchType: $('nsAdRrMatchType').value,
+      matchValue: $('nsAdRrMatchType').value === 'default' ? '' : ($('nsAdRrMatchVal').value || ''),
+      priority: Number($('nsAdRrPriority').value || 50),
+      role: $('nsAdRrRole').value,
+      taskScope: $('nsAdRrTaskScope').value,
+      gateScope: $('nsAdRrGateScope').value,
+      enabled: $('nsAdRrEnabled').checked,
+      modulePermissions: perms,
+    };
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/role-rules`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      closeModal('nsAdRoleRuleModal');
+      toast('🎭 Auto Role Rule saved');
+      await loadRoleRules();
+    }catch(err){ toast('Save failed: ' + err.message); }
+  });
+
+  async function deleteRoleRule(ruleId){
+    if(!confirm('Delete this Auto Role Mapping Rule?')) return;
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/role-rules/${encodeURIComponent(ruleId)}`, { method:'DELETE' });
+      toast('🗑 Role rule deleted');
+      await loadRoleRules();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function applyRoleRulesNow(){
+    const btn = $('nsAdApplyRoleRulesBtn');
+    if(btn){ btn.disabled = true; btn.textContent = '⏳ Applying...'; }
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/role-rules/apply`, { method:'POST' });
+      toast(`⚡ Applied Auto Role Rules to ${res.updatedCount || 0} synced AD user(s)!`);
+      window.refreshNorthstarDirectorySilent?.();
+      await loadRoleRules();
+    }catch(err){ toast('Apply rules failed: ' + err.message); }
+    finally{ if(btn){ btn.disabled = false; btn.textContent = '⚡ Apply Rules Now'; } }
+  }
+
+  /* ---- 5. Password Expiry Tracker & Alerts ---- */
+  async function loadPasswordExpiry(){
+    if(!state.activeDomainId) return;
+    try{
+      state.expiryData = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/password-expiry`);
+      const c = state.expiryData.counts || {};
+      const expSoon = (c.expired||0) + (c.critical_3d||0) + (c.warn_7d||0);
+      const navB = $('nsAdNavExpiry');
+      if(navB) navB.textContent = expSoon;
+      if(state.view === 'expiry') renderMain();
+    }catch(err){ toast('Could not load password expiry: ' + err.message); }
+  }
+  function setExpiryFilter(bucket){
+    state.expiryFilter = bucket || 'all';
+    renderMain();
+  }
+  async function saveExpirySettings(){
+    const warnDays = [...document.querySelectorAll('.ns-ad-exp-day-chk:checked')].map(c => Number(c.value)).filter(Boolean);
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/password-expiry/settings`, {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ enabled:true, warnDays: warnDays.length ? warnDays : [7,3,1], notifyAdmins:true, notifyUsers:true })
+      });
+      toast('💾 Password expiry alert rules saved');
+      await loadPasswordExpiry();
+    }catch(err){ toast(err.message); }
+  }
+  async function sendExpiryRemindersNow(){
+    const btn = $('nsAdSendExpiryNotifyBtn');
+    if(btn){ btn.disabled = true; btn.textContent = '⏳ Sending...'; }
+    try{
+      const warnDays = [...document.querySelectorAll('.ns-ad-exp-day-chk:checked')].map(c => Number(c.value)).filter(Boolean);
+      const within = warnDays.length ? Math.max(...warnDays) : 7;
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/password-expiry/notify`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ withinDays: within })
+      });
+      toast(`🔔 Dispatched ${res.sentCount || 0} password expiry reminder notification(s)!`);
+      await loadPasswordExpiry();
+      window.nsNotifCenter?.renderShade?.();
+    }catch(err){ toast(err.message); }
+    finally{ if(btn){ btn.disabled = false; btn.textContent = '🔔 Send Expiry Reminders Now'; } }
+  }
+  async function sendSingleExpiryReminder(dn){
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/password-expiry/notify`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ withinDays: 60, dns: [dn] })
+      });
+      toast(res.sentCount ? '🔔 Password reminder notification sent!' : 'User password is not expiring within 60 days.');
+      window.nsNotifCenter?.renderShade?.();
+    }catch(err){ toast(err.message); }
+  }
+
+  /* ---- 6. Group Policy Management Console ---- */
+  async function loadGpos(){
+    if(!state.activeDomainId) return;
+    try{
+      state.gpoData = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos`);
+      const navB = $('nsAdNavGpos');
+      if(navB) navB.textContent = (state.gpoData.gpos || []).length;
+      if(state.view === 'gpos') renderMain();
+    }catch(err){ toast('Could not load Group Policies: ' + err.message); }
+  }
+  function setGpoTab(t){
+    state.gpoTab = t || 'links';
+    renderMain();
+  }
+  function selectGpoContainer(dn){
+    state.selectedGpoContainerDn = dn || '';
+    renderMain();
+  }
+  function selectGpoTemplate(guid){
+    state.selectedGpoTemplateGuid = guid || '';
+    renderMain();
+  }
+  function copyGpoSnippet(idx){
+    const txt = $('nsAdGpoTplCode' + idx)?.textContent || '';
+    if(!txt) return;
+    navigator.clipboard?.writeText(txt).then(() => toast('📋 Policy command copied to clipboard!')).catch(() => toast('Select and copy the snippet manually'));
+  }
+
+  function openGpoModal(gpoDn=null){
+    const gpos = state.gpoData?.gpos || state.directory?.gpos || [];
+    const g = gpoDn ? gpos.find(x => x.dn === gpoDn) : null;
+    $('nsAdGpoForm').reset();
+    $('nsAdGpoEditDn').value = g ? g.dn : '';
+    $('nsAdGpoEditGuid').value = g ? g.guid : '';
+    $('nsAdGpoModalTitle').textContent = g ? ('Edit Group Policy — ' + g.displayName) : 'Create Group Policy Object (GPO)';
+    $('nsAdGpoName').value = g?.displayName || '';
+    $('nsAdGpoFlags').value = String(g?.flags ?? 0);
+    $('nsAdGpoDesc').value = g?.description || '';
+    const initWrap = $('nsAdGpoInitLinkWrap');
+    if(initWrap) initWrap.style.display = g ? 'none' : '';
+    if(!g){
+      const sel = $('nsAdGpoInitLink');
+      const cts = state.gpoData?.containers || [];
+      if(sel){
+        sel.innerHTML = '<option value="">— Do not link yet —</option>' + cts.map(c => `<option value="${escH(c.dn)}">${c.isDomain?'🌐':'📁'} ${escH(c.name)}</option>`).join('');
+      }
+    }
+    openModal('nsAdGpoModal');
+  }
+
+  $('nsAdGpoForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const editDn = $('nsAdGpoEditDn').value;
+    const editGuid = $('nsAdGpoEditGuid').value;
+    const payload = {
+      displayName: $('nsAdGpoName').value.trim(),
+      flags: Number($('nsAdGpoFlags').value || 0),
+      description: $('nsAdGpoDesc').value.trim(),
+    };
+    try{
+      if(editDn){
+        payload.dn = editDn; payload.guid = editGuid;
+        await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos`, {
+          method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+        });
+        toast('📜 Group Policy updated in AD');
+      } else {
+        payload.linkTargetDn = $('nsAdGpoInitLink')?.value || '';
+        await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos`, {
+          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+        });
+        toast('📜 Group Policy created in Active Directory!');
+      }
+      closeModal('nsAdGpoModal');
+      await loadGpos();
+    }catch(err){ toast(err.message); }
+  });
+
+  async function updateGpoFlags(dn, guid, flags){
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos`, {
+        method:'PATCH', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ dn, guid, flags: Number(flags) })
+      });
+      toast('📜 GPO status updated in AD');
+      await loadGpos();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function deleteGpo(dn, guid){
+    if(!confirm('Unlink and permanently delete this Group Policy Object from Active Directory?')) return;
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos`, {
+        method:'DELETE', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ dn, guid })
+      });
+      toast('🗑 Group Policy deleted');
+      await loadGpos();
+    }catch(err){ toast(err.message); }
+  }
+
+  function openGpoLinkModal(targetDn){
+    const cts = state.gpoData?.containers || [];
+    const ct = cts.find(c => c.dn === targetDn);
+    const linkedGuids = new Set((ct?.gpLinks || []).map(l => String(l.guid||'').toUpperCase()));
+    const avail = (state.gpoData?.gpos || []).filter(g => !linkedGuids.has(String(g.guid||'').toUpperCase()));
+    if(!avail.length){ toast('All existing GPOs are already linked to this container. Create a new GPO first.'); return; }
+    $('nsAdGpoLinkTargetDn').value = targetDn;
+    $('nsAdGpoLinkSub').textContent = `Target: ${ct?.name || rdnVal(targetDn)}`;
+    $('nsAdGpoLinkSelect').innerHTML = avail.map(g => `<option value="${escH(g.dn)}">📜 ${escH(g.displayName)}</option>`).join('');
+    openModal('nsAdGpoLinkModal');
+  }
+
+  $('nsAdGpoLinkForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const targetDn = $('nsAdGpoLinkTargetDn').value;
+    const gpoDn = $('nsAdGpoLinkSelect').value;
+    if(!targetDn || !gpoDn) return;
+    await manageGpoLink(targetDn, 'link', gpoDn, '');
+    closeModal('nsAdGpoLinkModal');
+  });
+
+  async function manageGpoLink(targetDn, action, gpoDn='', gpoGuid='', blockInheritance=undefined){
+    const body = { targetDn, action, gpoDn, gpoGuid };
+    if(blockInheritance !== undefined) body.blockInheritance = !!blockInheritance;
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos/link`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)
+      });
+      if(state.gpoData){
+        state.gpoData.gpos = res.gpos || state.gpoData.gpos;
+        state.gpoData.containers = res.containers || state.gpoData.containers;
+      }
+      toast(`✅ Group Policy ${action.replace('_',' ')} applied`);
+      renderMain();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function openPwdPolicyModal(){
+    if(!state.gpoData && state.activeDomainId){
+      await loadGpos();
+    }
+    const pol = state.gpoData?.domainPolicy || state.directory?.domainPolicy || {};
+    $('nsAdPpMinLen').value = pol.minPwdLength ?? 8;
+    $('nsAdPpMaxAge').value = pol.maxPwdAgeDays ?? 90;
+    $('nsAdPpMinAge').value = pol.minPwdAgeDays ?? 1;
+    $('nsAdPpHist').value = pol.pwdHistoryLength ?? 5;
+    $('nsAdPpLockThresh').value = pol.lockoutThreshold ?? 5;
+    $('nsAdPpLockDur').value = pol.lockoutDurationMins ?? 30;
+    $('nsAdPpLockWin').value = pol.lockoutWindowMins ?? 30;
+    $('nsAdPpComplex').checked = pol.complexityEnabled !== false;
+    openModal('nsAdPwdPolicyModal');
+  }
+
+  $('nsAdPwdPolicyForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const payload = {
+      minPwdLength: Number($('nsAdPpMinLen').value || 0),
+      maxPwdAgeDays: Number($('nsAdPpMaxAge').value || 0),
+      minPwdAgeDays: Number($('nsAdPpMinAge').value || 0),
+      pwdHistoryLength: Number($('nsAdPpHist').value || 0),
+      lockoutThreshold: Number($('nsAdPpLockThresh').value || 0),
+      lockoutDurationMins: Number($('nsAdPpLockDur').value || 30),
+      lockoutWindowMins: Number($('nsAdPpLockWin').value || 30),
+      complexityEnabled: $('nsAdPpComplex').checked,
+    };
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/gpos/password-policy`, {
+        method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      if(state.gpoData) state.gpoData.domainPolicy = res.domainPolicy;
+      if(state.directory) state.directory.domainPolicy = res.domainPolicy;
+      closeModal('nsAdPwdPolicyModal');
+      toast('🔐 Default Domain Password & Lockout Policy updated live!');
+      if(state.view === 'expiry') await loadPasswordExpiry();
+      else renderMain();
+    }catch(err){ toast(err.message); }
+  });
+
   window.nsAdModule = {
     load, refreshSilent, refreshBadgeOnly, selectDomain, setView, selectOu, toggleOuExpand,
     renderMain, loadServices, filterByDepartment,
@@ -35446,6 +36888,14 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     openGroupModal, setGroupMemFilter, renderGroupMemberPicker, toggleGrpMem, deleteGroup,
     openOuModal, deleteOu, computerAction, importToNorthstar,
     syncAllFromUsersTab, openDeptSyncModal, loadDeptSyncPreview, setDeptSyncTab, executeDeptSyncAction,
+    // Wave 15 exports
+    toggleUserSelect, toggleSelectAllUsers, clearBulkSelection, openBulkModal, runBulkDirect, exportSelectedCsv,
+    openOnboardModal, autoFillOnboardNames, toggleOnboardGroup, copyCredentialsCard,
+    openOffboardModal,
+    loadRoleRules, openRoleRuleModal, refreshRoleRuleMatchValues, applyRolePreset, deleteRoleRule, applyRoleRulesNow,
+    loadPasswordExpiry, setExpiryFilter, saveExpirySettings, sendExpiryRemindersNow, sendSingleExpiryReminder,
+    loadGpos, setGpoTab, selectGpoContainer, selectGpoTemplate, copyGpoSnippet,
+    openGpoModal, updateGpoFlags, deleteGpo, openGpoLinkModal, manageGpoLink, openPwdPolicyModal,
     getState: () => state,
   };
 })();
