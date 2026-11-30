@@ -161,6 +161,7 @@ MODULE_API_PATHS = {
     "/api/cctv-media-auth": "surveillance",
     "/api/network-scans": "network", "/api/network-scan": "network",
     "/api/network-map": "network",
+    "/api/monitoring": "network",
     "/api/notifications": "notifications",
     "/api/snmp-metrics": "snmp", "/api/snmp-monitors": "snmp", "/api/admin/snmp-monitors": "snmp",
 }
@@ -590,6 +591,10 @@ def enforce_module_access():
     if path == "/api/snmp-metrics" and not is_write:
         if any(module_access(profile, m) for m in ("snmp", "overview", "network")):
             return None
+    if path.startswith("/api/monitoring/flapping"):
+        if module_access(profile, "network", write=is_write) or module_access(profile, "surveillance", write=is_write):
+            return None
+        return jsonify(error=("This module is read-only for your account." if is_write and (module_access(profile, "network") or module_access(profile, "surveillance")) else "You do not have access to this module.")), 403
     if (
         path in (
             "/api/vault/unlock",
@@ -2891,6 +2896,7 @@ def _apply_ip_status_to_records(conn, networks, responsive, checked_at, target_s
     notifications = notifications_row[0] if notifications_row else {"rules": [], "queue": []}
     queue_size_before = len(notifications.get("queue", []))
     assets_changed = users_changed = False
+    stability_transitions = []
 
     def in_scope(raw_ip_str):
         if target_set is not None:
@@ -2931,6 +2937,7 @@ def _apply_ip_status_to_records(conn, networks, responsive, checked_at, target_s
         _queue_asset_status_notifications(conn, notifications, asset, previous_status, asset["status"], checked_at, users)
         if previous_status in ("Online", "Offline") and previous_status != asset["status"]:
             _record_asset_transition_notification(conn, notifications, asset, asset["status"], checked_at)
+            stability_transitions.append((dict(asset), previous_status, asset["status"], checked_at))
         assets_changed = True
 
     for user in users:
@@ -2950,6 +2957,11 @@ def _apply_ip_status_to_records(conn, networks, responsive, checked_at, target_s
         conn.execute("UPDATE app_state SET value=%s::jsonb,updated_at=now() WHERE key='manual_users'", (json.dumps(users),))
     if len(notifications.get("queue", [])) != queue_size_before:
         conn.execute("UPDATE app_state SET value=%s::jsonb,updated_at=now() WHERE key='notifications'", (json.dumps(notifications),))
+    if stability_transitions:
+        try:
+            _record_stability_transitions_batch(conn, stability_transitions)
+        except Exception:
+            pass
 
 
 @app.post("/api/internal/ip-status-results")
@@ -22008,6 +22020,831 @@ def download_ad_gpo_printer_script():
         doc = _load_printers_doc(conn)
     ps1 = _printer_build_ad_gpo_ps1(doc)
     return Response(ps1, mimetype="text/plain; charset=utf-8", headers={"Content-Disposition": 'attachment; filename="Northstar-AD-Printer-Deploy.ps1"'})
+
+
+# ==============================================================================
+# WAVE 18: FLAPPING / UNSTABLE DEVICE DIAGNOSTICS & ROOT-CAUSE CORRELATOR
+# Tracks every Online <-> Offline transition (7-day ledger + automatic backfill
+# from notification_history), correlates simultaneous multi-device drops (+/-90s),
+# maps upstream Switches / NVRs from Network Map, and separates Shared Switch /
+# Power / Subnet faults from Isolated Cable / PoE / Camera hardware issues.
+# ==============================================================================
+_STABILITY_KEY = "device_stability_log"
+_STABILITY_RETENTION_DAYS = 7
+_STABILITY_MAX_EVENTS = 8000
+_STABILITY_CODROP_WINDOW_SEC = 90
+
+
+def _stability_parse_dt(ts_str):
+    raw = str(ts_str or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def _stability_device_key(tag="", ip="", name=""):
+    t = str(tag or "").strip()
+    if t:
+        return "tag:" + t.casefold()
+    ip_s = str(ip or "").strip()
+    if ip_s:
+        return "ip:" + ip_s.casefold()
+    n = str(name or "").strip()
+    return ("name:" + n.casefold()) if n else ""
+
+
+def _stability_subnet24(ip_str):
+    raw = str(ip_str or "").strip()
+    if not raw:
+        return ""
+    try:
+        ip_obj = ipaddress.ip_address(raw)
+        if ip_obj.version == 4:
+            parts = raw.split(".")
+            if len(parts) == 4:
+                return f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
+    except Exception:
+        pass
+    return ""
+
+
+def _stability_category(dev_type="", subtype="", name=""):
+    t = str(dev_type or "").strip().lower()
+    s = str(subtype or "").strip().lower()
+    n = str(name or "").strip().lower()
+    comb = f"{t} {s} {n}"
+    if t in ("cctv", "nvr", "dvr", "surveillance") or s in ("cctv", "nvr", "dvr", "camera") or any(k in comb for k in ("cctv", "nvr", "dvr", "camera", "hikvision", "dahua", "cp plus")):
+        return "surveillance"
+    if t == "network" or s in ("switch", "core switch", "router", "firewall", "access point", "ap") or any(k in comb for k in ("switch", "router", "firewall", "access point", "unifi", "mikrotik")):
+        return "network"
+    if t == "server" or "server" in s:
+        return "servers"
+    if t == "printer" or "printer" in s:
+        return "printers"
+    return "endpoints"
+
+
+def _stability_fmt_dur(sec):
+    if sec is None or sec < 0:
+        return "—"
+    s = int(round(sec))
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m {rem}s" if rem else f"{m}m"
+    h, m2 = divmod(m, 60)
+    return f"{h}h {m2}m" if m2 else f"{h}h"
+
+
+def _load_stability_log_doc(conn, for_update=False):
+    sql = f"SELECT value FROM app_state WHERE key='{_STABILITY_KEY}'" + (" FOR UPDATE" if for_update else "")
+    row = conn.execute(sql).fetchone()
+    raw = row[0] if row and isinstance(row[0], dict) else {}
+    events = [e for e in (raw.get("events") if isinstance(raw.get("events"), list) else []) if isinstance(e, dict)]
+    last_off = dict(raw.get("lastOfflineAt") or {}) if isinstance(raw.get("lastOfflineAt"), dict) else {}
+    cleared = dict(raw.get("clearedAt") or {}) if isinstance(raw.get("clearedAt"), dict) else {}
+    return {
+        "events": events,
+        "lastOfflineAt": last_off,
+        "clearedAt": cleared,
+        "clearedAllAt": str(raw.get("clearedAllAt") or ""),
+        "rev": int(raw.get("rev") or 0),
+    }
+
+
+def _save_stability_log_doc(conn, doc):
+    doc["rev"] = int(doc.get("rev") or 0) + 1
+    conn.execute(
+        f"INSERT INTO app_state(key,value) VALUES('{_STABILITY_KEY}',%s::jsonb) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",
+        (json.dumps(doc),),
+    )
+
+
+def _record_stability_transitions_batch(conn, transitions):
+    if not transitions:
+        return
+    doc = _load_stability_log_doc(conn, for_update=True)
+    events = doc["events"]
+    last_off = doc["lastOfflineAt"]
+    now_utc = datetime.now(timezone.utc)
+    cutoff_ts = (now_utc - timedelta(days=_STABILITY_RETENTION_DAYS)).timestamp()
+
+    for asset, prev_st, new_st, checked_at in transitions:
+        tag = str(asset.get("tag") or "").strip()
+        name = str(asset.get("name") or tag or "Device").strip()[:120]
+        ip = str(asset.get("ipAddress") or asset.get("ip_address") or "").strip()[:64]
+        dkey = _stability_device_key(tag, ip, name)
+        if not dkey:
+            continue
+        to_low = str(new_st or "").strip().lower()
+        from_low = str(prev_st or "").strip().lower()
+        if to_low not in ("online", "offline"):
+            continue
+        dt_ev = _stability_parse_dt(checked_at) or now_utc
+        at_iso = dt_ev.isoformat()
+        down_sec = None
+        if to_low == "offline":
+            last_off[dkey] = at_iso
+        elif to_low == "online":
+            prev_off_iso = last_off.pop(dkey, None)
+            prev_off_dt = _stability_parse_dt(prev_off_iso) if prev_off_iso else None
+            if prev_off_dt is not None:
+                delta = int(round((dt_ev - prev_off_dt).total_seconds()))
+                if 0 <= delta <= 86400 * 7:
+                    down_sec = delta
+        events.append({
+            "key": dkey,
+            "tag": tag[:80],
+            "name": name,
+            "ip": ip,
+            "site": str(asset.get("site") or "").strip()[:40],
+            "dept": str(asset.get("dept") or "").strip()[:80],
+            "type": str(asset.get("type") or "Device").strip()[:50],
+            "subtype": str(asset.get("subtype") or "").strip()[:50],
+            "from": from_low,
+            "to": to_low,
+            "at": at_iso,
+            "downtimeSec": down_sec,
+        })
+
+    pruned = []
+    for ev in events:
+        dt = _stability_parse_dt(ev.get("at"))
+        if dt is None or dt.timestamp() >= cutoff_ts:
+            pruned.append(ev)
+    if len(pruned) > _STABILITY_MAX_EVENTS:
+        pruned = pruned[-_STABILITY_MAX_EVENTS:]
+    doc["events"] = pruned
+    doc["lastOfflineAt"] = last_off
+    _save_stability_log_doc(conn, doc)
+
+
+def _build_network_map_upstream_index(net_map_doc):
+    """Maps asset tag/IP -> connected upstream Switch / NVR / Router from saved Network Map."""
+    idx = {}
+    if not isinstance(net_map_doc, dict):
+        return idx
+    diagrams = net_map_doc.get("diagrams") if isinstance(net_map_doc.get("diagrams"), dict) else {}
+    infra_kinds = {"core_switch", "switch", "router", "firewall", "nvr"}
+    prio = {"switch": 4, "core_switch": 3, "nvr": 2, "router": 1, "firewall": 1}
+    for fcode, fd in diagrams.items():
+        if not isinstance(fd, dict):
+            continue
+        floors = fd.get("floors") if isinstance(fd.get("floors"), list) else []
+        node_by_id = {}
+        for fl in floors:
+            if not isinstance(fl, dict):
+                continue
+            fl_name = str(fl.get("name") or "")
+            for nd in (fl.get("nodes") or []):
+                if isinstance(nd, dict) and nd.get("id"):
+                    node_by_id[nd["id"]] = (nd, fl_name)
+        all_links = []
+        for fl in floors:
+            if isinstance(fl, dict):
+                for lk in (fl.get("links") or []):
+                    if isinstance(lk, dict):
+                        all_links.append(lk)
+        for lk in (fd.get("interFloorLinks") or []):
+            if isinstance(lk, dict):
+                all_links.append(lk)
+        for lk in all_links:
+            a_id = lk.get("from") or lk.get("fromNodeId") or lk.get("source")
+            b_id = lk.get("to") or lk.get("toNodeId") or lk.get("target")
+            if a_id not in node_by_id or b_id not in node_by_id:
+                continue
+            na, fl_a = node_by_id[a_id]
+            nb, fl_b = node_by_id[b_id]
+            ka = str(na.get("kind") or "").lower()
+            kb = str(nb.get("kind") or "").lower()
+            pairs = []
+            if ka in infra_kinds and kb not in ("isp",):
+                pairs.append((nb, na, fl_a))
+            if kb in infra_kinds and ka not in ("isp",):
+                pairs.append((na, nb, fl_b))
+            for child, parent, p_floor in pairs:
+                if child.get("id") == parent.get("id"):
+                    continue
+                if str(child.get("kind") or "").lower() in infra_kinds and prio.get(str(parent.get("kind") or "").lower(), 0) < prio.get(str(child.get("kind") or "").lower(), 0):
+                    continue
+                info = {
+                    "switchName": str(parent.get("label") or parent.get("name") or "Switch")[:80],
+                    "switchTag": str(parent.get("linkedAssetTag") or parent.get("assetTag") or "")[:80],
+                    "switchKind": str(parent.get("kind") or "switch").lower(),
+                    "switchIp": str(parent.get("sublabel") or "")[:64],
+                    "linkKind": str(lk.get("kind") or "lan").lower(),
+                    "linkLabel": str(lk.get("label") or "")[:40],
+                    "floorName": p_floor[:60],
+                    "factory": str(fcode)[:40],
+                }
+                c_tag = str(child.get("linkedAssetTag") or child.get("assetTag") or "").strip().casefold()
+                c_ip = str(child.get("sublabel") or "").strip().casefold()
+                c_lbl = str(child.get("label") or "").strip().casefold()
+                new_p = prio.get(info["switchKind"], 0)
+                for k_id in (f"tag:{c_tag}" if c_tag else "", f"ip:{c_ip}" if c_ip and "." in c_ip else "", f"name:{c_lbl}" if c_lbl else ""):
+                    if not k_id:
+                        continue
+                    prev_i = idx.get(k_id)
+                    if not prev_i or new_p > prio.get(prev_i.get("switchKind", ""), 0):
+                        idx[k_id] = info
+    return idx
+
+
+def _compute_flapping_report(
+    conn,
+    window_hours=24,
+    min_drops=2,
+    category="all",
+    factory="",
+    dept="",
+    search="",
+    only_surveillance=False,
+):
+    now_utc = datetime.now(timezone.utc)
+    now_ts = now_utc.timestamp()
+    win_h = max(1, min(168, int(window_hours or 24)))
+    win_sec = win_h * 3600
+    cutoff_ts = now_ts - win_sec
+    min_d = max(1, min(50, int(min_drops or 2)))
+
+    stab_doc = _load_stability_log_doc(conn)
+    a_row = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+    assets_list = [a for a in (a_row[0] if a_row and isinstance(a_row[0], list) else []) if isinstance(a, dict)]
+    nh_row = conn.execute("SELECT value FROM app_state WHERE key='notification_history'").fetchone()
+    nh_doc = nh_row[0] if nh_row and isinstance(nh_row[0], dict) else {}
+    nm_row = conn.execute("SELECT value FROM app_state WHERE key='network_map'").fetchone()
+    nm_doc = _normalize_network_map_doc(nm_row[0] if nm_row else {})
+    upstream_idx = _build_network_map_upstream_index(nm_doc)
+
+    asset_by_tag = {}
+    asset_by_ip = {}
+    asset_by_name = {}
+    for a in assets_list:
+        tg = str(a.get("tag") or "").strip()
+        ip = str(a.get("ipAddress") or a.get("ip_address") or "").strip()
+        nm = str(a.get("name") or "").strip()
+        if tg:
+            asset_by_tag[tg.casefold()] = a
+        if ip:
+            asset_by_ip[ip.casefold()] = a
+        if nm:
+            asset_by_name[nm.casefold()] = a
+
+    cleared_all_dt = _stability_parse_dt(stab_doc.get("clearedAllAt"))
+    cleared_all_ts = cleared_all_dt.timestamp() if cleared_all_dt else 0.0
+    cleared_per_dev = {}
+    for ck, cv in (stab_doc.get("clearedAt") or {}).items():
+        cdt = _stability_parse_dt(cv)
+        if cdt:
+            cleared_per_dev[str(ck).casefold()] = cdt.timestamp()
+
+    # Merge dedicated stability ledger + notification_history backfill (deduped in 15s buckets)
+    merged = []
+    seen = set()
+
+    def _add_ev(tag, name, ip, site, dpt, dtype, sub, from_st, to_st, at_iso, down_sec=None):
+        dt = _stability_parse_dt(at_iso)
+        if not dt:
+            return
+        ts = dt.timestamp()
+        if ts < cutoff_ts or ts < cleared_all_ts:
+            return
+        dkey = _stability_device_key(tag, ip, name)
+        if not dkey:
+            return
+        dev_clr = cleared_per_dev.get(dkey, 0.0)
+        if ts < dev_clr:
+            return
+        to_low = str(to_st or "").strip().lower()
+        if to_low not in ("online", "offline"):
+            return
+        dedup_k = (dkey, to_low, int(ts // 15))
+        if dedup_k in seen:
+            return
+        seen.add(dedup_k)
+        merged.append({
+            "key": dkey,
+            "tag": str(tag or "").strip(),
+            "name": str(name or tag or ip or "Device").strip(),
+            "ip": str(ip or "").strip(),
+            "site": str(site or "").strip(),
+            "dept": str(dpt or "").strip(),
+            "type": str(dtype or "Device").strip(),
+            "subtype": str(sub or "").strip(),
+            "from": str(from_st or ("online" if to_low == "offline" else "offline")).strip().lower(),
+            "to": to_low,
+            "at": dt.isoformat(),
+            "ts": ts,
+            "downtimeSec": down_sec,
+        })
+
+    for ev in stab_doc["events"]:
+        _add_ev(
+            ev.get("tag"), ev.get("name"), ev.get("ip"), ev.get("site"), ev.get("dept"),
+            ev.get("type"), ev.get("subtype"), ev.get("from"), ev.get("to"), ev.get("at"),
+            ev.get("downtimeSec"),
+        )
+    for nev in (nh_doc.get("events") if isinstance(nh_doc.get("events"), list) else []):
+        if not isinstance(nev, dict):
+            continue
+        ts_st = str(nev.get("transitionStatus") or "").strip().lower()
+        if ts_st not in ("online", "offline"):
+            continue
+        title = str(nev.get("title") or "")
+        inferred_name = title.split(":", 1)[1].strip() if ":" in title else title
+        _add_ev(
+            nev.get("targetTag"), inferred_name, nev.get("targetIp"), nev.get("factory"), "",
+            nev.get("deviceType"), nev.get("deviceSubtype"), "", ts_st, nev.get("createdAt"), None,
+        )
+
+    by_dev = {}
+    for ev in merged:
+        by_dev.setdefault(ev["key"], []).append(ev)
+
+    # First pass: compute per-device stats & offline timestamps
+    raw_devices = {}
+    all_offline_pts = []  # (ts, dkey)
+
+    for dkey, evs in by_dev.items():
+        evs.sort(key=lambda x: x["ts"])
+        sample = evs[-1]
+        a = (
+            asset_by_tag.get(sample["tag"].casefold())
+            or asset_by_ip.get(sample["ip"].casefold())
+            or asset_by_name.get(sample["name"].casefold())
+            or {}
+        )
+        tag = str(a.get("tag") or sample["tag"] or "")
+        name = str(a.get("name") or sample["name"] or tag or "Device")
+        ip = str(a.get("ipAddress") or a.get("ip_address") or sample["ip"] or "")
+        site = str(a.get("site") or sample["site"] or "")
+        dpt = str(a.get("dept") or sample["dept"] or "")
+        dtype = str(a.get("type") or sample["type"] or "Device")
+        sub = str(a.get("subtype") or sample["subtype"] or "")
+        cat = _stability_category(dtype, sub, name)
+        if only_surveillance and cat != "surveillance":
+            continue
+
+        cur_status = str(a.get("ipStatus") or a.get("status") or ("Offline" if evs[-1]["to"] == "offline" else "Online"))
+        up_info = (
+            upstream_idx.get(f"tag:{tag.casefold()}")
+            or (upstream_idx.get(f"ip:{ip.casefold()}") if ip else None)
+            or upstream_idx.get(f"name:{name.casefold()}")
+        )
+        subnet = _stability_subnet24(ip)
+
+        offline_drops = 0
+        online_recs = 0
+        short_blips = 0
+        long_outages = 0
+        durations = []
+        last_off_ts = None
+        off_ts_list = []
+        spark = [0] * 24
+        clean_evs = []
+
+        for ev in evs:
+            ev_down = ev.get("downtimeSec")
+            if ev["to"] == "offline":
+                offline_drops += 1
+                last_off_ts = ev["ts"]
+                off_ts_list.append(ev["ts"])
+                all_offline_pts.append((ev["ts"], dkey))
+                b_idx = int(max(0, min(23, ((ev["ts"] - cutoff_ts) / max(1.0, win_sec)) * 24)))
+                spark[b_idx] = min(9, spark[b_idx] + 1)
+            else:
+                online_recs += 1
+                if ev_down is None and last_off_ts is not None:
+                    delta = int(round(ev["ts"] - last_off_ts))
+                    if 0 <= delta <= win_sec:
+                        ev_down = delta
+                if ev_down is not None:
+                    durations.append(ev_down)
+                    if ev_down <= 300:
+                        short_blips += 1
+                    elif ev_down > 600:
+                        long_outages += 1
+                last_off_ts = None
+            clean_evs.append({
+                "from": ev["from"],
+                "to": ev["to"],
+                "at": ev["at"],
+                "downtimeSec": ev_down,
+                "downtimeFmt": _stability_fmt_dur(ev_down) if ev_down is not None else "",
+            })
+
+        total_down = sum(durations)
+        if evs[-1]["to"] == "offline" and last_off_ts is not None:
+            ongoing = max(0, min(win_sec, int(round(now_ts - last_off_ts))))
+            total_down += ongoing
+            if ongoing > 600:
+                long_outages += 1
+        avg_down = int(round(sum(durations) / len(durations))) if durations else (int(round(total_down / offline_drops)) if offline_drops else 0)
+        max_down = max(durations) if durations else 0
+        uptime_pct = round(max(0.0, min(100.0, (1.0 - (total_down / max(1.0, float(win_sec)))) * 100.0)), 1)
+        transitions = len(evs)
+
+        if offline_drops >= 6 or transitions >= 12:
+            sev, sev_tone = "Critical Flapping", "err"
+        elif offline_drops >= 3 or transitions >= 6:
+            sev, sev_tone = "High Flapping", "warn"
+        elif offline_drops >= 2 or transitions >= 3:
+            sev, sev_tone = "Intermittent", "info"
+        else:
+            sev, sev_tone = "Single Drop", "muted"
+
+        raw_devices[dkey] = {
+            "key": dkey,
+            "tag": tag,
+            "name": name,
+            "ip": ip,
+            "site": site,
+            "dept": dpt,
+            "type": dtype,
+            "subtype": sub,
+            "category": cat,
+            "subnet": subnet,
+            "currentStatus": cur_status,
+            "manufacturer": str(a.get("manufacturer") or ""),
+            "model": str(a.get("model") or ""),
+            "lastSeen": str(a.get("lastSeen") or ""),
+            "upstreamSwitch": up_info,
+            "offlineDrops": offline_drops,
+            "onlineRecoveries": online_recs,
+            "transitions": transitions,
+            "shortBlips": short_blips,
+            "longOutages": long_outages,
+            "avgDowntimeSec": avg_down,
+            "avgDowntimeFmt": _stability_fmt_dur(avg_down) if offline_drops else "—",
+            "maxDowntimeSec": max_down,
+            "totalDowntimeSec": total_down,
+            "totalDowntimeFmt": _stability_fmt_dur(total_down) if total_down else "0s",
+            "uptimePct": uptime_pct,
+            "severity": sev,
+            "severityTone": sev_tone,
+            "lastFlapAt": evs[-1]["at"],
+            "lastFlapTs": evs[-1]["ts"],
+            "sparkBuckets": spark,
+            "events": list(reversed(clean_evs[-40:])),
+            "_offTs": off_ts_list,
+        }
+
+    # Second pass: simultaneous co-drop correlation (+/-90s)
+    all_offline_pts.sort(key=lambda x: x[0])
+    peer_matches = {}  # (dkey, peer_key) -> count of co-drops
+    episode_buckets = []  # list of {ts_center, keys:set}
+    for ts, dk in all_offline_pts:
+        placed = False
+        for ep in reversed(episode_buckets):
+            if abs(ts - ep["ts"]) <= _STABILITY_CODROP_WINDOW_SEC:
+                ep["keys"].add(dk)
+                ep["times"].append(ts)
+                placed = True
+                break
+            if ts - ep["ts"] > _STABILITY_CODROP_WINDOW_SEC:
+                break
+        if not placed:
+            episode_buckets.append({"ts": ts, "keys": {dk}, "times": [ts]})
+
+    for ep in episode_buckets:
+        if len(ep["keys"]) < 2:
+            continue
+        klist = list(ep["keys"])
+        for i in range(len(klist)):
+            for j in range(len(klist)):
+                if i == j:
+                    continue
+                pair = (klist[i], klist[j])
+                peer_matches[pair] = peer_matches.get(pair, 0) + 1
+
+    # Build suspect shared-infrastructure clusters (Switch / Subnet+Dept)
+    cluster_map = {}
+    for ep in episode_buckets:
+        if len(ep["keys"]) < 2:
+            continue
+        # Partition devices in this synchronized drop episode by shared switch OR shared (site, subnet)
+        subgroups = {}
+        for dk in ep["keys"]:
+            d = raw_devices.get(dk)
+            if not d:
+                continue
+            up = d.get("upstreamSwitch")
+            if up and up.get("switchName"):
+                gid = "sw:" + up["switchName"].casefold()
+                g_meta = {
+                    "kind": "switch",
+                    "title": f"Switch / Uplink: {up['switchName']}",
+                    "subtitle": " · ".join(x for x in [up.get("factory") or d["site"], up.get("floorName"), up.get("switchIp")] if x),
+                    "switchTag": up.get("switchTag") or "",
+                    "site": up.get("factory") or d["site"],
+                }
+            elif d["subnet"]:
+                gid = f"seg:{d['site'].casefold()}|{d['dept'].casefold() or d['subnet']}"
+                seg_lbl = " · ".join(x for x in [d["site"], d["dept"], d["subnet"]] if x)
+                g_meta = {
+                    "kind": "segment",
+                    "title": f"Shared Segment: {seg_lbl}",
+                    "subtitle": "Devices on the same department / subnet dropped at the exact same timestamps",
+                    "switchTag": "",
+                    "site": d["site"],
+                }
+            else:
+                gid = f"site:{d['site'].casefold() or 'lan'}"
+                g_meta = {
+                    "kind": "site",
+                    "title": f"Shared Site: {d['site'] or 'LAN'}",
+                    "subtitle": "Multiple devices dropped simultaneously",
+                    "switchTag": "",
+                    "site": d["site"],
+                }
+            subgroups.setdefault(gid, (g_meta, set()))[1].add(dk)
+
+        for gid, (g_meta, dk_set) in subgroups.items():
+            if len(dk_set) < 2:
+                continue
+            cl = cluster_map.setdefault(gid, {
+                "id": gid,
+                "kind": g_meta["kind"],
+                "title": g_meta["title"],
+                "subtitle": g_meta["subtitle"],
+                "switchTag": g_meta["switchTag"],
+                "site": g_meta["site"],
+                "deviceKeys": set(),
+                "episodes": 0,
+                "episodeTimes": [],
+            })
+            cl["deviceKeys"].update(dk_set)
+            cl["episodes"] += 1
+            cl["episodeTimes"].append(datetime.fromtimestamp(ep["ts"], tz=timezone.utc).isoformat())
+
+    # Assign per-device root-cause diagnosis & correlated peers
+    switch_cluster_dkeys = {}
+    for gid, cl in cluster_map.items():
+        for dk in cl["deviceKeys"]:
+            prev_c = switch_cluster_dkeys.get(dk)
+            if not prev_c or cl["episodes"] > prev_c["episodes"]:
+                switch_cluster_dkeys[dk] = cl
+
+    for dk, d in raw_devices.items():
+        peers = []
+        for (a_k, b_k), cnt in peer_matches.items():
+            if a_k != dk:
+                continue
+            pb = raw_devices.get(b_k)
+            if pb:
+                peers.append({
+                    "tag": pb["tag"],
+                    "name": pb["name"],
+                    "ip": pb["ip"],
+                    "type": pb["type"],
+                    "dept": pb["dept"],
+                    "coDrops": cnt,
+                })
+        peers.sort(key=lambda x: (-x["coDrops"], x["name"]))
+        d["correlatedPeers"] = peers[:8]
+        d["correlatedPeerCount"] = len(peers)
+
+        up = d.get("upstreamSwitch")
+        up_tag = (up.get("switchTag") or "").casefold() if up else ""
+        up_also_flapped = bool(up_tag and f"tag:{up_tag}" in raw_devices and raw_devices[f"tag:{up_tag}"]["offlineDrops"] >= 1)
+        cl = switch_cluster_dkeys.get(dk)
+
+        if up_also_flapped or (cl and cl["kind"] == "switch"):
+            sw_nm = up["switchName"] if up else cl["title"]
+            cnt_d = len(cl["deviceKeys"]) if cl else (len(peers) + 1)
+            d["rootCauseCode"] = "shared_switch"
+            d["rootCauseLabel"] = "Shared Switch / Uplink Suspect"
+            d["rootCauseTone"] = "err"
+            d["rootCauseHint"] = f"{cnt_d} devices on {sw_nm} dropped together ({cl['episodes'] if cl else 1}x within ±90s) — inspect PoE Switch power budget, uplink cable/SFP, or switch reboot."
+        elif cl and (cl["episodes"] >= 2 or len(cl["deviceKeys"]) >= 2):
+            cnt_d = len(cl["deviceKeys"])
+            d["rootCauseCode"] = "shared_segment"
+            d["rootCauseLabel"] = "Shared Switch / Power / Subnet"
+            d["rootCauseTone"] = "err"
+            d["rootCauseHint"] = f"{cnt_d} devices in {d['dept'] or d['subnet'] or d['site']} dropped simultaneously ({cl['episodes']}x within ±90s) — likely common PoE Switch, NVR, or UPS/power line."
+        elif d["offlineDrops"] >= 2 and d["shortBlips"] >= 1:
+            d["rootCauseCode"] = "isolated_cable_poe"
+            d["rootCauseLabel"] = "Isolated Cable / PoE / Device"
+            d["rootCauseTone"] = "warn"
+            d["rootCauseHint"] = f"Only this device flapped {d['offlineDrops']}x (avg {d['avgDowntimeFmt']}) while neighbors stayed stable — inspect RJ45 connector/cable, PoE port/adapter, or camera power/reboot."
+        elif d["longOutages"] >= 1 or (d["currentStatus"] == "Offline" and d["onlineRecoveries"] == 0):
+            d["rootCauseCode"] = "prolonged_outage"
+            d["rootCauseLabel"] = "Prolonged / Hard Outage"
+            d["rootCauseTone"] = "info"
+            d["rootCauseHint"] = "Extended downtime pattern rather than brief blips — check device power supply, disconnected patch cord, or hardware failure."
+        else:
+            d["rootCauseCode"] = "intermittent_single"
+            d["rootCauseLabel"] = "Isolated Intermittent Drop"
+            d["rootCauseTone"] = "warn"
+            d["rootCauseHint"] = "Single-device drop with no neighbor correlation — monitor or inspect patch cable & power."
+
+        d.pop("_offTs", None)
+
+    # Apply query filters
+    cat_f = str(category or "all").strip().lower()
+    fac_f = str(factory or "").strip().casefold()
+    dept_f = str(dept or "").strip().casefold()
+    q_f = str(search or "").strip().casefold()
+
+    all_tracked = list(raw_devices.values())
+    filtered = []
+    for d in all_tracked:
+        if d["offlineDrops"] < min_d and d["transitions"] < (min_d * 2 - 1):
+            continue
+        if cat_f not in ("", "all") and d["category"] != cat_f:
+            continue
+        if fac_f and d["site"].casefold() != fac_f:
+            continue
+        if dept_f and d["dept"].casefold() != dept_f:
+            continue
+        if q_f:
+            hay = " ".join([
+                d["name"], d["tag"], d["ip"], d["site"], d["dept"], d["type"], d["subtype"],
+                (d["upstreamSwitch"] or {}).get("switchName", ""), d["rootCauseLabel"],
+            ]).casefold()
+            if q_f not in hay:
+                continue
+        filtered.append(d)
+
+    filtered.sort(key=lambda x: (-x["offlineDrops"], -x["transitions"], -x["lastFlapTs"]))
+
+    # Finalize suspect clusters relevant to visible devices
+    visible_keys = {d["key"] for d in filtered}
+    clusters_out = []
+    for cl in cluster_map.values():
+        matched_devs = [raw_devices[k] for k in cl["deviceKeys"] if k in raw_devices and (not visible_keys or k in visible_keys)]
+        if len(matched_devs) < 2:
+            continue
+        clusters_out.append({
+            "id": cl["id"],
+            "kind": cl["kind"],
+            "title": cl["title"],
+            "subtitle": cl["subtitle"],
+            "site": cl["site"],
+            "episodes": cl["episodes"],
+            "deviceCount": len(matched_devs),
+            "devices": [{"tag": x["tag"], "name": x["name"], "ip": x["ip"], "type": x["type"], "drops": x["offlineDrops"]} for x in sorted(matched_devs, key=lambda z: -z["offlineDrops"])[:12]],
+            "recentTimes": sorted(cl["episodeTimes"], reverse=True)[:8],
+        })
+    clusters_out.sort(key=lambda x: (-x["episodes"], -x["deviceCount"]))
+
+    flapping_all_24 = [d for d in all_tracked if d["offlineDrops"] >= min_d or d["transitions"] >= (min_d * 2 - 1)]
+    summary = {
+        "flappingTotal": len(filtered),
+        "flappingAllCategories": len(flapping_all_24),
+        "surveillanceFlapping": sum(1 for d in flapping_all_24 if d["category"] == "surveillance"),
+        "networkFlapping": sum(1 for d in flapping_all_24 if d["category"] == "network"),
+        "criticalFlapping": sum(1 for d in filtered if d["severity"] == "Critical Flapping"),
+        "sharedSwitchSuspects": sum(1 for d in filtered if d["rootCauseCode"] in ("shared_switch", "shared_segment")),
+        "isolatedCableSuspects": sum(1 for d in filtered if d["rootCauseCode"] in ("isolated_cable_poe", "intermittent_single")),
+        "totalDropsInWindow": sum(d["offlineDrops"] for d in filtered),
+        "suspectClusterCount": len(clusters_out),
+    }
+
+    return {
+        "ok": True,
+        "windowHours": win_h,
+        "minDrops": min_d,
+        "category": cat_f,
+        "onlySurveillance": bool(only_surveillance),
+        "generatedAt": now_utc.isoformat(),
+        "summary": summary,
+        "suspectClusters": clusters_out[:12],
+        "devices": filtered[:250],
+    }
+
+
+def _csv_safe_cell(val):
+    s = str(val if val is not None else "")
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + s
+    return s
+
+
+@app.get("/api/monitoring/flapping")
+@signed_in
+def get_flapping_devices():
+    profile = session.get("profile") or {}
+    is_adm = bool(session.get("is_admin"))
+    has_net = is_adm or module_access(profile, "network", write=False)
+    has_surv = is_adm or module_access(profile, "surveillance", write=False)
+    only_surv = bool(not has_net and has_surv)
+    try:
+        win_h = int(request.args.get("windowHours") or 24)
+    except Exception:
+        win_h = 24
+    try:
+        min_d = int(request.args.get("minDrops") or 2)
+    except Exception:
+        min_d = 2
+    cat = "surveillance" if only_surv else str(request.args.get("category") or "all")
+    fac = str(request.args.get("factory") or "")
+    dpt = str(request.args.get("dept") or "")
+    q = str(request.args.get("q") or "")
+    with db() as conn:
+        rep = _compute_flapping_report(
+            conn,
+            window_hours=win_h,
+            min_drops=min_d,
+            category=cat,
+            factory=fac,
+            dept=dpt,
+            search=q,
+            only_surveillance=only_surv,
+        )
+    rep["canWrite"] = bool(is_adm or module_access(profile, "network", write=True) or module_access(profile, "surveillance", write=True))
+    return jsonify(rep)
+
+
+@app.get("/api/monitoring/flapping/export.csv")
+@signed_in
+def export_flapping_devices_csv():
+    profile = session.get("profile") or {}
+    is_adm = bool(session.get("is_admin"))
+    has_net = is_adm or module_access(profile, "network", write=False)
+    has_surv = is_adm or module_access(profile, "surveillance", write=False)
+    only_surv = bool(not has_net and has_surv)
+    try:
+        win_h = int(request.args.get("windowHours") or 24)
+    except Exception:
+        win_h = 24
+    try:
+        min_d = int(request.args.get("minDrops") or 2)
+    except Exception:
+        min_d = 2
+    cat = "surveillance" if only_surv else str(request.args.get("category") or "all")
+    fac = str(request.args.get("factory") or "")
+    dpt = str(request.args.get("dept") or "")
+    q = str(request.args.get("q") or "")
+    with db() as conn:
+        rep = _compute_flapping_report(
+            conn,
+            window_hours=win_h,
+            min_drops=min_d,
+            category=cat,
+            factory=fac,
+            dept=dpt,
+            search=q,
+            only_surveillance=only_surv,
+        )
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow([
+        "Device Name", "Asset Tag", "Type", "Subtype", "IP Address", "Factory", "Department",
+        "Upstream Switch (Network Map)", "Current Status", "Offline Drops", "Brief Blips (<=5m)",
+        "Avg Downtime", "Total Downtime", "Uptime %", "Severity", "Co-Dropping Peers",
+        "Root-Cause Diagnosis", "Troubleshooting Hint", "Last Flap (UTC)",
+    ])
+    for d in rep["devices"]:
+        up_sw = (d.get("upstreamSwitch") or {}).get("switchName") or ""
+        peers_txt = ", ".join(f"{p['name']} ({p['coDrops']}x)" for p in (d.get("correlatedPeers") or [])[:4])
+        w.writerow([_csv_safe_cell(v) for v in [
+            d["name"], d["tag"], d["type"], d["subtype"], d["ip"], d["site"], d["dept"],
+            up_sw, d["currentStatus"], d["offlineDrops"], d["shortBlips"],
+            d["avgDowntimeFmt"], d["totalDowntimeFmt"], f"{d['uptimePct']}%", d["severity"],
+            peers_txt, d["rootCauseLabel"], d["rootCauseHint"], d["lastFlapAt"],
+        ]])
+    fname = f"flapping-devices-{win_h}h.csv"
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.post("/api/monitoring/flapping/reset")
+@signed_in
+def reset_flapping_history():
+    body = request.get_json(silent=True) or {}
+    target_key = str(body.get("key") or "").strip().casefold()
+    tag = str(body.get("tag") or "").strip()
+    ip = str(body.get("ip") or "").strip()
+    if not target_key and (tag or ip):
+        target_key = _stability_device_key(tag, ip)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    with db() as conn:
+        doc = _load_stability_log_doc(conn, for_update=True)
+        if target_key:
+            doc["events"] = [e for e in doc["events"] if str(e.get("key") or "").casefold() != target_key]
+            doc["lastOfflineAt"].pop(target_key, None)
+            doc["clearedAt"][target_key] = now_iso
+        else:
+            doc["events"] = []
+            doc["lastOfflineAt"] = {}
+            doc["clearedAt"] = {}
+            doc["clearedAllAt"] = now_iso
+        _save_stability_log_doc(conn, doc)
+    return jsonify(ok=True, clearedKey=target_key or "all", clearedAt=now_iso)
 
 
 init_db()
