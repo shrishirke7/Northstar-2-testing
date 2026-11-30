@@ -2179,6 +2179,7 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
           <button type="button" class="ns-ad-nav-item" data-ad-view="computers" onclick="window.nsAdModule?.setView?.('computers')"><span>💻 Computers</span><b id="nsAdNavComputers">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="alerts" onclick="window.nsAdModule?.setView?.('alerts')"><span>🔒 Locked &amp; Disabled</span><b id="nsAdNavAlerts">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="expiry" onclick="window.nsAdModule?.setView?.('expiry')"><span>⏳ Password Expiry</span><b id="nsAdNavExpiry">0</b></button>
+          <button type="button" class="ns-ad-nav-item" data-ad-view="security" onclick="window.nsAdModule?.setView?.('security')"><span>🛡️ Security &amp; Workstations</span><b id="nsAdNavSecurity">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="gpos" onclick="window.nsAdModule?.setView?.('gpos')"><span>📜 Group Policies</span><b id="nsAdNavGpos">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="roles" onclick="window.nsAdModule?.setView?.('roles')"><span>🎭 Auto Role Rules</span><b id="nsAdNavRoles">0</b></button>
           <button type="button" class="ns-ad-nav-item" data-ad-view="services" onclick="window.nsAdModule?.setView?.('services')"><span>🩺 Samba / AD Services</span><b id="nsAdNavSvc">●</b></button>
@@ -2220,6 +2221,7 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
             <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('add_group')">🛡️ ＋ Group</button>
             <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('remove_group')">➖ Group</button>
             <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('update_dept')">🏢 Dept / Factory</button>
+            <button type="button" class="btn" onclick="window.nsAdModule?.openBulkModal?.('workstations')">🖥️ Workstations</button>
             <button type="button" class="btn" onclick="window.nsAdModule?.runBulkDirect?.('enable')">▶ Enable</button>
             <button type="button" class="btn" onclick="window.nsAdModule?.runBulkDirect?.('disable')">⏸ Disable</button>
             <button type="button" class="btn" onclick="window.nsAdModule?.exportSelectedCsv?.()">📊 Export CSV</button>
@@ -33689,6 +33691,192 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
   </div>
 </div>
 
+<!-- 16. WAVE 16: Deep Allowed Workstations (userWorkstations) Editor Modal -->
+<div class="modal-backdrop" id="nsAdWorkstationsModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdWorkstationsModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:780px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico" style="background:linear-gradient(135deg,#dbeafe,#ede9fe);color:#1d4ed8">🖥️</span>
+        <div>
+          <h2 id="nsAdWsModalTitle">Allowed Workstations (Log On To)</h2>
+          <div class="ns-ad-head-sub" id="nsAdWsModalSub">Controls exactly which domain computers this AD user can sign into (live AD userWorkstations)</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdWorkstationsModal')">×</button>
+    </div>
+    <form id="nsAdWorkstationsForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdWsUserDn" value="">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-ws-mode-row">
+          <label class="ns-ad-ws-mode-card" id="nsAdWsModeAllCard">
+            <input type="radio" name="nsAdWsMode" value="all" onchange="window.nsAdModule?.setWsMode?.('all')">
+            <div><b>🌐 All Domain Computers (Unrestricted)</b><small>User can sign into any workstation in the domain</small></div>
+          </label>
+          <label class="ns-ad-ws-mode-card" id="nsAdWsModeRestrCard">
+            <input type="radio" name="nsAdWsMode" value="restricted" onchange="window.nsAdModule?.setWsMode?.('restricted')">
+            <div><b>🔒 Restrict to Specific Workstations Only</b><small>Blocks logon on every other PC (Zero-Trust Workstation Lock)</small></div>
+          </label>
+        </div>
+
+        <div id="nsAdWsRestrictedPanel" style="margin-top:12px">
+          <!-- Assigned Northstar Assets Quick-Bind Banner -->
+          <div id="nsAdWsAssetBanner" style="margin-bottom:10px"></div>
+
+          <!-- Selected Workstations Chips + Capacity Meter -->
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+            <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">Selected Allowed Workstations</span>
+            <span class="ns-ad-u-meta ns-ad-mono" id="nsAdWsLimitMeter">0 / 64 PCs · 0 / 1024 chars</span>
+          </div>
+          <div id="nsAdWsSelectedChips" class="ns-ad-ws-selected-box"></div>
+
+          <!-- Quick Tools Row: Manual NetBIOS Add + Apply Pool + Clone Teammate -->
+          <div class="ns-ad-grid-3" style="margin-top:10px">
+            <div class="ns-ad-field">
+              <label for="nsAdWsManualInput">Add NetBIOS Hostname Manually</label>
+              <div style="display:flex;gap:5px">
+                <input type="text" id="nsAdWsManualInput" placeholder="e.g. FIN-PC-02" maxlength="40" style="flex:1" onkeydown="if(event.key==='Enter'){event.preventDefault();window.nsAdModule?.addManualWorkstation?.();}">
+                <button type="button" class="btn" style="padding:0 10px" onclick="window.nsAdModule?.addManualWorkstation?.()">＋</button>
+              </div>
+            </div>
+            <div class="ns-ad-field">
+              <label for="nsAdWsPoolApplySel">Quick-Add Workstation Pool</label>
+              <select id="nsAdWsPoolApplySel" onchange="window.nsAdModule?.applyPoolToWsEditor?.(this.value);this.value=''"></select>
+            </div>
+            <div class="ns-ad-field">
+              <label for="nsAdWsCloneUserSel">Clone From Another AD User</label>
+              <select id="nsAdWsCloneUserSel" onchange="window.nsAdModule?.cloneWsFromUser?.(this.value);this.value=''"></select>
+            </div>
+          </div>
+
+          <!-- Searchable AD Computers Multi-Select Picker -->
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;margin-bottom:6px">
+            <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">Domain Computers Picker</span>
+            <input type="text" class="filter-input" id="nsAdWsCompSearch" placeholder="⌕ Filter computers by name, OS, OU, IP..." style="height:29px;font-size:12px;width:240px" oninput="window.nsAdModule?.renderWsComputerPicker?.()">
+          </div>
+          <div id="nsAdWsCompPicker" class="ns-ad-ws-picker-grid"></div>
+        </div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdWorkstationsModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdWsSaveBtn">💾 Save Allowed Workstations to AD</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- 17. WAVE 16: Workstation Pools Manager Modal -->
+<div class="modal-backdrop" id="nsAdWsPoolsModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdWsPoolsModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:620px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">📦</span>
+        <div>
+          <h2>Workstation Policy Pools</h2>
+          <div class="ns-ad-head-sub">Create reusable PC groups (e.g. Accounts Floor PCs, QC Lab Kiosks, IT Jump Hosts) for 1-click user binding</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdWsPoolsModal')">×</button>
+    </div>
+    <div class="ns-ad-modal-body">
+      <form id="nsAdWsPoolForm" autocomplete="off" style="padding:12px;border-radius:12px;border:1px solid #e2e8f0;margin-bottom:14px">
+        <input type="hidden" id="nsAdPoolId" value="">
+        <div class="ns-ad-grid-2">
+          <div class="ns-ad-field"><label for="nsAdPoolName">Pool Name *</label><input type="text" id="nsAdPoolName" required placeholder="e.g. Accounts Floor PCs"></div>
+          <div class="ns-ad-field"><label for="nsAdPoolDesc">Description</label><input type="text" id="nsAdPoolDesc" placeholder="e.g. Tally & ERP workstations"></div>
+        </div>
+        <div class="ns-ad-field" style="margin-top:8px">
+          <label>Select Computers in Pool (or type comma-separated NetBIOS names below)</label>
+          <div id="nsAdPoolCompChips" class="ns-ad-chip-picker" style="max-height:110px;overflow-y:auto"></div>
+        </div>
+        <div class="ns-ad-field" style="margin-top:8px">
+          <label for="nsAdPoolHostsInput">Workstation NetBIOS Names *</label>
+          <input type="text" id="nsAdPoolHostsInput" required placeholder="FIN-PC-01, FIN-PC-02, ACC-WS-03">
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:10px">
+          <button type="button" class="btn" onclick="window.nsAdModule?.resetWsPoolForm?.()">Reset</button>
+          <button type="submit" class="btn primary" id="nsAdPoolSaveBtn">💾 Save Pool</button>
+        </div>
+      </form>
+      <div class="ns-ad-sec-hd">Saved Pools</div>
+      <div id="nsAdWsPoolsList"></div>
+    </div>
+    <div class="ns-ad-modal-foot">
+      <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdWsPoolsModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- 18. WAVE 16: Reverse Computer Access Lookup ("Who Can Log Into This PC?") Modal -->
+<div class="modal-backdrop" id="nsAdCompAccessModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdCompAccessModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:600px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico">💻</span>
+        <div>
+          <h2 id="nsAdCompAccTitle">Computer Access &amp; Asset Link</h2>
+          <div class="ns-ad-head-sub" id="nsAdCompAccSub">Who can sign into this Active Directory computer</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdCompAccessModal')">×</button>
+    </div>
+    <div class="ns-ad-modal-body" id="nsAdCompAccBody"></div>
+    <div class="ns-ad-modal-foot">
+      <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdCompAccessModal')">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- 19. WAVE 16: Logon Hours (7x24 Grid) & Account Expiry Modal -->
+<div class="modal-backdrop" id="nsAdAccessPolicyModal" onclick="if(event.target===this)window.nsAdModule?.closeModal?.('nsAdAccessPolicyModal')">
+  <div class="modal ns-ad-modal-box" style="max-width:790px">
+    <div class="ns-ad-modal-head">
+      <div class="ns-ad-modal-title-wrap">
+        <span class="ns-ad-head-ico" style="background:linear-gradient(135deg,#fef3c7,#ede9fe);color:#b45309">⏰</span>
+        <div>
+          <h2 id="nsAdApModalTitle">Logon Hours &amp; Account Expiry</h2>
+          <div class="ns-ad-head-sub" id="nsAdApModalSub">Configure allowed sign-in shift hours &amp; automatic contractor/temp account expiration in AD</div>
+        </div>
+      </div>
+      <button type="button" class="close" onclick="window.nsAdModule?.closeModal?.('nsAdAccessPolicyModal')">×</button>
+    </div>
+    <form id="nsAdAccessPolicyForm" autocomplete="off" class="ns-ad-modal-form">
+      <input type="hidden" id="nsAdApUserDn" value="">
+      <div class="ns-ad-modal-body">
+        <div class="ns-ad-sec-hd">1. Account Expiration (Interns, Contractors &amp; Temp Staff)</div>
+        <div class="ns-ad-grid-2" style="align-items:end;margin-bottom:14px">
+          <div class="ns-ad-field">
+            <label for="nsAdApExpDate">Account Expires On (Leave blank = Never Expires)</label>
+            <input type="date" id="nsAdApExpDate">
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn" style="height:35px;font-size:11.5px" onclick="window.nsAdModule?.setApExpQuick?.(30)">＋30 Days</button>
+            <button type="button" class="btn" style="height:35px;font-size:11.5px" onclick="window.nsAdModule?.setApExpQuick?.(90)">＋90 Days</button>
+            <button type="button" class="btn" style="height:35px;font-size:11.5px" onclick="window.nsAdModule?.setApExpQuick?.(0)">∞ Never Expires</button>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+          <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">2. Allowed Logon Hours (Local IST · Click cells or pick Shift Preset)</span>
+          <span class="ns-ad-pill info" id="nsAdApHoursSummary">24×7 All Hours</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('all')">🌐 24×7 All Hours</button>
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('office')">🏢 Office (Mon–Sat 08–20)</button>
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('day')">🏭 Day Shift (Mon–Sat 07–19)</button>
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('night')">🌙 Night Shift (Mon–Sat 19–07)</button>
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('weekdays')">📅 Weekdays (Mon–Fri 09–18)</button>
+          <button type="button" class="btn" style="height:28px;padding:0 9px;font-size:11px" onclick="window.nsAdModule?.applyLogonPreset?.('none')">🚫 Clear All</button>
+        </div>
+        <div id="nsAdApHoursGrid" class="ns-ad-lh-grid-wrap"></div>
+      </div>
+      <div class="ns-ad-modal-foot">
+        <button type="button" class="btn" onclick="window.nsAdModule?.closeModal?.('nsAdAccessPolicyModal')">Cancel</button>
+        <button type="submit" class="btn primary" id="nsAdApSaveBtn">💾 Apply Access Policy to AD</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <style id="ns-wave14-ad-css">
 /* WAVE 14.8: ACTIVE DIRECTORY — CLEAN MODERN SAAS LIGHT & DARK UI (ZERO BLINK) */
 #view-ad{padding-bottom:76px}
@@ -33804,25 +33992,25 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
 #view-ad .ns-ad-main-body{min-width:0}
 #view-ad .ns-ad-main-body .table-wrap{max-height:560px;overflow:auto;border:1px solid #eef2f6;border-radius:12px}
 #view-ad .ns-ad-main-body table{border-collapse:collapse;width:100%}
-#view-ad .ns-ad-main-body table thead th{position:sticky;top:0;z-index:2;background:#f8fafc;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.05em;padding:8px 8px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
-#view-ad .ns-ad-main-body table thead th.ns-ad-th-act{text-align:right;width:48px;position:sticky;right:0;z-index:3;background:#f8fafc}
-#view-ad .ns-ad-main-body table tbody td{padding:7.5px 8px;vertical-align:middle;white-space:normal;border-bottom:1px solid #f1f5f9}
+#view-ad .ns-ad-main-body table thead th{position:sticky;top:0;z-index:2;background:#f8fafc;color:#64748b;font-size:10px;font-weight:800;letter-spacing:.05em;padding:7.5px 6px;border-bottom:1px solid #e2e8f0;text-align:left;white-space:nowrap}
+#view-ad .ns-ad-main-body table thead th.ns-ad-th-act{text-align:right;width:44px;position:sticky;right:0;z-index:3;background:#f8fafc}
+#view-ad .ns-ad-main-body table tbody td{padding:7px 6px;vertical-align:middle;white-space:normal;border-bottom:1px solid #f1f5f9}
 #view-ad .ns-ad-main-body table tbody td.ns-ad-td-act{text-align:right;white-space:nowrap;position:sticky;right:0;background:#fff}
 #view-ad .ns-ad-main-body table tbody tr:last-child td{border-bottom:0}
 #view-ad .ns-ad-main-body table tbody tr:hover td{background:#f8fafc}
 #view-ad .ns-ad-main-body table tbody tr:hover td.ns-ad-td-act{background:#f8fafc}
 
 /* User / Group / Computer Rows — Crisp Single-Line-First Layout (ZERO horizontal overflow) */
-#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:7px;min-width:0;max-width:142px}
-#view-ad .ns-ad-avatar{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:10px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
+#view-ad .ns-ad-u-cell{display:flex;align-items:center;gap:6px;min-width:0;max-width:132px}
+#view-ad .ns-ad-avatar{width:25px;height:25px;border-radius:7px;display:inline-flex;align-items:center;justify-content:center;font-weight:800;font-size:9.5px;color:#fff;flex-shrink:0;background:linear-gradient(135deg,#0284c7,#6366f1)}
 #view-ad .ns-ad-avatar.dis{background:linear-gradient(135deg,#64748b,#94a3b8)}
 #view-ad .ns-ad-avatar.lck{background:linear-gradient(135deg,#e11d48,#f97316)}
-#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:12px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:108px}
-#view-ad .ns-ad-u-meta{font-size:10.5px;color:#64748b;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:126px}
-#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:124px}
-#view-ad .ns-ad-dept-inline{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;max-width:152px}
-#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:11.5px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:94px}
-#view-ad .ns-ad-status-inline{display:inline-flex;align-items:center;gap:3.5px;flex-wrap:nowrap;white-space:nowrap}
+#view-ad .ns-ad-u-name{font-weight:700;color:#0f172a;font-size:11.8px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100px}
+#view-ad .ns-ad-u-meta{font-size:10px;color:#64748b;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:114px}
+#view-ad .ns-ad-mono{font-family:ui-monospace,monospace;font-size:10.8px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:114px}
+#view-ad .ns-ad-dept-inline{display:inline-flex;align-items:center;gap:4px;flex-wrap:nowrap;white-space:nowrap;max-width:142px}
+#view-ad .ns-ad-dept-lbl{font-weight:700;color:#1e293b;font-size:11.2px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:86px}
+#view-ad .ns-ad-status-inline{display:inline-flex;align-items:center;gap:3px;flex-wrap:nowrap;white-space:nowrap}
 #view-ad .ns-ad-main-body .ns-ad-pill{padding:2px 6px;font-size:10px}
 #view-ad .ns-ad-row-acts{display:inline-flex;flex-wrap:nowrap;gap:4px;align-items:center;justify-content:flex-end}
 #view-ad .ns-ad-act-btn{border:1px solid #e2e8f0;background:#fff;color:#334155;border-radius:7px;padding:2.5px 6px;font-size:10.5px;font-weight:600;cursor:pointer;white-space:nowrap;display:inline-flex;align-items:center;gap:3px;transition:background .13s,border-color .13s,color .13s}
@@ -33936,17 +34124,18 @@ html[data-theme="dark"] .ns-ad-mem-tab.active{background:#6366f1;color:#fff}
 #view-ad .ns-ad-exp-pill.active{border-color:#4f46e5;background:#eef2ff;color:#312e81}
 #view-ad .ns-ad-exp-pill b{padding:1px 7px;border-radius:999px;font-size:11px;background:#f1f5f9;color:#0f172a}
 #view-ad .ns-ad-exp-pill.active b{background:#4f46e5;color:#fff}
-#view-ad .ns-ad-subtabs{display:inline-flex;gap:4px;padding:4px;border-radius:11px;background:#f1f5f9;border:1px solid #e2e8f0;margin-bottom:12px;flex-wrap:wrap}
-#view-ad .ns-ad-subtab{padding:6px 12px;border-radius:8px;border:0;background:transparent;color:#475569;font-size:12px;font-weight:700;cursor:pointer;transition:all .14s}
+#view-ad .ns-ad-subtabs{display:inline-flex;gap:3px;padding:3.5px;border-radius:11px;background:#f1f5f9;border:1px solid #e2e8f0;margin-bottom:12px;flex-wrap:wrap}
+#view-ad .ns-ad-subtab{padding:5.5px 10px;border-radius:8px;border:0;background:transparent;color:#475569;font-size:11.5px;font-weight:700;cursor:pointer;white-space:nowrap;transition:all .14s}
 #view-ad .ns-ad-subtab.active{background:#fff;color:#3730a3;box-shadow:0 2px 6px rgba(15,23,42,.08)}
 #view-ad .ns-ad-gpo-split{display:grid;grid-template-columns:196px minmax(0,1fr);gap:11px;align-items:start}
 #view-ad .ns-ad-gpo-tree{border:1px solid #e5eaf0;border-radius:12px;padding:10px;background:#fafcff;max-height:480px;overflow-y:auto}
 #view-ad .ns-ad-gpo-box{border:1px solid #e5eaf0;border-radius:12px;padding:14px;background:#fff;min-width:0}
-#view-ad .ns-ad-pol-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:10px;margin-bottom:14px}
-#view-ad .ns-ad-pol-card{padding:13px 14px;border-radius:13px;background:#f8fafc;border:1px solid #e2e8f0}
-#view-ad .ns-ad-pol-card span{display:block;font-size:11px;font-weight:700;color:#64748b}
-#view-ad .ns-ad-pol-card b{display:block;font:800 21px/1.2 Manrope,system-ui,sans-serif;color:#0f172a;margin-top:4px}
-#view-ad .ns-ad-pol-card small{display:block;font-size:11px;color:#64748b;margin-top:2px}
+#view-ad .ns-ad-pol-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:9px;margin-bottom:12px}
+#view-ad .ns-ad-pol-grid.cols-4{grid-template-columns:repeat(4,minmax(0,1fr))}
+#view-ad .ns-ad-pol-card{padding:11px 12px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0}
+#view-ad .ns-ad-pol-card span{display:block;font-size:10px;font-weight:800;color:#64748b;letter-spacing:.03em}
+#view-ad .ns-ad-pol-card b{display:block;font:800 19px/1.2 Manrope,system-ui,sans-serif;color:#0f172a;margin-top:3px}
+#view-ad .ns-ad-pol-card small{display:block;font-size:10.5px;color:#64748b;margin-top:2px;line-height:1.25}
 #view-ad .ns-ad-tpl-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;margin-top:10px}
 #view-ad .ns-ad-tpl-card{padding:12px 13px;border-radius:12px;background:#f8fafc;border:1px solid #e2e8f0;display:flex;flex-direction:column;gap:6px}
 #view-ad .ns-ad-tpl-card code{display:block;font-size:10.5px;padding:7px 8px;border-radius:8px;background:#0f172a;color:#e2e8f0;overflow-x:auto;white-space:pre-wrap;word-break:break-all}
@@ -33973,6 +34162,54 @@ html[data-theme="dark"] .ns-ad-rr-perms-grid,html[data-theme="dark"] .ns-ad-offb
 html[data-theme="dark"] .ns-ad-rr-perm-item{background:#162038;border-color:rgba(148,163,184,.2);color:#e2e8f0}
 html[data-theme="dark"] .ns-ad-rr-perm-item select{background:#0b1220;border-color:rgba(148,163,184,.25);color:#f1f5f9}
 html[data-theme="dark"] .ns-ad-cred-card{background:linear-gradient(135deg,rgba(16,185,129,.16),rgba(14,165,233,.16));border-color:rgba(74,222,128,.35);color:#e2e8f0}
+
+/* WAVE 16: DEEP AD SECURITY, ALLOWED WORKSTATIONS, LOGON HOURS & ASSET SYNC */
+.ns-ad-ws-mode-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.ns-ad-ws-mode-card{display:flex;align-items:flex-start;gap:9px;padding:11px 13px;border-radius:12px;border:1.5px solid #e2e8f0;background:#f8fafc;cursor:pointer;transition:all .15s}
+.ns-ad-ws-mode-card input{width:auto!important;margin-top:3px;flex-shrink:0}
+.ns-ad-ws-mode-card b{display:block;font-size:12.5px;color:#0f172a}
+.ns-ad-ws-mode-card small{display:block;font-size:11px;color:#64748b;margin-top:2px}
+.ns-ad-ws-mode-card.active{border-color:#4f46e5;background:linear-gradient(180deg,#eef2ff,#f0f9ff);box-shadow:0 3px 10px rgba(79,70,229,.12)}
+.ns-ad-ws-selected-box{display:flex;flex-wrap:wrap;gap:6px;padding:10px 12px;min-height:46px;border-radius:11px;border:1.5px dashed #cbd5e1;background:#fafcff;align-items:center}
+.ns-ad-ws-chip{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:8px;font:700 11.5px ui-monospace,monospace;background:#ecfdf5;border:1px solid #86efac;color:#166534}
+.ns-ad-ws-chip.stale{background:#fef2f2;border-color:#fca5a5;color:#b91c1c}
+.ns-ad-ws-chip button{border:0;background:transparent;color:inherit;cursor:pointer;font-size:13px;line-height:1;padding:0 2px;font-weight:800}
+.ns-ad-ws-picker-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:7px;max-height:210px;overflow-y:auto;padding:8px;border:1px solid #e2e8f0;border-radius:11px;background:#f8fafc}
+.ns-ad-ws-pick-card{display:flex;align-items:flex-start;gap:8px;padding:8px 10px;border-radius:9px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;transition:all .14s;text-align:left}
+.ns-ad-ws-pick-card:hover{border-color:#6366f1}
+.ns-ad-ws-pick-card.selected{background:#eef2ff;border-color:#4f46e5;box-shadow:0 2px 6px rgba(79,70,229,.12)}
+.ns-ad-ws-pick-card input{width:auto!important;margin-top:2px;flex-shrink:0}
+.ns-ad-sec-score-banner{display:grid;grid-template-columns:150px minmax(0,1fr);gap:14px;padding:14px 16px;border-radius:14px;background:linear-gradient(135deg,#f8fafc,#eef2ff);border:1px solid #c7d2fe;margin-bottom:14px;align-items:center}
+.ns-ad-score-ring{display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px;border-radius:13px;background:#fff;border:2px solid #4f46e5;text-align:center}
+.ns-ad-score-ring b{font:900 28px/1 Manrope,system-ui,sans-serif;color:#3730a3}
+.ns-ad-score-ring span{font-size:11px;font-weight:800;color:#64748b;margin-top:3px}
+.ns-ad-lh-grid-wrap{overflow-x:auto;border:1px solid #e2e8f0;border-radius:11px;padding:8px 10px;background:#f8fafc}
+.ns-ad-lh-tbl{border-collapse:separate;border-spacing:2px;width:100%;font-size:10px;table-layout:fixed}
+.ns-ad-lh-tbl th,.ns-ad-lh-tbl td{padding:1.5px 1px!important;border:0!important;background:transparent!important}
+.ns-ad-lh-tbl th{font-weight:800;color:#64748b;text-align:center}
+.ns-ad-lh-tbl th:first-child{width:38px;text-align:left}
+.ns-ad-lh-tbl td.day-lbl{font-weight:800;color:#334155;padding:0 4px 0 0!important;white-space:nowrap;cursor:pointer;user-select:none}
+.ns-ad-lh-cell{width:100%;max-width:24px;height:21px;margin:0 auto;border-radius:4px;border:1px solid #cbd5e1;background:#fff;cursor:pointer;transition:background .1s,border-color .1s}
+.ns-ad-lh-cell.on{background:#10b981;border-color:#059669}
+.ns-ad-lh-cell:hover{transform:scale(1.08)}
+.ns-ad-issue-row{display:flex;align-items:flex-start;gap:10px;padding:9px 12px;border-radius:10px;border:1px solid #e2e8f0;background:#fff;margin-bottom:7px;font-size:12px}
+.ns-ad-issue-row.high{border-left:4px solid #e11d48}
+.ns-ad-issue-row.medium{border-left:4px solid #f59e0b}
+.ns-ad-issue-row.low{border-left:4px solid #0284c7}
+html[data-theme="dark"] .ns-ad-ws-mode-card{background:#0d1526;border-color:rgba(148,163,184,.2)}
+html[data-theme="dark"] .ns-ad-ws-mode-card b{color:#f8fafc}
+html[data-theme="dark"] .ns-ad-ws-mode-card.active{background:rgba(99,102,241,.2);border-color:#818cf8}
+html[data-theme="dark"] .ns-ad-ws-selected-box,html[data-theme="dark"] .ns-ad-ws-picker-grid,html[data-theme="dark"] .ns-ad-lh-grid-wrap{background:#0b1220;border-color:rgba(148,163,184,.22);color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-ws-pick-card,html[data-theme="dark"] .ns-ad-issue-row{background:#11192c;border-color:rgba(148,163,184,.22);color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-ws-pick-card.selected{background:rgba(99,102,241,.25);border-color:#818cf8}
+html[data-theme="dark"] .ns-ad-ws-chip{background:rgba(16,185,129,.18);border-color:rgba(52,211,153,.4);color:#6ee7b7}
+html[data-theme="dark"] .ns-ad-ws-chip.stale{background:rgba(239,68,68,.18);border-color:rgba(248,113,113,.4);color:#fca5a5}
+html[data-theme="dark"] .ns-ad-sec-score-banner{background:linear-gradient(135deg,#0f172a,rgba(79,70,229,.22));border-color:rgba(129,140,248,.35)}
+html[data-theme="dark"] .ns-ad-score-ring{background:#0b1220;border-color:#818cf8}
+html[data-theme="dark"] .ns-ad-score-ring b{color:#c7d2fe}
+html[data-theme="dark"] .ns-ad-lh-tbl td.day-lbl{color:#e2e8f0}
+html[data-theme="dark"] .ns-ad-lh-cell{background:#1e293b;border-color:rgba(148,163,184,.28)}
+html[data-theme="dark"] .ns-ad-lh-cell.on{background:#10b981;border-color:#34d399}
 
 /* WAVE 14.8: SIDEBAR LIVE COUNT BADGE POLISH */
 .sidebar .nav .nav-badge{min-width:22px;height:20px;padding:0 7px;font-size:10.5px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;border-radius:999px;margin-left:auto;flex-shrink:0;line-height:1;font-variant-numeric:tabular-nums;color:#fff;transition:background-color .16s ease,color .16s ease,opacity .16s ease}
@@ -34166,6 +34403,16 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     selectedGpoTemplateGuid: '',
     onboardGroupSet: new Set(),
     offboardPreview: null,
+    // Wave 16 state
+    securityData: null,
+    secTab: 'workstations', // workstations | computers | access | audit
+    wsFilter: 'all',
+    staleDays: 60,
+    wsEditorMode: 'all',
+    wsEditorHosts: [],
+    wsEditorUser: null,
+    apGrid: [],
+    apAllHours: true,
   };
 
   const $ = id => document.getElementById(id);
@@ -34316,6 +34563,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     if(state.view === 'expiry') loadPasswordExpiry();
     if(state.view === 'roles') loadRoleRules();
     if(state.view === 'gpos') loadGpos();
+    if(state.view === 'security') loadSecurityOverview();
   }
 
   async function selectDomain(domId){
@@ -34328,6 +34576,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     state.expiryData = null;
     state.roleRulesData = null;
     state.gpoData = null;
+    state.securityData = null;
     state.selectedGpoContainerDn = '';
     syncBulkBar();
     await loadDirectory(domId);
@@ -34427,6 +34676,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     set('nsAdNavComputers', s.computers || 0);
     set('nsAdNavAlerts', (s.lockedUsers || 0) + (s.disabledUsers || 0));
     set('nsAdNavExpiry', s.pwdExpiringSoon || 0);
+    set('nsAdNavSecurity', s.restrictedUsers || s.securityAlerts || 0);
     set('nsAdNavGpos', s.gpos || (state.directory?.gpos || []).length || 0);
     set('nsAdNavRoles', s.roleRulesCount || 0);
     set('nsAdNavAudit', (state.directory?.audit || []).length);
@@ -34594,6 +34844,7 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     if(v === 'expiry') loadPasswordExpiry();
     if(v === 'roles') loadRoleRules();
     if(v === 'gpos') loadGpos();
+    if(v === 'security') loadSecurityOverview();
   }
 
   function selectOu(dn){
@@ -34693,12 +34944,16 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
           expBadge,
           u.passwordNeverExpires ? '<span class="ns-ad-pill info" title="Password never expires">∞</span>' : '',
         ].filter(Boolean).join('');
+        const wsList = Array.isArray(u.allowedWorkstations) ? u.allowedWorkstations : [];
+        const wsPill = wsList.length
+          ? `<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 5px;font-size:10px" title="Allowed Workstations: ${escH(wsList.join(', '))} — click to manage" onclick="window.nsAdModule?.openWorkstationsModal?.('${dnEsc}')">🖥️ ${wsList.length}</button>`
+          : '';
         return `<tr data-ad-user-dn="${escH(u.dn)}">
           ${state.canWrite ? `<td class="ns-ad-chk-col"><input type="checkbox" class="ns-ad-user-chk" value="${escH(u.dn)}" ${isChecked?'checked':''} aria-label="Select ${escH(u.displayName || u.samAccountName)}" onchange="window.nsAdModule?.toggleUserSelect?.('${dnEsc}',this.checked)"></td>` : ''}
           <td><div class="ns-ad-u-cell"><span class="ns-ad-avatar ${avCls}">${escH(inits(u.displayName || u.samAccountName))}</span><div style="min-width:0"><div class="ns-ad-u-name" title="${escH(u.displayName || u.cn)}">${escH(u.displayName || u.cn)}</div>${contactLine ? `<div class="ns-ad-u-meta" title="${escH(contactLine)}">${escH(contactLine)}</div>` : ''}</div></div></td>
           <td><div class="ns-ad-mono" style="font-weight:700;white-space:nowrap">${escH(u.samAccountName)}</div>${u.upn ? `<div class="ns-ad-u-meta ns-ad-mono" title="${escH(u.upn)}">${escH(u.upn)}</div>` : ''}</td>
           <td><div class="ns-ad-dept-inline"><span class="ns-ad-dept-lbl" title="${escH(isInferredDept ? 'Mapped via AD Group / OU' : (effDept || 'No department'))}">${escH(effDept || '—')}</span><span class="ns-ad-pill muted" title="${escH(u.parentDn)}">📁 ${escH(rdnVal(u.parentDn))}</span></div>${roleLine ? `<div class="ns-ad-u-meta" title="${escH(roleLine)}">${escH(roleLine)}</div>` : ''}</td>
-          <td><div class="ns-ad-status-inline">${badges}<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 6px;font-size:10.5px" title="${escH(grpNames.join(', ') || 'No groups — click to manage')}" onclick="window.nsAdModule?.openUserGroupsModal?.('${dnEsc}')">🛡️ ${grpNames.length}</button></div></td>
+          <td><div class="ns-ad-status-inline">${badges}${wsPill}<button type="button" class="ns-ad-act-btn ns-ad-read-allow" style="padding:2px 6px;font-size:10.5px" title="${escH(grpNames.join(', ') || 'No groups — click to manage')}" onclick="window.nsAdModule?.openUserGroupsModal?.('${dnEsc}')">🛡️ ${grpNames.length}</button></div></td>
           ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
             ${u.lockedOut ? `<button type="button" class="ns-ad-act-btn unlock" title="Unlock account" onclick="window.nsAdModule?.unlockUser?.('${dnEsc}')">🔓 Unlock</button>` : ''}
             <button type="button" class="ns-ad-gear-btn" title="Manage user (Edit, Password, Groups, Disable/Enable, Move OU, Offboard, Copy, Delete)" aria-haspopup="true" aria-label="Manage ${escH(u.displayName || u.samAccountName)}" onclick="event.stopPropagation();window.nsAdModule?.openUserActionMenu?.(this,'${dnEsc}')">⚙</button>
@@ -34903,6 +35158,227 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
           <b>No Auto Role Rules created yet</b><br>
           <span style="font-size:12.5px;color:#64748b">Create a rule like <b>IT-Admins ➔ Full IT Write</b> or <b>Finance OU ➔ Helpdesk + Tasks + Valuation</b> so every new AD user automatically receives the right Northstar permissions!</span>
         </div>`}`;
+      return;
+    }
+
+    if(state.view === 'security'){
+      crumb.textContent = 'Deep AD Security, Allowed Workstations & Asset Sync';
+      sub.textContent = `Workstation login locks (userWorkstations), AD Computers ⇄ Asset Inventory sync, Logon Hours & Security Audit · ${syncTag}`;
+      const sd = state.securityData;
+      if(!sd){
+        body.innerHTML = `<div class="empty-state" style="padding:36px 16px;text-align:center">⏳ Loading Active Directory Security &amp; Workstation Analytics...</div>`;
+        return;
+      }
+      const tab = state.secTab || 'workstations';
+      const wsSt = sd.workstationStats || {};
+      const cs = sd.computerSync || {};
+      const acSt = sd.accessStats || {};
+      const aud = sd.securityAudit || {};
+      let tabHtml = '';
+
+      if(tab === 'workstations'){
+        const wf = state.wsFilter || 'all';
+        const wq = String($('nsAdWsSearchFilter')?.value || '').trim().toLowerCase();
+        const allWu = sd.workstationUsers || [];
+        const rows = allWu.filter(u => {
+          if(wf === 'restricted' && !u.isRestricted) return false;
+          if(wf === 'unrestricted' && u.isRestricted) return false;
+          if(wf === 'stale' && !(u.staleHosts||[]).length) return false;
+          if(wf === 'autobind' && !(u.recommendedHosts||[]).length) return false;
+          if(wq){
+            const hay = [u.displayName, u.samAccountName, u.department, ...(u.allowedWorkstations||[]), ...(u.assignedAssets||[]).map(a => a.tag + ' ' + a.name)].join(' ').toLowerCase();
+            if(!hay.includes(wq)) return false;
+          }
+          return true;
+        });
+        const wsPills = [
+          ['all', '👥 All Users', allWu.length],
+          ['restricted', '🔒 Restricted', wsSt.restrictedUsers || 0],
+          ['unrestricted', '🌐 Unrestricted', allWu.filter(x => !x.isRestricted).length],
+          ['stale', '⚠️ Stale / Missing PC', wsSt.staleRefs || 0],
+          ['autobind', '📦 Has Assigned Asset', allWu.filter(x => (x.recommendedHosts||[]).length).length],
+        ];
+        tabHtml = `
+          <div class="ns-ad-pol-grid cols-4" style="margin-bottom:12px">
+            <div class="ns-ad-pol-card"><span>LOCKED TO SPECIFIC PCs</span><b style="color:#4f46e5">${wsSt.restrictedUsers || 0}</b><small>Users with userWorkstations</small></div>
+            <div class="ns-ad-pol-card"><span>UNRESTRICTED (ACTIVE)</span><b>${wsSt.unrestrictedEnabled || 0}</b><small>Can sign in on any domain PC</small></div>
+            <div class="ns-ad-pol-card"><span>AUTO-BINDABLE TO ASSET</span><b style="color:#0284c7">${wsSt.autoBindable || 0}</b><small>Matched with Asset Inventory PC</small></div>
+            <div class="ns-ad-pol-card"><span>STALE / MISSING PC REFS</span><b style="color:${wsSt.staleRefs?'#dc2626':'#059669'}">${wsSt.staleRefs || 0}</b><small>Disabled or deleted AD hosts</small></div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div class="ns-ad-exp-pills" style="margin-bottom:0">${wsPills.map(([k,lbl,cnt]) => `
+              <button type="button" class="ns-ad-exp-pill ${wf===k?'active':''}" onclick="window.nsAdModule?.setWsFilter?.('${k}')">${lbl} <b>${cnt}</b></button>`).join('')}
+            </div>
+            ${state.canWrite ? `<div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button type="button" class="btn" id="nsAdWsPoolsBtn" style="height:31px;padding:0 10px;font-size:11.5px" onclick="window.nsAdModule?.openWsPoolsModal?.()">📦 Pools (${wsSt.poolsCount||0})</button>
+              <button type="button" class="btn primary" id="nsAdAutoBindAllBtn" style="height:31px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.bulkAutoBindWorkstations?.()">⚡ Auto-Bind Users to Assigned Assets</button>
+            </div>` : ''}
+          </div>
+          ${rows.length ? `<div class="table-wrap"><table><thead><tr>
+            <th>USER &amp; DEPT</th><th>ASSIGNED ASSET(S)</th><th>ALLOWED WORKSTATIONS (LOG ON TO)</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:142px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + rows.map(u => {
+            const dnEsc = escH(u.dn).replace(/'/g, "\\'");
+            const aHtml = (u.assignedAssets||[]).length
+              ? u.assignedAssets.map(a => `<span class="ns-ad-pill info" title="${escH(a.name)} (${escH(a.ipAddress||'No IP')})">💻 ${escH(a.tag || a.name)}</span>`).join(' ')
+              : '<span class="ns-ad-u-meta">No PC asset assigned</span>';
+            let wsHtml = '<span class="ns-ad-pill muted">🌐 All Domain Computers</span>';
+            if((u.hostDetails||[]).length){
+              wsHtml = '<div style="display:flex;flex-wrap:wrap;gap:4px">' + u.hostDetails.map(hd => {
+                const isStale = hd.status !== 'active';
+                const hEsc = escH(hd.host).replace(/'/g, "\\'");
+                const tip = isStale
+                  ? (hd.status === 'disabled_in_ad' ? 'Computer is DISABLED in AD — click to inspect/revoke' : 'Hostname NOT FOUND in AD Computers — click to inspect/revoke')
+                  : `${hd.os || 'Active AD Computer'}${hd.ipAddress ? ' · ' + hd.ipAddress : ''} — click to inspect access`;
+                return `<button type="button" class="ns-ad-pill ${isStale?'err':'ok'}" style="border:0;cursor:pointer" title="${escH(tip)}" onclick="window.nsAdModule?.openCompAccessModal?.('${hEsc}')">${isStale?'⚠️':'🖥️'} ${escH(hd.host)}</button>`;
+              }).join('') + '</div>';
+            }
+            const canQuickBind = state.canWrite && (u.recommendedHosts||[]).length > 0;
+            return `<tr>
+              <td><div class="ns-ad-u-name">${escH(u.displayName)}</div><div class="ns-ad-u-meta">${escH(u.samAccountName)}${u.department?' · '+escH(u.department):''}</div></td>
+              <td>${aHtml}</td>
+              <td>${wsHtml}</td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+                ${canQuickBind ? `<button type="button" class="ns-ad-act-btn" title="Bind directly to assigned asset(s): ${escH(u.recommendedHosts.join(', '))}" onclick="window.nsAdModule?.quickBindUserAsset?.('${dnEsc}')">⚡ Bind</button>` : ''}
+                <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openWorkstationsModal?.('${dnEsc}')">🖥️ Edit PCs</button>
+              </div></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:30px">No users match this workstation filter.</div>'}`;
+      } else if(tab === 'computers'){
+        const allC = sd.computers || [];
+        const matched = cs.matched || [];
+        const adOnly = cs.adOnly || [];
+        const staleC = cs.staleComputers || [];
+        const assetOnly = cs.assetOnly || [];
+        tabHtml = `
+          <div class="ns-ad-pol-grid cols-4" style="margin-bottom:12px">
+            <div class="ns-ad-pol-card"><span>MATCHED IN AD &amp; ASSETS</span><b style="color:#059669">${matched.length}</b><small>Linked with live hardware/IP</small></div>
+            <div class="ns-ad-pol-card"><span>IN AD ONLY (NEW PCs)</span><b style="color:#4f46e5">${adOnly.length}</b><small>Ready for 1-click Asset Import</small></div>
+            <div class="ns-ad-pol-card"><span>STALE AD PCs (${sd.staleDays||60}d+)</span><b style="color:${staleC.length?'#dc2626':'#059669'}">${staleC.length}</b><small>No recent domain logon</small></div>
+            <div class="ns-ad-pol-card"><span>UNJOINED ASSET PCs</span><b style="color:#d97706">${assetOnly.length}</b><small>In Assets, not in AD domain</small></div>
+          </div>
+          ${state.canWrite ? `<div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px">
+            ${adOnly.length ? `<button type="button" class="btn primary" id="nsAdImportCompsBtn" style="height:31px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.importComputersToAssets?.([])">➕ Import All Missing AD PCs (${adOnly.length})</button>` : ''}
+            ${matched.length ? `<button type="button" class="btn" style="height:31px;padding:0 11px;font-size:11.5px" onclick="window.nsAdModule?.syncMatchedComputersToAssets?.()">🔄 Sync OS &amp; Hostname to Matched Assets</button>` : ''}
+            ${staleC.length ? `<button type="button" class="btn" style="height:31px;padding:0 11px;font-size:11.5px;color:#dc2626" onclick="window.nsAdModule?.disableStaleObjects?.('computers')">⏸ Disable All Stale PCs (${staleC.length})</button>` : ''}
+          </div>` : ''}
+          <div class="table-wrap" style="margin-bottom:14px"><table><thead><tr>
+            <th>AD COMPUTER &amp; OS</th><th>ASSET INVENTORY MATCH</th><th>WHO CAN LOG IN</th><th>ACTIVITY</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:140px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + allC.map(c => {
+            const nbEsc = escH(c.netbios).replace(/'/g, "\\'");
+            const dnEsc = escH(c.dn).replace(/'/g, "\\'");
+            const astCell = c.asset
+              ? `<span class="ns-ad-pill ok">✅ ${escH(c.asset.tag)}</span> <span class="ns-ad-u-meta">${escH(c.asset.owner || 'Unassigned')}${c.asset.ipAddress?' · '+escH(c.asset.ipAddress):''}</span>`
+              : `<span class="ns-ad-pill warn">🆕 Not in Assets</span>`;
+            const actCell = !c.enabled
+              ? '<span class="ns-ad-pill muted">⏸ Disabled</span>'
+              : (c.inactiveDays != null && c.inactiveDays >= (sd.staleDays||60) && !c.isDc
+                  ? `<span class="ns-ad-pill err">👻 ${c.inactiveDays}d inactive</span>`
+                  : `<span class="ns-ad-pill ok">● Active</span>`);
+            return `<tr>
+              <td><div style="font-weight:700;font-size:12px">💻 ${escH(c.cn)} ${c.isDc?'<span class="ns-ad-pill vio">DC</span>':''}</div><div class="ns-ad-u-meta">${escH(c.os || 'Unknown OS')}</div></td>
+              <td>${astCell}</td>
+              <td><button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openCompAccessModal?.('${nbEsc}')">📌 ${c.explicitUserCount} Pinned · +${c.unrestrictedUserCount} Any</button></td>
+              <td>${actCell}</td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><div class="ns-ad-row-acts">
+                ${!c.asset ? `<button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.importComputersToAssets?.(['${dnEsc}'])">➕ Asset</button>` : ''}
+                <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openCompAccessModal?.('${nbEsc}')">👥 Access</button>
+              </div></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>' +
+          (assetOnly.length ? `<div class="ns-ad-sec-hd">⚠️ Unjoined Northstar Assets (Not Found in This AD Domain — ${assetOnly.length})</div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">${assetOnly.slice(0,24).map(a => `<span class="ns-ad-pill warn" title="${escH(a.type)} · ${escH(a.owner||'Unassigned')} · ${escH(a.ipAddress||'No IP')}">💻 ${escH(a.tag)} · ${escH(a.name)}</span>`).join('')}</div>` : '');
+      } else if(tab === 'access'){
+        const acc = sd.accessControls || [];
+        tabHtml = `
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px">
+            <span class="ns-ad-pill ${acSt.expiredAccounts?'err':'ok'}">🔴 Expired Accounts: <b>${acSt.expiredAccounts||0}</b></span>
+            <span class="ns-ad-pill ${acSt.expiringSoon?'warn':'muted'}">🟡 Expiring ≤ 14d: <b>${acSt.expiringSoon||0}</b></span>
+            <span class="ns-ad-pill info">⏰ Shift-Restricted Logon Hours: <b>${acSt.logonHoursRestricted||0}</b></span>
+          </div>
+          <div class="table-wrap"><table><thead><tr>
+            <th>USER &amp; DEPT</th><th>ACCOUNT EXPIRES</th><th>ALLOWED LOGON HOURS (IST)</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:118px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + acc.map(u => {
+            const dnEsc = escH(u.dn).replace(/'/g, "\\'");
+            let expPill = '<span class="ns-ad-pill muted">∞ Never Expires</span>';
+            if(u.accountExpiryStatus === 'expired') expPill = `<span class="ns-ad-pill err">🔴 Expired (${escH(u.accountExpires)})</span>`;
+            else if(u.accountExpiryStatus === 'expiring_14d') expPill = `<span class="ns-ad-pill warn">🟡 ${escH(u.accountExpires)} (${u.accountExpiryDaysLeft}d left)</span>`;
+            else if(u.accountExpires) expPill = `<span class="ns-ad-pill info">📅 ${escH(u.accountExpires)}</span>`;
+            const lhPill = u.logonHoursRestricted
+              ? `<span class="ns-ad-pill vio">⏰ ${escH(u.logonHoursSummary)}</span>`
+              : `<span class="ns-ad-pill ok">🌐 24×7 All Hours</span>`;
+            return `<tr>
+              <td><div class="ns-ad-u-name">${escH(u.displayName)}</div><div class="ns-ad-u-meta">${escH(u.samAccountName)}${u.department?' · '+escH(u.department):''}</div></td>
+              <td>${expPill}</td>
+              <td>${lhPill}</td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openAccessPolicyModal?.('${dnEsc}')">⏰ Edit Policy</button></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>';
+      } else {
+        const privs = aud.privilegedUsers || [];
+        const stales = aud.staleUsers || [];
+        const issues = aud.hygieneIssues || [];
+        const sc = aud.score ?? 100;
+        const scColor = sc >= 85 ? '#059669' : (sc >= 65 ? '#d97706' : '#dc2626');
+        tabHtml = `
+          <div class="ns-ad-sec-score-banner">
+            <div class="ns-ad-score-ring" style="border-color:${scColor}">
+              <b style="color:${scColor}">${sc}</b>
+              <span>GRADE ${escH(aud.grade || 'A')} · SECURITY SCORE</span>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:8px">
+                <b style="font-size:13.5px">Active Directory Security Posture &amp; Actionable Findings (${issues.length})</b>
+                <div style="display:flex;gap:6px;align-items:center">
+                  <select class="filter-select" style="height:31px;padding:3px 26px 3px 9px;font-size:11.5px;line-height:1.2" onchange="window.nsAdModule?.setStaleDays?.(this.value)">
+                    ${[30,60,90].map(d => `<option value="${d}" ${Number(sd.staleDays||60)===d?'selected':''}>Stale threshold: ${d}d</option>`).join('')}
+                  </select>
+                  <button type="button" class="btn" style="height:31px;padding:0 10px;font-size:11.5px" onclick="window.nsAdModule?.exportSecurityComplianceCsv?.()">📊 Export Compliance CSV</button>
+                </div>
+              </div>
+              ${issues.length ? issues.map(is => `<div class="ns-ad-issue-row ${escH(is.severity)}"><div><b>${escH(is.title)}</b><div class="ns-ad-u-meta" style="white-space:normal">${escH(is.detail)}</div></div></div>`).join('') : '<div class="ns-ad-test-box ok" style="margin:0">✅ Zero critical AD security findings!</div>'}
+            </div>
+          </div>
+
+          <div class="ns-ad-sec-hd">👑 Privileged &amp; Admin Accounts Audit (${privs.length})</div>
+          ${privs.length ? `<div class="table-wrap" style="margin-bottom:14px"><table><thead><tr>
+            <th>ADMIN ACCOUNT</th><th>PRIVILEGE SOURCE</th><th>WORKSTATION LOCK</th><th>SECURITY RISKS</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:120px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + privs.map(p => {
+            const dnEsc = escH(p.dn).replace(/'/g, "\\'");
+            return `<tr>
+              <td><div class="ns-ad-u-name">👑 ${escH(p.displayName)}</div><div class="ns-ad-u-meta ns-ad-mono">${escH(p.samAccountName)}</div></td>
+              <td>${(p.reasons||[]).map(r => `<span class="ns-ad-pill vio">${escH(r)}</span>`).join(' ')}</td>
+              <td>${(p.allowedWorkstations||[]).length ? p.allowedWorkstations.map(h => `<span class="ns-ad-pill ok">🖥️ ${escH(h)}</span>`).join(' ') : '<span class="ns-ad-pill warn">🌐 Unrestricted</span>'}</td>
+              <td>${(p.risks||[]).length ? p.risks.map(r => `<span class="ns-ad-pill err">⚠️ ${escH(r)}</span>`).join(' ') : '<span class="ns-ad-pill ok">✅ Hardened</span>'}</td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openWorkstationsModal?.('${dnEsc}')">🖥️ Lock PCs</button></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:18px;margin-bottom:14px">No privileged accounts found.</div>'}
+
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px">
+            <span class="ns-ad-sec-hd" style="margin:0;border:0;padding:0">👻 Stale / Inactive Enabled Users (${sd.staleDays||60}+ Days · ${stales.length})</span>
+            ${state.canWrite && stales.length ? `<button type="button" class="btn" style="height:29px;padding:0 10px;font-size:11.5px;color:#dc2626" onclick="window.nsAdModule?.disableStaleObjects?.('users')">⏸ Disable All ${stales.length} Stale User(s)</button>` : ''}
+          </div>
+          ${stales.length ? `<div class="table-wrap"><table><thead><tr>
+            <th>USER</th><th>DEPARTMENT</th><th>LAST LOGON</th><th>INACTIVE</th>${state.canWrite ? '<th class="ns-ad-th-act" style="width:120px">ACTIONS</th>' : ''}
+          </tr></thead><tbody>` + stales.map(u => {
+            const dnEsc = escH(u.dn).replace(/'/g, "\\'");
+            return `<tr>
+              <td><div class="ns-ad-u-name">${escH(u.displayName)}</div><div class="ns-ad-u-meta ns-ad-mono">${escH(u.samAccountName)}</div></td>
+              <td>${escH(u.department || '—')}</td>
+              <td class="ns-ad-u-meta">${escH(fmtTime(u.lastLogon))}</td>
+              <td><span class="ns-ad-pill err">👻 ${u.inactiveDays} days</span></td>
+              ${state.canWrite ? `<td class="ns-ad-td-act"><button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.openOffboardModal?.('${dnEsc}')">🚪 Offboard</button></td>` : ''}
+            </tr>`;
+          }).join('') + '</tbody></table></div>' : '<div class="empty-state" style="padding:18px">✅ No stale enabled AD users found!</div>'}`;
+      }
+
+      body.innerHTML = `
+        <div class="ns-ad-subtabs">
+          <button type="button" class="ns-ad-subtab ${tab==='workstations'?'active':''}" data-sec-tab="workstations" onclick="window.nsAdModule?.setSecTab?.('workstations')">🖥️ Allowed Workstations (${wsSt.restrictedUsers||0})</button>
+          <button type="button" class="ns-ad-subtab ${tab==='computers'?'active':''}" data-sec-tab="computers" onclick="window.nsAdModule?.setSecTab?.('computers')">💻 Computers ⇄ Assets (${(sd.computers||[]).length})</button>
+          <button type="button" class="ns-ad-subtab ${tab==='access'?'active':''}" data-sec-tab="access" onclick="window.nsAdModule?.setSecTab?.('access')">⏰ Logon Hours &amp; Expiry</button>
+          <button type="button" class="ns-ad-subtab ${tab==='audit'?'active':''}" data-sec-tab="audit" onclick="window.nsAdModule?.setSecTab?.('audit')">🔍 Security Score (${aud.score ?? 100})</button>
+        </div>
+        ${tabHtml}`;
       return;
     }
 
@@ -36120,6 +36596,8 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openUserModal('${dnEsc}')"><span>✏️</span><span>Edit User Properties</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openPwdModal('${dnEsc}')"><span>🔑</span><span>Reset Password</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openUserGroupsModal('${dnEsc}')"><span>🛡️</span><span>Member Of (Groups)</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openWorkstationsModal('${dnEsc}')"><span>🖥️</span><span>Allowed Workstations (PCs)</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openAccessPolicyModal('${dnEsc}')"><span>⏰</span><span>Logon Hours &amp; Expiry</span></button>
       ${u.lockedOut ? `<button type="button" class="ns-ad-act-menu-item warn" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.unlockUser('${dnEsc}')"><span>🔓</span><span>Unlock Account</span></button>` : ''}
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.toggleUserStatus('${dnEsc}',${u.enabled?'false':'true'})"><span>${u.enabled?'⏸':'▶'}</span><span>${u.enabled?'Disable Account':'Enable Account'}</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openMoveModal('${dnEsc}','user')"><span>📦</span><span>Move to Another OU</span></button>
@@ -36133,12 +36611,15 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     const c = (state.directory?.computers || []).find(x => x.dn === dn);
     if(!c) return;
     const dnEsc = escH(c.dn).replace(/'/g, "\\'");
+    const nbEsc = escH(String(c.cn || c.samAccountName || '').replace(/\$$/,'').toUpperCase()).replace(/'/g, "\\'");
     const isEn = c.enabled !== false;
     const html = `
       <div class="ns-ad-act-menu-hd">
         <b>💻 ${escH(c.cn || c.samAccountName)}</b>
         <small>${escH(c.dnsHostName || c.os || '')}</small>
       </div>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openCompAccessModal('${nbEsc}')"><span>👥</span><span>Who Can Log In (Access)</span></button>
+      <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.importComputersToAssets(['${dnEsc}'])"><span>➕</span><span>Import to Asset Inventory</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.computerAction('${dnEsc}','${isEn?'disable':'enable'}')"><span>${isEn?'⏸':'▶'}</span><span>${isEn?'Disable Computer':'Enable Computer'}</span></button>
       <button type="button" class="ns-ad-act-menu-item" onclick="window.nsAdModule.closeActionMenu();window.nsAdModule.openMoveModal('${dnEsc}','computer')"><span>📦</span><span>Move to Another OU</span></button>
       <div class="ns-ad-act-menu-sep"></div>
@@ -36237,6 +36718,26 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
           <select id="nsAdBulkDept"><option value="">— Do not change —</option>${depts.map(d => `<option value="${escH(d)}">${escH(d)}</option>`).join('')}</select></div>
         <div class="ns-ad-field" style="margin-top:10px"><label for="nsAdBulkOffice">Factory / Office (leave blank to keep existing)</label>
           <select id="nsAdBulkOffice"><option value="">— Do not change —</option>${[...new Set(codes)].map(c => `<option value="${escH(c)}">${escH(c)}</option>`).join('')}</select></div>`;
+    } else if(action === 'workstations'){
+      title.textContent = `Bulk Allowed Workstations (${dns.length} Users)`;
+      const pools = state.securityData?.workstationPools || [];
+      const comps = state.directory?.computers || [];
+      body.innerHTML = `
+        <div class="ns-ad-field"><label for="nsAdBulkWsMode">Action Mode *</label>
+          <select id="nsAdBulkWsMode" onchange="const w=document.getElementById('nsAdBulkWsTargets');if(w)w.style.display=(this.value==='clear'||this.value==='auto_bind_assets')?'none':''">
+            <option value="auto_bind_assets">⚡ Auto-Bind Each User to Their Assigned IT Asset(s)</option>
+            <option value="add">➕ Add Workstations (Keep Existing PCs)</option>
+            <option value="replace">🔒 Replace With Exact Workstations Below</option>
+            <option value="remove">➖ Revoke / Remove Workstations Below</option>
+            <option value="clear">🌐 Clear Restriction (Allow All Domain PCs)</option>
+          </select></div>
+        <div id="nsAdBulkWsTargets" style="display:none;margin-top:10px">
+          ${pools.length ? `<div class="ns-ad-field" style="margin-bottom:9px"><label for="nsAdBulkWsPool">Or Pick Saved Workstation Pool</label>
+            <select id="nsAdBulkWsPool"><option value="">— Manual hostnames below —</option>${pools.map(p => `<option value="${escH(p.id)}">📦 ${escH(p.name)} (${(p.hosts||[]).length} PCs)</option>`).join('')}</select></div>` : ''}
+          <div class="ns-ad-field"><label for="nsAdBulkWsHosts">Workstation NetBIOS Names (comma-separated)</label>
+            <input type="text" id="nsAdBulkWsHosts" placeholder="e.g. FIN-PC-01, DES-WS-04">
+            <small style="color:#64748b;font-size:11px;margin-top:2px">Known domain PCs: ${escH(comps.slice(0,8).map(c => c.cn).join(', ') || 'None')}</small></div>
+        </div>`;
     }
     openModal('nsAdBulkModal');
   }
@@ -36272,6 +36773,21 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     const btn = $('nsAdBulkSaveBtn');
     btn.disabled = true; btn.textContent = '⏳ Applying...';
     try{
+      if(action === 'workstations'){
+        const mode = $('nsAdBulkWsMode')?.value || 'auto_bind_assets';
+        const poolId = $('nsAdBulkWsPool')?.value || '';
+        const hosts = String($('nsAdBulkWsHosts')?.value || '').split(',').map(x => x.trim()).filter(Boolean);
+        const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/workstations/bulk`, {
+          method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({ dns, mode, poolId, hosts })
+        });
+        closeModal('nsAdBulkModal');
+        toast(`🖥️ Bulk Workstations (${mode}): ${res.updated||0} updated` + (res.skipped ? ` (${res.skipped} skipped — no asset matched)` : ''));
+        clearBulkSelection();
+        await loadDirectory(state.activeDomainId);
+        if(state.view === 'security') await loadSecurityOverview();
+        return;
+      }
       const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/bulk`, {
         method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
       });
@@ -36877,6 +37393,537 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     }catch(err){ toast(err.message); }
   });
 
+  /* ============================================================================
+     WAVE 16: DEEP AD SECURITY, ALLOWED WORKSTATIONS, LOGON HOURS & ASSET INTEGRATION
+     ============================================================================ */
+
+  const cleanNetbios = s => String(s || '').trim().replace(/\$$/, '').split('.')[0].replace(/[/\\\[\]:;|=,+*?<>",\s]+/g, '').toUpperCase().slice(0, 15);
+  const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+
+  async function loadSecurityOverview(){
+    if(!state.activeDomainId) return;
+    try{
+      const tz = -new Date().getTimezoneOffset();
+      const tzParam = Number.isFinite(tz) ? tz : 330;
+      state.securityData = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/security/overview?staleDays=${encodeURIComponent(state.staleDays || 60)}&tzOffset=${encodeURIComponent(tzParam)}`);
+      const navB = $('nsAdNavSecurity');
+      const wsSt = state.securityData?.workstationStats || {};
+      if(navB) navB.textContent = wsSt.restrictedUsers || wsSt.staleRefs || 0;
+      if(state.view === 'security') renderMain();
+    }catch(err){ toast('Could not load AD Security overview: ' + err.message); }
+  }
+
+  function setSecTab(t){
+    state.secTab = t || 'workstations';
+    renderMain();
+  }
+  function setWsFilter(f){
+    state.wsFilter = f || 'all';
+    renderMain();
+  }
+  function setStaleDays(days){
+    state.staleDays = Number(days || 60);
+    loadSecurityOverview();
+  }
+
+  /* ---- Deep Allowed Workstations Modal ---- */
+  function _syncWsModalUi(){
+    const isRestr = state.wsEditorMode === 'restricted';
+    $('nsAdWsModeAllCard')?.classList.toggle('active', !isRestr);
+    $('nsAdWsModeRestrCard')?.classList.toggle('active', isRestr);
+    document.querySelectorAll('input[name="nsAdWsMode"]').forEach(r => { r.checked = (r.value === (isRestr ? 'restricted' : 'all')); });
+    const panel = $('nsAdWsRestrictedPanel');
+    if(panel) panel.style.display = isRestr ? '' : 'none';
+    renderWsSelectedChips();
+    renderWsComputerPicker();
+  }
+
+  function renderWsSelectedChips(){
+    const box = $('nsAdWsSelectedChips');
+    const meter = $('nsAdWsLimitMeter');
+    if(!box) return;
+    const hosts = state.wsEditorHosts || [];
+    const joined = hosts.join(',');
+    if(meter) meter.textContent = `${hosts.length} / 64 PCs · ${joined.length} / 1024 chars`;
+    if(!hosts.length){
+      box.innerHTML = '<span class="ns-ad-u-meta">No workstations selected yet — pick domain computers below, bind assigned IT assets, or type a NetBIOS hostname.</span>';
+      return;
+    }
+    const activeNbs = new Set((state.directory?.computers || []).filter(c => c.enabled !== false).map(c => cleanNetbios(c.cn || c.samAccountName)));
+    box.innerHTML = hosts.map(h => {
+      const stale = !activeNbs.has(h);
+      const hEsc = escH(h).replace(/'/g, "\\'");
+      return `<span class="ns-ad-ws-chip ${stale?'stale':''}" title="${stale?'Warning: Not found as an active computer in AD':'Verified Active AD Computer'}">${stale?'⚠️':'🖥️'} ${escH(h)} <button type="button" aria-label="Remove ${escH(h)}" onclick="window.nsAdModule?.removeWsHost?.('${hEsc}')">×</button></span>`;
+    }).join('');
+  }
+
+  function renderWsComputerPicker(){
+    const grid = $('nsAdWsCompPicker');
+    if(!grid) return;
+    const q = String($('nsAdWsCompSearch')?.value || '').trim().toLowerCase();
+    const comps = state.securityData?.computers || (state.directory?.computers || []).map(c => ({
+      ...c, netbios: cleanNetbios(c.cn || c.samAccountName), asset: null, isDc: String(c.parentDn||'').toLowerCase().includes('domain controllers')
+    }));
+    const selSet = new Set(state.wsEditorHosts || []);
+    const filtered = comps.filter(c => !q || [c.cn, c.netbios, c.os, c.parentDn, c.asset?.tag, c.asset?.ipAddress, c.asset?.owner].join(' ').toLowerCase().includes(q));
+    if(!filtered.length){
+      grid.innerHTML = '<div class="ns-ad-u-meta" style="padding:8px">No matching domain computers found. Use manual hostname input above.</div>';
+      return;
+    }
+    grid.innerHTML = filtered.map(c => {
+      const nb = c.netbios || cleanNetbios(c.cn);
+      const isSel = selSet.has(nb);
+      const nbEsc = escH(nb).replace(/'/g, "\\'");
+      return `<label class="ns-ad-ws-pick-card ${isSel?'selected':''}">
+        <input type="checkbox" ${isSel?'checked':''} onchange="window.nsAdModule?.toggleWsHost?.('${nbEsc}',this.checked)">
+        <div style="min-width:0;flex:1">
+          <div style="font-weight:800;font-size:12px;display:flex;align-items:center;gap:4px">💻 ${escH(nb)} ${c.isDc?'<span class="ns-ad-pill vio">DC</span>':''} ${c.enabled===false?'<span class="ns-ad-pill err">Dis</span>':''}</div>
+          <div class="ns-ad-u-meta" style="max-width:none">${escH(c.os || 'Workstation')}</div>
+          ${c.asset ? `<div class="ns-ad-u-meta" style="color:#0284c7;max-width:none">📦 ${escH(c.asset.tag)}${c.asset.ipAddress?' · '+escH(c.asset.ipAddress):''}</div>` : ''}
+        </div>
+      </label>`;
+    }).join('');
+  }
+
+  async function openWorkstationsModal(userDn){
+    if(!state.securityData && state.activeDomainId){
+      await loadSecurityOverview();
+    }
+    const wu = (state.securityData?.workstationUsers || []).find(x => x.dn === userDn)
+      || (state.directory?.users || []).find(x => x.dn === userDn);
+    if(!wu){ toast('AD user not found.'); return; }
+    state.wsEditorUser = wu;
+    state.wsEditorHosts = [...(wu.allowedWorkstations || [])];
+    state.wsEditorMode = state.wsEditorHosts.length ? 'restricted' : 'all';
+    $('nsAdWsUserDn').value = wu.dn;
+    $('nsAdWsModalTitle').textContent = `Allowed Workstations — ${wu.displayName || wu.samAccountName}`;
+    $('nsAdWsModalSub').textContent = `${wu.samAccountName}${wu.department?' · '+wu.department:''} · Live AD userWorkstations attribute`;
+    if($('nsAdWsCompSearch')) $('nsAdWsCompSearch').value = '';
+    if($('nsAdWsManualInput')) $('nsAdWsManualInput').value = '';
+
+    // Assigned Northstar Assets Quick-Bind banner
+    const ab = $('nsAdWsAssetBanner');
+    const rec = wu.recommendedHosts || [];
+    const uAssets = wu.assignedAssets || [];
+    if(ab){
+      if(rec.length){
+        ab.innerHTML = `<div class="ns-ad-test-box ok" style="margin:0;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;padding:9px 12px">
+          <div><b>📦 User's Assigned IT Asset(s):</b> ${uAssets.map(a => `<code>${escH(a.tag||a.name)}</code>`).join(', ')} ➔ Recommended PC(s): <b>${escH(rec.join(', '))}</b></div>
+          <button type="button" class="btn primary" style="height:28px;padding:0 10px;font-size:11.5px" onclick="window.nsAdModule?.bindUserAssignedAssets?.()">⚡ Bind Assigned Asset(s)</button>
+        </div>`;
+      } else {
+        ab.innerHTML = `<div class="ns-ad-u-meta" style="padding:4px 2px">Tip: Assign a Desktop/Laptop to this user in <b>Asset Inventory</b> to enable 1-click Auto-Bind.</div>`;
+      }
+    }
+
+    // Populate Pools & Clone User dropdowns
+    const pSel = $('nsAdWsPoolApplySel');
+    if(pSel){
+      const pools = state.securityData?.workstationPools || [];
+      pSel.innerHTML = '<option value="">— Apply a saved PC Pool —</option>' + pools.map(p => `<option value="${escH(p.id)}">📦 ${escH(p.name)} (${(p.hosts||[]).length} PCs)</option>`).join('');
+    }
+    const cSel = $('nsAdWsCloneUserSel');
+    if(cSel){
+      const restrOthers = (state.securityData?.workstationUsers || []).filter(x => x.dn !== wu.dn && (x.allowedWorkstations||[]).length);
+      cSel.innerHTML = '<option value="">— Copy PCs from colleague —</option>' + restrOthers.map(x => `<option value="${escH(x.dn)}">👤 ${escH(x.displayName)} (${x.allowedWorkstations.length} PCs)</option>`).join('');
+    }
+
+    _syncWsModalUi();
+    openModal('nsAdWorkstationsModal');
+  }
+
+  function setWsMode(mode){
+    state.wsEditorMode = (mode === 'restricted') ? 'restricted' : 'all';
+    _syncWsModalUi();
+  }
+  function toggleWsHost(nb, checked){
+    const clean = cleanNetbios(nb);
+    if(!clean) return;
+    if(checked){
+      if(!state.wsEditorHosts.includes(clean)) state.wsEditorHosts.push(clean);
+    } else {
+      state.wsEditorHosts = state.wsEditorHosts.filter(x => x !== clean);
+    }
+    renderWsSelectedChips();
+    renderWsComputerPicker();
+  }
+  function removeWsHost(nb){
+    state.wsEditorHosts = state.wsEditorHosts.filter(x => x !== nb);
+    renderWsSelectedChips();
+    renderWsComputerPicker();
+  }
+  function addManualWorkstation(){
+    const inp = $('nsAdWsManualInput');
+    const raw = String(inp?.value || '');
+    const parts = raw.split(',').map(cleanNetbios).filter(Boolean);
+    if(!parts.length){ toast('Enter a valid NetBIOS computer name (e.g. FIN-PC-01).'); return; }
+    parts.forEach(h => { if(!state.wsEditorHosts.includes(h) && state.wsEditorHosts.length < 64) state.wsEditorHosts.push(h); });
+    if(inp) inp.value = '';
+    state.wsEditorMode = 'restricted';
+    _syncWsModalUi();
+  }
+  function bindUserAssignedAssets(){
+    const rec = state.wsEditorUser?.recommendedHosts || [];
+    if(!rec.length){ toast('No assigned computer assets found for this user.'); return; }
+    rec.forEach(h => { if(!state.wsEditorHosts.includes(h)) state.wsEditorHosts.push(h); });
+    state.wsEditorMode = 'restricted';
+    _syncWsModalUi();
+    toast(`⚡ Added assigned asset host(s): ${rec.join(', ')}`);
+  }
+  function applyPoolToWsEditor(poolId){
+    if(!poolId) return;
+    const pool = (state.securityData?.workstationPools || []).find(p => p.id === poolId);
+    if(!pool) return;
+    (pool.hosts || []).forEach(h => { if(!state.wsEditorHosts.includes(h)) state.wsEditorHosts.push(h); });
+    state.wsEditorMode = 'restricted';
+    _syncWsModalUi();
+    toast(`📦 Added ${(pool.hosts||[]).length} PC(s) from pool '${pool.name}'`);
+  }
+  function cloneWsFromUser(srcDn){
+    if(!srcDn) return;
+    const src = (state.securityData?.workstationUsers || []).find(x => x.dn === srcDn);
+    if(!src) return;
+    state.wsEditorHosts = [...(src.allowedWorkstations || [])];
+    state.wsEditorMode = state.wsEditorHosts.length ? 'restricted' : 'all';
+    _syncWsModalUi();
+    toast(`📋 Cloned ${state.wsEditorHosts.length} workstation(s) from ${src.displayName}`);
+  }
+
+  $('nsAdWorkstationsForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const dn = $('nsAdWsUserDn').value;
+    const unrestricted = (state.wsEditorMode !== 'restricted');
+    if(!unrestricted && !state.wsEditorHosts.length){
+      toast('Select at least one workstation or switch to All Domain Computers.');
+      return;
+    }
+    const btn = $('nsAdWsSaveBtn');
+    btn.disabled = true; btn.textContent = '⏳ Saving to AD...';
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/workstations`, {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ dn, unrestricted, hosts: unrestricted ? [] : state.wsEditorHosts })
+      });
+      closeModal('nsAdWorkstationsModal');
+      toast(unrestricted ? '🌐 Workstation restriction cleared (All PCs allowed)' : `🔒 Allowed Workstations saved (${state.wsEditorHosts.length} PCs)`);
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast('Save failed: ' + err.message); }
+    finally{ btn.disabled = false; btn.textContent = '💾 Save Allowed Workstations to AD'; }
+  });
+
+  async function quickBindUserAsset(dn){
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/workstations/bulk`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ dns: [dn], mode: 'auto_bind_assets' })
+      });
+      toast(res.updated ? '⚡ User locked to their assigned IT Asset workstation!' : 'No matching computer asset found.');
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function bulkAutoBindWorkstations(){
+    if(!confirm('Auto-bind all enabled AD users who own an IT Asset computer to ONLY log into their assigned PC(s)?')) return;
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/workstations/bulk`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ mode: 'auto_bind_assets' })
+      });
+      toast(`⚡ Auto-bound ${res.updated||0} AD user(s) to their assigned IT Assets (${res.skipped||0} skipped without assigned PC)`);
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  /* ---- Workstation Pools Manager ---- */
+  function _renderPoolChipsAndList(){
+    const chipsHost = $('nsAdPoolCompChips');
+    const curSet = new Set(String($('nsAdPoolHostsInput')?.value || '').split(',').map(cleanNetbios).filter(Boolean));
+    if(chipsHost){
+      const comps = state.directory?.computers || [];
+      chipsHost.innerHTML = comps.length ? comps.map(c => {
+        const nb = cleanNetbios(c.cn || c.samAccountName);
+        const sel = curSet.has(nb);
+        const nbEsc = escH(nb).replace(/'/g, "\\'");
+        return `<label class="ns-ad-chip-opt ${sel?'is-selected':''}"><input type="checkbox" ${sel?'checked':''} onchange="window.nsAdModule?.togglePoolChip?.('${nbEsc}',this.checked)"> 💻 ${escH(nb)}</label>`;
+      }).join('') : '<span class="ns-ad-u-meta">No AD computers synced yet.</span>';
+    }
+    const listHost = $('nsAdWsPoolsList');
+    const pools = state.securityData?.workstationPools || [];
+    if(listHost){
+      listHost.innerHTML = pools.length ? pools.map(p => {
+        const pidEsc = escH(p.id).replace(/'/g, "\\'");
+        return `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 11px;border-radius:10px;border:1px solid #e2e8f0;margin-bottom:7px">
+          <div style="min-width:0">
+            <div style="font-weight:800;font-size:12.5px">📦 ${escH(p.name)} <span class="ns-ad-pill info">${(p.hosts||[]).length} PCs</span></div>
+            <div class="ns-ad-u-meta ns-ad-mono" style="max-width:none">${escH((p.hosts||[]).join(', '))}</div>
+          </div>
+          <div style="display:flex;gap:5px;flex-shrink:0">
+            <button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule?.editWsPool?.('${pidEsc}')">✏️ Edit</button>
+            <button type="button" class="ns-ad-act-btn danger" onclick="window.nsAdModule?.deleteWsPool?.('${pidEsc}')">🗑</button>
+          </div>
+        </div>`;
+      }).join('') : '<div class="empty-state" style="padding:18px">No Workstation Pools saved yet. Create one above!</div>';
+    }
+  }
+  function resetWsPoolForm(){
+    $('nsAdWsPoolForm')?.reset();
+    if($('nsAdPoolId')) $('nsAdPoolId').value = '';
+    _renderPoolChipsAndList();
+  }
+  function togglePoolChip(nb, checked){
+    const inp = $('nsAdPoolHostsInput');
+    const list = String(inp?.value || '').split(',').map(cleanNetbios).filter(Boolean);
+    const next = checked ? (list.includes(nb) ? list : [...list, nb]) : list.filter(x => x !== nb);
+    if(inp) inp.value = next.join(', ');
+    _renderPoolChipsAndList();
+  }
+  function editWsPool(poolId){
+    const p = (state.securityData?.workstationPools || []).find(x => x.id === poolId);
+    if(!p) return;
+    $('nsAdPoolId').value = p.id;
+    $('nsAdPoolName').value = p.name || '';
+    $('nsAdPoolDesc').value = p.description || '';
+    $('nsAdPoolHostsInput').value = (p.hosts || []).join(', ');
+    _renderPoolChipsAndList();
+  }
+  async function openWsPoolsModal(){
+    if(!state.securityData && state.activeDomainId) await loadSecurityOverview();
+    resetWsPoolForm();
+    openModal('nsAdWsPoolsModal');
+  }
+  $('nsAdWsPoolForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const payload = {
+      id: $('nsAdPoolId').value,
+      name: $('nsAdPoolName').value.trim(),
+      description: $('nsAdPoolDesc').value.trim(),
+      hosts: String($('nsAdPoolHostsInput').value || '').split(',').map(cleanNetbios).filter(Boolean),
+    };
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/workstation-pools`, {
+        method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+      });
+      if(state.securityData) state.securityData.workstationPools = res.pools || [];
+      toast('📦 Workstation Pool saved!');
+      resetWsPoolForm();
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  });
+  async function deleteWsPool(poolId){
+    if(!confirm('Delete this Workstation Pool?')) return;
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/workstation-pools/${encodeURIComponent(poolId)}`, { method:'DELETE' });
+      toast('🗑 Workstation Pool deleted');
+      await loadSecurityOverview();
+      _renderPoolChipsAndList();
+    }catch(err){ toast(err.message); }
+  }
+
+  /* ---- Reverse Computer Access Lookup ("Who Can Log Into This PC?") ---- */
+  async function openCompAccessModal(hostName){
+    if(!state.securityData && state.activeDomainId) await loadSecurityOverview();
+    const nb = cleanNetbios(hostName);
+    const comp = (state.securityData?.computers || []).find(c => c.netbios === nb);
+    const explicitUsers = comp ? (comp.explicitUsers || []) : (state.securityData?.workstationUsers || []).filter(u => (u.allowedWorkstations||[]).includes(nb)).map(u => ({
+      dn: u.dn, displayName: u.displayName, samAccountName: u.samAccountName, department: u.department, enabled: u.enabled, totalHosts: (u.allowedWorkstations||[]).length
+    }));
+    const unrestrCnt = state.securityData?.workstationStats?.unrestrictedEnabled || 0;
+    $('nsAdCompAccTitle').textContent = `💻 ${nb} — Login Access & Asset Link`;
+    $('nsAdCompAccSub').textContent = comp ? `${comp.os || 'Domain Computer'} · ${comp.dn}` : `Referenced in AD userWorkstations (Not found in Active Directory Computers!)`;
+    const nbEsc = escH(nb).replace(/'/g, "\\'");
+    const body = $('nsAdCompAccBody');
+    body.innerHTML = `
+      ${!comp ? `<div class="ns-ad-test-box err" style="margin-top:0;margin-bottom:12px">⚠️ <b>Stale / Orphan Workstation:</b> <code>${escH(nb)}</code> does not exist in AD Computers. Users pinned only to this PC may fail to log in.</div>` : ''}
+      ${comp?.asset ? `<div class="ns-ad-test-box ok" style="margin-top:0;margin-bottom:12px">✅ <b>Linked Northstar Asset:</b> <code>${escH(comp.asset.tag)}</code> · Owner: <b>${escH(comp.asset.owner||'Unassigned')}</b> · IP: <code>${escH(comp.asset.ipAddress||'—')}</code></div>` : ''}
+      <div class="ns-ad-sec-hd">📌 Explicitly Pinned Users (${explicitUsers.length})</div>
+      ${explicitUsers.length ? `<div style="display:flex;flex-direction:column;gap:6px;margin-bottom:12px">${explicitUsers.map(u => {
+        const uDnEsc = escH(u.dn).replace(/'/g, "\\'");
+        return `<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border-radius:9px;border:1px solid #e2e8f0">
+          <div><b>${escH(u.displayName)}</b> <span class="ns-ad-u-meta">(${escH(u.samAccountName)}${u.department?' · '+escH(u.department):''}) · ${u.totalHosts} allowed PC(s)</span></div>
+          ${state.canWrite ? `<button type="button" class="ns-ad-act-btn" onclick="window.nsAdModule.closeModal('nsAdCompAccessModal');window.nsAdModule.openWorkstationsModal('${uDnEsc}')">🖥️ Edit PCs</button>` : ''}
+        </div>`;
+      }).join('')}</div>` : '<div class="ns-ad-u-meta" style="margin-bottom:12px">No users are explicitly pinned to this workstation.</div>'}
+      <div style="font-size:12px;color:#64748b;margin-bottom:12px">🌐 Plus <b>${unrestrCnt}</b> active unrestricted AD user(s) who are allowed on all domain computers.</div>
+      ${state.canWrite && explicitUsers.length ? `<button type="button" class="btn primary" style="background:#dc2626!important;border-color:#dc2626!important" id="nsAdRevokeHostBtn" onclick="window.nsAdModule?.revokeHostFromAllUsers?.('${nbEsc}')">🚫 Revoke '${escH(nb)}' From All ${explicitUsers.length} User(s)</button>` : ''}`;
+    openModal('nsAdCompAccessModal');
+  }
+
+  async function revokeHostFromAllUsers(hostName){
+    if(!confirm(`Remove '${hostName}' from EVERY user's Allowed Workstations list in Active Directory?`)) return;
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/workstations/revoke-host`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ hostName, allowUnrestrict: true })
+      });
+      closeModal('nsAdCompAccessModal');
+      toast(`🚫 Revoked '${res.host}' from ${res.updated||0} AD user(s)`);
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  /* ---- Logon Hours (7x24 Grid) & Account Expiry Modal ---- */
+  function _renderLogonHoursGrid(){
+    const host = $('nsAdApHoursGrid');
+    const sumEl = $('nsAdApHoursSummary');
+    if(!host) return;
+    const grid = state.apGrid || Array.from({length:7}, () => Array(24).fill(true));
+    let totalOn = 0;
+    grid.forEach(r => r.forEach(v => { if(v) totalOn++; }));
+    state.apAllHours = (totalOn === 168);
+    if(sumEl) sumEl.textContent = totalOn === 168 ? '24×7 All Hours' : (totalOn === 0 ? 'Blocked (0 hrs/wk)' : `${totalOn} hrs/wk allowed`);
+    host.innerHTML = `<table class="ns-ad-lh-tbl"><thead><tr><th>DAY</th>${Array.from({length:24}, (_,h) => `<th>${String(h).padStart(2,'0')}</th>`).join('')}</tr></thead><tbody>` +
+      grid.map((row, d) => `<tr><td class="day-lbl" title="Click day to toggle entire row" onclick="window.nsAdModule?.toggleLogonDay?.(${d})">${DAY_NAMES[d]}</td>${
+        row.map((on, h) => `<td><div class="ns-ad-lh-cell ${on?'on':''}" title="${DAY_NAMES[d]} ${String(h).padStart(2,'0')}:00–${String((h+1)%24).padStart(2,'0')}:00" onclick="window.nsAdModule?.toggleLogonCell?.(${d},${h})"></div></td>`).join('')
+      }</tr>`).join('') + '</tbody></table>';
+  }
+
+  async function openAccessPolicyModal(userDn){
+    if(!state.securityData && state.activeDomainId) await loadSecurityOverview();
+    const au = (state.securityData?.accessControls || []).find(x => x.dn === userDn)
+      || (state.directory?.users || []).find(x => x.dn === userDn);
+    if(!au){ toast('AD user not found.'); return; }
+    $('nsAdApUserDn').value = au.dn;
+    $('nsAdApModalTitle').textContent = `Logon Hours & Account Expiry — ${au.displayName || au.samAccountName}`;
+    $('nsAdApModalSub').textContent = `${au.samAccountName}${au.department?' · '+au.department:''} · Live AD logonHours & accountExpires`;
+    $('nsAdApExpDate').value = au.accountExpires || '';
+    state.apGrid = Array.isArray(au.logonHoursGrid) && au.logonHoursGrid.length === 7
+      ? au.logonHoursGrid.map(r => r.slice(0,24).map(Boolean))
+      : Array.from({length:7}, () => Array(24).fill(true));
+    _renderLogonHoursGrid();
+    openModal('nsAdAccessPolicyModal');
+  }
+
+  function setApExpQuick(days){
+    const inp = $('nsAdApExpDate');
+    if(!inp) return;
+    if(!days){ inp.value = ''; return; }
+    const d = new Date(Date.now() + days * 86400000);
+    inp.value = d.toISOString().slice(0, 10);
+  }
+  function applyLogonPreset(preset){
+    const g = Array.from({length:7}, () => Array(24).fill(false));
+    if(preset === 'all'){
+      for(let d=0;d<7;d++) for(let h=0;h<24;h++) g[d][h] = true;
+    } else if(preset === 'office'){
+      for(let d=1;d<=6;d++) for(let h=8;h<20;h++) g[d][h] = true;
+    } else if(preset === 'day'){
+      for(let d=1;d<=6;d++) for(let h=7;h<19;h++) g[d][h] = true;
+    } else if(preset === 'night'){
+      for(let d=1;d<=6;d++){ for(let h=19;h<24;h++) g[d][h] = true; for(let h=0;h<7;h++) g[d][h] = true; }
+    } else if(preset === 'weekdays'){
+      for(let d=1;d<=5;d++) for(let h=9;h<18;h++) g[d][h] = true;
+    }
+    state.apGrid = g;
+    _renderLogonHoursGrid();
+  }
+  function toggleLogonCell(d, h){
+    if(!state.apGrid?.[d]) return;
+    state.apGrid[d][h] = !state.apGrid[d][h];
+    _renderLogonHoursGrid();
+  }
+  function toggleLogonDay(d){
+    if(!state.apGrid?.[d]) return;
+    const anyOff = state.apGrid[d].some(v => !v);
+    state.apGrid[d] = Array(24).fill(anyOff);
+    _renderLogonHoursGrid();
+  }
+
+  $('nsAdAccessPolicyForm')?.addEventListener('submit', async e => {
+    e.preventDefault();
+    const dn = $('nsAdApUserDn').value;
+    const tz = -new Date().getTimezoneOffset();
+    const btn = $('nsAdApSaveBtn');
+    btn.disabled = true; btn.textContent = '⏳ Applying...';
+    try{
+      await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/users/access-policy`, {
+        method:'PUT', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({
+          dn,
+          accountExpires: $('nsAdApExpDate').value || '',
+          allHours: state.apAllHours,
+          logonHoursGrid: state.apGrid,
+          tzOffset: Number.isFinite(tz) ? tz : 330,
+        })
+      });
+      closeModal('nsAdAccessPolicyModal');
+      toast('⏰ Access Policy (Logon Hours & Account Expiry) saved to AD!');
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+    finally{ btn.disabled = false; btn.textContent = '💾 Apply Access Policy to AD'; }
+  });
+
+  /* ---- AD Computers <-> Asset Inventory Sync & Stale Cleanup ---- */
+  async function importComputersToAssets(dnsList=[]){
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/computers/import-assets`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ dns: Array.isArray(dnsList) ? dnsList : [] })
+      });
+      toast(`➕ Imported ${res.imported||0} AD computer(s) into Asset Inventory (${res.skipped||0} already tracked)`);
+      window.refreshNorthstarDirectorySilent?.();
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function syncMatchedComputersToAssets(){
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/computers/sync-assets`, { method:'POST' });
+      toast(`🔄 Synced AD OS & hostname metadata to ${res.updated||0} matched asset(s)`);
+      window.refreshNorthstarDirectorySilent?.();
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  async function disableStaleObjects(target){
+    const sd = state.securityData;
+    const list = target === 'computers' ? (sd?.computerSync?.staleComputers || []) : (sd?.securityAudit?.staleUsers || []);
+    const dns = list.map(x => x.dn).filter(Boolean);
+    if(!dns.length){ toast(`No stale ${target} to disable.`); return; }
+    if(!confirm(`Disable ${dns.length} stale AD ${target} (inactive ${sd?.staleDays||60}+ days)?`)) return;
+    try{
+      const res = await api(`/api/ad/domains/${encodeURIComponent(state.activeDomainId)}/security/stale-action`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({ target, dns })
+      });
+      toast(`⏸ Disabled ${res.disabled||0} stale AD ${target}`);
+      await loadDirectory(state.activeDomainId);
+      await loadSecurityOverview();
+    }catch(err){ toast(err.message); }
+  }
+
+  function exportSecurityComplianceCsv(){
+    const sd = state.securityData;
+    if(!sd){ toast('Load Security overview first.'); return; }
+    const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+    const accByDn = new Map((sd.accessControls || []).map(a => [a.dn, a]));
+    const privByDn = new Map((sd.securityAudit?.privilegedUsers || []).map(p => [p.dn, p]));
+    const hdr = ['DisplayName','Username','Department','Status','Privileged','AllowedWorkstations','StaleWorkstations','AssignedAssets','AccountExpires','LogonHours'];
+    const lines = [hdr.join(','), ...(sd.workstationUsers || []).map(u => {
+      const ac = accByDn.get(u.dn) || {};
+      const pr = privByDn.get(u.dn);
+      return [
+        u.displayName, u.samAccountName, u.department, u.enabled ? 'Enabled' : 'Disabled',
+        pr ? (pr.reasons||[]).join('; ') : 'Standard',
+        (u.allowedWorkstations||[]).length ? u.allowedWorkstations.join('; ') : 'ALL COMPUTERS',
+        (u.staleHosts||[]).join('; '),
+        (u.assignedAssets||[]).map(a => a.tag || a.name).join('; '),
+        ac.accountExpires || 'Never',
+        ac.logonHoursSummary || '24x7 All Hours',
+      ].map(escCsv).join(',');
+    })];
+    const blob = new Blob([lines.join('\r\n')], { type:'text/csv;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `ad-security-workstations-audit-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    toast('📊 Exported AD Security & Allowed Workstations Compliance CSV!');
+  }
+
   window.nsAdModule = {
     load, refreshSilent, refreshBadgeOnly, selectDomain, setView, selectOu, toggleOuExpand,
     renderMain, loadServices, filterByDepartment,
@@ -36896,6 +37943,14 @@ html[data-theme="dark"] .ns-ad-ds-row{border-bottom-color:rgba(148,163,184,.12);
     loadPasswordExpiry, setExpiryFilter, saveExpirySettings, sendExpiryRemindersNow, sendSingleExpiryReminder,
     loadGpos, setGpoTab, selectGpoContainer, selectGpoTemplate, copyGpoSnippet,
     openGpoModal, updateGpoFlags, deleteGpo, openGpoLinkModal, manageGpoLink, openPwdPolicyModal,
+    // Wave 16 exports
+    loadSecurityOverview, setSecTab, setWsFilter, setStaleDays,
+    openWorkstationsModal, setWsMode, toggleWsHost, removeWsHost, addManualWorkstation, bindUserAssignedAssets,
+    applyPoolToWsEditor, cloneWsFromUser, renderWsComputerPicker, quickBindUserAsset, bulkAutoBindWorkstations,
+    openWsPoolsModal, resetWsPoolForm, togglePoolChip, editWsPool, deleteWsPool,
+    openCompAccessModal, revokeHostFromAllUsers,
+    openAccessPolicyModal, setApExpQuick, applyLogonPreset, toggleLogonCell, toggleLogonDay,
+    importComputersToAssets, syncMatchedComputersToAssets, disableStaleObjects, exportSecurityComplianceCsv,
     getState: () => state,
   };
 })();

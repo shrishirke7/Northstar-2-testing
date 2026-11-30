@@ -15365,6 +15365,268 @@ def _ad_match_role_rule(au, rules, resolved_dept="", grp_names=None):
     return None
 
 
+# ---- WAVE 16: DEEP AD SECURITY, ALLOWED WORKSTATIONS, LOGON HOURS & ASSET INTEGRATION HELPERS ----
+
+_AD_PRIVILEGED_GROUPS_CF = {
+    "domain admins", "enterprise admins", "schema admins", "administrators",
+    "account operators", "server operators", "backup operators",
+    "group policy creator owners", "dnsadmins", "it-admins", "it admins",
+}
+_AD_NETBIOS_INVALID_RE = re.compile(r'[/\\\[\]:;|=,+*?<>",\s]+')
+
+
+def _ad_clean_netbios_host(name):
+    """Normalizes a hostname/FQDN/computer SAM into a valid 15-char uppercase AD NetBIOS name."""
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    if s.endswith("$"):
+        s = s[:-1]
+    if "." in s:
+        s = s.split(".", 1)[0]
+    s = _AD_NETBIOS_INVALID_RE.sub("", s).strip().upper()
+    return s[:15]
+
+
+def _ad_parse_workstations(raw):
+    """Parses AD userWorkstations (comma-separated NetBIOS names or list) into clean unique list."""
+    if not raw:
+        return []
+    parts = raw if isinstance(raw, (list, tuple, set)) else str(raw).split(",")
+    out = []
+    seen = set()
+    for p in parts:
+        h = _ad_clean_netbios_host(p)
+        if h and h not in seen:
+            seen.add(h)
+            out.append(h)
+        if len(out) >= 64:
+            break
+    return out
+
+
+def _ad_format_workstations(hosts):
+    """Validates & joins allowed workstations to AD userWorkstations string (max 64 hosts / 1024 chars)."""
+    clean = _ad_parse_workstations(hosts)
+    joined = ",".join(clean)
+    if len(joined) > 1024:
+        trimmed = []
+        cur_len = 0
+        for h in clean:
+            add_len = len(h) + (1 if trimmed else 0)
+            if cur_len + add_len > 1024:
+                break
+            trimmed.append(h)
+            cur_len += add_len
+        clean = trimmed
+        joined = ",".join(clean)
+    return clean, joined
+
+
+def _ad_parse_account_expires(raw):
+    """Converts AD accountExpires (FILETIME / datetime / ISO) into YYYY-MM-DD or '' (Never Expires)."""
+    if raw is None or raw == "":
+        return ""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    if isinstance(raw, datetime):
+        if raw.year <= 1601 or raw.year >= 3000:
+            return ""
+        dt = raw if raw.tzinfo else raw.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime("%Y-%m-%d")
+    s = str(raw).strip()
+    if not s or s in ("0", "9223372036854775807", "-1"):
+        return ""
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    iso = _ad_filetime_to_iso(s)
+    if not iso:
+        return ""
+    return iso[:10]
+
+
+def _ad_iso_to_account_expires_filetime(date_str):
+    """Converts ''/'never' -> '0', or 'YYYY-MM-DD' -> end-of-day UTC FILETIME string for AD accountExpires."""
+    s = str(date_str or "").strip()
+    if not s or s.lower() in ("never", "none", "0"):
+        return "0"
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+    if not m:
+        raise ValueError("Account expiry date must be YYYY-MM-DD (or blank for Never Expires).")
+    # End of selected date (23:59:59 UTC) so the user can work through their last day
+    dt = datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 23, 59, 59, tzinfo=timezone.utc)
+    ticks = int((dt - datetime(1601, 1, 1, tzinfo=timezone.utc)).total_seconds() * 10_000_000)
+    return str(max(1, ticks))
+
+
+def _ad_raw_logon_hours_to_bytes(raw):
+    if not raw:
+        return b""
+    if isinstance(raw, list):
+        raw = raw[0] if raw else b""
+    if isinstance(raw, (bytes, bytearray)):
+        return bytes(raw)
+    s = str(raw).strip()
+    if not s:
+        return b""
+    try:
+        dec = base64.b64decode(s)
+        if len(dec) == 21:
+            return dec
+    except Exception:
+        pass
+    try:
+        dec = bytes.fromhex(s)
+        if len(dec) == 21:
+            return dec
+    except Exception:
+        pass
+    return b""
+
+
+def _ad_logon_hours_to_grid(raw_b64_or_bytes, tz_offset_mins=330):
+    """Converts 21-byte UTC AD logonHours bitmap into 7x24 local boolean grid (Sun=0..Sat=6). Empty = all True."""
+    raw = _ad_raw_logon_hours_to_bytes(raw_b64_or_bytes)
+    if len(raw) != 21 or raw == (b"\xff" * 21):
+        return [[True] * 24 for _ in range(7)]
+    shift_hrs = int(round(int(tz_offset_mins or 0) / 60.0))
+    grid = [[False] * 24 for _ in range(7)]
+    for l_day in range(7):
+        for l_hr in range(24):
+            local_idx = l_day * 24 + l_hr
+            utc_idx = (local_idx - shift_hrs) % 168
+            byte_i = utc_idx // 8
+            bit_i = utc_idx % 8
+            grid[l_day][l_hr] = bool((raw[byte_i] >> bit_i) & 1)
+    return grid
+
+
+def _ad_grid_to_logon_hours_bytes(grid_7x24, tz_offset_mins=330):
+    """Converts 7x24 local boolean grid (Sun=0..Sat=6) to AD 21-byte UTC logonHours octet string."""
+    if not isinstance(grid_7x24, list) or len(grid_7x24) != 7:
+        return b"\xff" * 21
+    shift_hrs = int(round(int(tz_offset_mins or 0) / 60.0))
+    buf = bytearray(21)
+    for l_day in range(7):
+        row = grid_7x24[l_day] if isinstance(grid_7x24[l_day], list) else []
+        for l_hr in range(24):
+            allowed = bool(row[l_hr]) if l_hr < len(row) else False
+            if allowed:
+                local_idx = l_day * 24 + l_hr
+                utc_idx = (local_idx - shift_hrs) % 168
+                buf[utc_idx // 8] |= (1 << (utc_idx % 8))
+    return bytes(buf)
+
+
+def _ad_summarize_logon_hours(raw_b64_or_bytes, tz_offset_mins=330):
+    raw = _ad_raw_logon_hours_to_bytes(raw_b64_or_bytes)
+    if len(raw) != 21 or raw == (b"\xff" * 21):
+        return "24×7 All Hours"
+    grid = _ad_logon_hours_to_grid(raw, tz_offset_mins=tz_offset_mins)
+    total = sum(1 for d in grid for h in d if h)
+    if total == 0:
+        return "Blocked (0 hrs/wk)"
+    if total == 168:
+        return "24×7 All Hours"
+    day_names = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+    active_days = [i for i in range(7) if any(grid[i])]
+    # Check if all active days share identical contiguous window
+    first_hrs = [h for h in range(24) if grid[active_days[0]][h]]
+    same_all = all([h for h in range(24) if grid[d][h]] == first_hrs for d in active_days)
+    if same_all and first_hrs:
+        contiguous = (first_hrs[-1] - first_hrs[0] + 1 == len(first_hrs))
+        d_lbl = "Mon–Sat" if active_days == [1, 2, 3, 4, 5, 6] else ("Mon–Fri" if active_days == [1, 2, 3, 4, 5] else ("Daily" if len(active_days) == 7 else ",".join(day_names[i] for i in active_days)))
+        if contiguous:
+            return f"{d_lbl} {first_hrs[0]:02d}:00–{(first_hrs[-1]+1)%24:02d}:00"
+    return f"Restricted ({total} hrs/wk)"
+
+
+def _ad_is_privileged_user(u, grp_by_dn=None):
+    reasons = []
+    if int(u.get("adminCount") or 0) == 1:
+        reasons.append("adminCount=1")
+    for gdn in (u.get("memberOf") or []):
+        gn = _ad_rdn_value(gdn)
+        if gn.casefold() in _AD_PRIVILEGED_GROUPS_CF:
+            reasons.append(gn)
+    return bool(reasons), sorted(set(reasons))
+
+
+def _load_ad_ws_pools_doc(conn, for_update=False):
+    sql = "SELECT value FROM app_state WHERE key='ad_ws_pools'" + (" FOR UPDATE" if for_update else "")
+    row = conn.execute(sql).fetchone()
+    raw = row[0] if row and isinstance(row[0], dict) else {}
+    by_dom = raw.get("byDomain") if isinstance(raw.get("byDomain"), dict) else {}
+    return {"byDomain": by_dom}
+
+
+def _save_ad_ws_pools_doc(conn, doc):
+    conn.execute(
+        "INSERT INTO app_state(key,value) VALUES('ad_ws_pools',%s::jsonb) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()",
+        (json.dumps(doc),),
+    )
+    return doc
+
+
+def _ad_match_computer_to_asset(comp, assets_list):
+    """Matches an AD computer object to a Northstar Asset record by NetBIOS CN, FQDN, name, or tag."""
+    cn_nb = _ad_clean_netbios_host(comp.get("cn") or comp.get("samAccountName") or "")
+    dns_cf = str(comp.get("dnsHostName") or "").strip().casefold()
+    dn_cf = str(comp.get("dn") or "").strip().casefold()
+    for a in (assets_list or []):
+        if not isinstance(a, dict):
+            continue
+        if dn_cf and str(a.get("adDn") or "").strip().casefold() == dn_cf:
+            return a
+        nm_nb = _ad_clean_netbios_host(a.get("name") or "")
+        tag_nb = _ad_clean_netbios_host(a.get("tag") or "")
+        host_nb = _ad_clean_netbios_host(a.get("hostname") or "")
+        if cn_nb and cn_nb in (nm_nb, tag_nb, host_nb):
+            return a
+        if dns_cf and dns_cf in (str(a.get("name") or "").strip().casefold(), str(a.get("hostname") or "").strip().casefold()):
+            return a
+    return None
+
+
+def _ad_find_user_assets_and_hosts(user, assets_list, computers_by_nb):
+    """Finds Northstar Assets assigned to an AD user and derives recommended NetBIOS workstation names."""
+    sam = str(user.get("samAccountName") or "").strip()
+    disp = str(user.get("displayName") or user.get("cn") or "").strip()
+    tokens = {x.casefold() for x in (sam, disp, user.get("upn") or "", user.get("mail") or "") if str(x).strip()}
+    matched_assets = []
+    rec_hosts = []
+    seen_h = set()
+    pc_types = {"desktop", "laptop", "workstation", "computer", "pc", "server", "thin client", "all-in-one"}
+    for a in (assets_list or []):
+        if not isinstance(a, dict):
+            continue
+        owner_cf = str(a.get("owner") or "").strip().casefold()
+        if not owner_cf or owner_cf not in tokens:
+            continue
+        matched_assets.append({
+            "tag": a.get("tag") or "",
+            "name": a.get("name") or "",
+            "type": a.get("type") or "",
+            "site": a.get("site") or "",
+            "ipAddress": a.get("ipAddress") or "",
+            "ipStatus": a.get("ipStatus") or a.get("status") or "",
+        })
+        atype = str(a.get("type") or "").strip().lower()
+        cand = None
+        for raw_c in (a.get("hostname"), a.get("name"), a.get("tag")):
+            nb = _ad_clean_netbios_host(raw_c)
+            if nb and nb in computers_by_nb:
+                cand = nb
+                break
+        if not cand and (not atype or any(k in atype for k in pc_types)):
+            cand = _ad_clean_netbios_host(a.get("hostname") or a.get("name") or a.get("tag"))
+        if cand and cand not in seen_h:
+            seen_h.add(cand)
+            rec_hosts.append(cand)
+    return matched_assets, rec_hosts
+
+
 def _ad_parse_uac(uac_val):
     try:
         n = int(uac_val or _AD_UAC_NORMAL)
@@ -15548,6 +15810,13 @@ def _ad_seed_demo_cache(dom):
     ago_88d = (now_dt - timedelta(days=88)).isoformat(timespec="seconds")
     ago_85d = (now_dt - timedelta(days=85)).isoformat(timespec="seconds")
     ago_40d = (now_dt - timedelta(days=40)).isoformat(timespec="seconds")
+    ago_95d = (now_dt - timedelta(days=95)).isoformat(timespec="seconds")
+    in_10d = (now_dt + timedelta(days=10)).strftime("%Y-%m-%d")
+    office_grid = [[False] * 24 for _ in range(7)]
+    for _d in range(1, 7):
+        for _h in range(8, 20):
+            office_grid[_d][_h] = True
+    office_lh_b64 = base64.b64encode(_ad_grid_to_logon_hours_bytes(office_grid, tz_offset_mins=330)).decode("ascii")
 
     gpo1_guid = "{31B2F340-016D-11D2-945F-00C04FB984F9}"
     gpo2_guid = "{6AC1786C-016F-11D2-945F-00C04FB984F9}"
@@ -15578,11 +15847,11 @@ def _ad_seed_demo_cache(dom):
     u5 = f"CN=Locked Account,OU=Production,OU=Departments,{base}"
 
     users = [
-        {"dn": u1, "cn": "Shree Patil", "displayName": "Shree Patil", "givenName": "Shree", "sn": "Patil", "samAccountName": "shree.patil", "upn": f"shree.patil@{dns}", "mail": f"shree.patil@{dns}", "department": "IT", "title": "IT Head", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10001", "mobile": "+91-98200-10001", "managerDn": "", "description": "Domain Systems Lead", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": True, "uac": 66048, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_it, g_vpn, g_all]},
-        {"dn": u2, "cn": "Rahul Deshmukh", "displayName": "Rahul Deshmukh", "givenName": "Rahul", "sn": "Deshmukh", "samAccountName": "rahul.d", "upn": f"rahul.d@{dns}", "mail": f"rahul.d@{dns}", "department": "IT", "title": "System Engineer", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10002", "mobile": "", "managerDn": u1, "description": "Network & Samba4 Engineer", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_88d, "whenCreated": ago_88d, "memberOf": [g_it, g_all]},
-        {"dn": u3, "cn": "Priya Shah", "displayName": "Priya Shah", "givenName": "Priya", "sn": "Shah", "samAccountName": "priya.shah", "upn": f"priya.shah@{dns}", "mail": f"priya.shah@{dns}", "department": "Finance", "title": "Accounts Manager", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10003", "mobile": "", "managerDn": "", "description": "ERP & Tally Lead", "parentDn": f"OU=Finance,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_85d, "whenCreated": ago_85d, "memberOf": [g_fin, g_vpn, g_all]},
-        {"dn": u4, "cn": "Amit Joshi", "displayName": "Amit Joshi", "givenName": "Amit", "sn": "Joshi", "samAccountName": "amit.joshi", "upn": f"amit.joshi@{dns}", "mail": f"amit.joshi@{dns}", "department": "Production", "title": "Shift Supervisor", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": "", "description": "Plant Floor Lead", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": False, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 514, "lastLogon": ago_40d, "pwdLastSet": ago_40d, "whenCreated": ago_40d, "memberOf": [g_all]},
-        {"dn": u5, "cn": "Locked Account", "displayName": "Nikhil Pawar", "givenName": "Nikhil", "sn": "Pawar", "samAccountName": "nikhil.p", "upn": f"nikhil.p@{dns}", "mail": f"nikhil.p@{dns}", "department": "Production", "title": "QC Operator", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": u4, "description": "Locked after failed sign-ins", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": True, "lockedOut": True, "mustChangePassword": True, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": "", "whenCreated": ago_40d, "memberOf": [g_all]},
+        {"dn": u1, "cn": "Shree Patil", "displayName": "Shree Patil", "givenName": "Shree", "sn": "Patil", "samAccountName": "shree.patil", "upn": f"shree.patil@{dns}", "mail": f"shree.patil@{dns}", "department": "IT", "title": "IT Head", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10001", "mobile": "+91-98200-10001", "managerDn": "", "description": "Domain Systems Lead", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": True, "uac": 66048, "lastLogon": now_iso, "pwdLastSet": now_iso, "whenCreated": now_iso, "memberOf": [g_it, g_vpn, g_all], "allowedWorkstations": [], "accountExpires": "", "logonHoursB64": "", "badPwdCount": 0, "adminCount": 1},
+        {"dn": u2, "cn": "Rahul Deshmukh", "displayName": "Rahul Deshmukh", "givenName": "Rahul", "sn": "Deshmukh", "samAccountName": "rahul.d", "upn": f"rahul.d@{dns}", "mail": f"rahul.d@{dns}", "department": "IT", "title": "System Engineer", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10002", "mobile": "", "managerDn": u1, "description": "Network & Samba4 Engineer", "parentDn": f"OU=IT,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_88d, "whenCreated": ago_88d, "memberOf": [g_it, g_all], "allowedWorkstations": ["DES-WS-04", "OLD-LAPTOP-99"], "accountExpires": "", "logonHoursB64": "", "badPwdCount": 0, "adminCount": 0},
+        {"dn": u3, "cn": "Priya Shah", "displayName": "Priya Shah", "givenName": "Priya", "sn": "Shah", "samAccountName": "priya.shah", "upn": f"priya.shah@{dns}", "mail": f"priya.shah@{dns}", "department": "Finance", "title": "Accounts Manager", "company": "Swarnshilp", "office": "HQ-ARG", "phone": "+91-98200-10003", "mobile": "", "managerDn": "", "description": "ERP & Tally Lead", "parentDn": f"OU=Finance,OU=Departments,{base}", "enabled": True, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 512, "lastLogon": now_iso, "pwdLastSet": ago_85d, "whenCreated": ago_85d, "memberOf": [g_fin, g_vpn, g_all], "allowedWorkstations": ["FIN-PC-01"], "accountExpires": "", "logonHoursB64": office_lh_b64, "badPwdCount": 0, "adminCount": 0},
+        {"dn": u4, "cn": "Amit Joshi", "displayName": "Amit Joshi", "givenName": "Amit", "sn": "Joshi", "samAccountName": "amit.joshi", "upn": f"amit.joshi@{dns}", "mail": f"amit.joshi@{dns}", "department": "Production", "title": "Shift Supervisor", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": "", "description": "Plant Floor Lead", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": False, "lockedOut": False, "mustChangePassword": False, "passwordNeverExpires": False, "uac": 514, "lastLogon": ago_95d, "pwdLastSet": ago_40d, "whenCreated": ago_40d, "memberOf": [g_all], "allowedWorkstations": [], "accountExpires": in_10d, "logonHoursB64": "", "badPwdCount": 0, "adminCount": 0},
+        {"dn": u5, "cn": "Locked Account", "displayName": "Nikhil Pawar", "givenName": "Nikhil", "sn": "Pawar", "samAccountName": "nikhil.p", "upn": f"nikhil.p@{dns}", "mail": f"nikhil.p@{dns}", "department": "Production", "title": "QC Operator", "company": "Swarnshilp", "office": "Unit-ARB", "phone": "", "mobile": "", "managerDn": u4, "description": "Locked after failed sign-ins", "parentDn": f"OU=Production,OU=Departments,{base}", "enabled": True, "lockedOut": True, "mustChangePassword": True, "passwordNeverExpires": False, "uac": 512, "lastLogon": ago_95d, "pwdLastSet": "", "whenCreated": ago_40d, "memberOf": [g_all], "allowedWorkstations": [], "accountExpires": in_10d, "logonHoursB64": office_lh_b64, "badPwdCount": 5, "adminCount": 0},
     ]
     groups = [
         {"dn": g_it, "cn": "IT-Admins", "samAccountName": "IT-Admins", "description": "Full IT Infrastructure Administrators", "mail": f"it-admins@{dns}", "scope": "Global", "category": "Security", "groupType": -2147483646, "parentDn": f"OU=Security Groups,{base}", "members": [u1, u2]},
@@ -15594,6 +15863,7 @@ def _ad_seed_demo_cache(dom):
         {"dn": f"CN=DC01-SAMBA,OU=Domain Controllers,{base}", "cn": "DC01-SAMBA", "samAccountName": "DC01-SAMBA$", "dnsHostName": f"dc01.{dns}", "os": "Ubuntu 24.04 · Samba 4.19 AD DC", "osVersion": "4.19", "parentDn": f"OU=Domain Controllers,{base}", "enabled": True, "lastLogon": now_iso},
         {"dn": f"CN=FIN-PC-01,OU=Workstations,{base}", "cn": "FIN-PC-01", "samAccountName": "FIN-PC-01$", "dnsHostName": f"fin-pc-01.{dns}", "os": "Windows 11 Pro", "osVersion": "10.0 (22631)", "parentDn": f"OU=Workstations,{base}", "enabled": True, "lastLogon": now_iso},
         {"dn": f"CN=DES-WS-04,OU=Workstations,{base}", "cn": "DES-WS-04", "samAccountName": "DES-WS-04$", "dnsHostName": f"des-ws-04.{dns}", "os": "Windows 11 Pro for Workstations", "osVersion": "10.0 (26100)", "parentDn": f"OU=Workstations,{base}", "enabled": True, "lastLogon": now_iso},
+        {"dn": f"CN=OLD-QC-PC,OU=Workstations,{base}", "cn": "OLD-QC-PC", "samAccountName": "OLD-QC-PC$", "dnsHostName": f"old-qc-pc.{dns}", "os": "Windows 10 Pro", "osVersion": "10.0 (19045)", "parentDn": f"OU=Workstations,{base}", "enabled": True, "lastLogon": ago_95d},
     ]
     gpos = [
         {"guid": gpo1_guid, "dn": gpo1_dn, "displayName": "Default Domain Policy", "flags": 0, "statusLabel": "All Enabled", "versionNumber": 65542, "userVersion": 1, "computerVersion": 6, "sysvolPath": f"\\\\{dns}\\sysvol\\{dns}\\Policies\\{gpo1_guid}", "description": "Domain-wide password, Kerberos & account lockout baselines", "whenCreated": ago_88d, "whenChanged": now_iso},
@@ -15968,6 +16238,7 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
                 "physicalDeliveryOfficeName", "telephoneNumber", "mobile", "manager",
                 "description", "userAccountControl", "lockoutTime",
                 "pwdLastSet", "lastLogonTimestamp", "whenCreated", "memberOf",
+                "userWorkstations", "accountExpires", "logonHours", "badPwdCount", "adminCount",
             ]
         else:
             u_attrs = [
@@ -15990,6 +16261,18 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
                 locked = bool(lt_raw and lt_raw not in ("0", "1601-01-01 00:00:00+00:00", "1601-01-01T00:00:00+00:00"))
                 pls_raw = _raw_s(a, "pwdLastSet")
                 must_chg = (pls_raw == "0")
+                ws_list = _ad_parse_workstations(_raw_s(a, "userWorkstations"))
+                acc_exp = _ad_parse_account_expires(_ci_get(a, "accountExpires"))
+                lh_raw = _ad_raw_logon_hours_to_bytes(_ci_get(a, "logonHours"))
+                lh_b64 = base64.b64encode(lh_raw).decode("ascii") if (len(lh_raw) == 21 and lh_raw != b"\xff" * 21) else ""
+                try:
+                    bad_pwd = int(_raw_s(a, "badPwdCount") or 0)
+                except (ValueError, TypeError):
+                    bad_pwd = 0
+                try:
+                    adm_cnt = int(_raw_s(a, "adminCount") or 0)
+                except (ValueError, TypeError):
+                    adm_cnt = 0
             else:
                 ns_lock = _raw_s(a, "nsAccountLock").lower()
                 enabled = ns_lock != "true"
@@ -15998,6 +16281,11 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
                 locked = False
                 must_chg = False
                 pls_raw = ""
+                ws_list = []
+                acc_exp = ""
+                lh_b64 = ""
+                bad_pwd = 0
+                adm_cnt = 0
             cn = _raw_s(a, "cn") or _ad_rdn_value(dn)
             sam = _raw_s(a, "sAMAccountName") or _raw_s(a, "uid") or cn
             dept_val = _raw_s(a, "department") or _raw_s(a, "departmentNumber")
@@ -16017,6 +16305,11 @@ def _ad_live_sync_domain(dom_cfg, bind_password_plain, existing_cache=None):
                 "pwdLastSet": "" if must_chg else _ad_filetime_to_iso(_ci_get(a, "pwdLastSet")),
                 "whenCreated": _ad_filetime_to_iso(_ci_get(a, "whenCreated")),
                 "memberOf": _raw_l(a, "memberOf"),
+                "allowedWorkstations": ws_list,
+                "accountExpires": acc_exp,
+                "logonHoursB64": lh_b64,
+                "badPwdCount": bad_pwd,
+                "adminCount": adm_cnt,
             })
 
         g_attrs = (
@@ -16691,6 +16984,12 @@ def get_ad_domain_directory(dom_id):
         u["pwdExpiresAt"] = p_exp
         u["pwdDaysLeft"] = p_left
         u["pwdExpiryBucket"] = p_bkt
+        u["allowedWorkstations"] = _ad_parse_workstations(u.get("allowedWorkstations"))
+        u["accountExpires"] = _ad_parse_account_expires(u.get("accountExpires"))
+        u["logonHoursSummary"] = _ad_summarize_logon_hours(u.get("logonHoursB64") or "")
+        is_priv, priv_reasons = _ad_is_privileged_user(u)
+        u["isPrivileged"] = is_priv
+        u["privilegedReasons"] = priv_reasons
         users.append(u)
         buckets = all_depts if all_depts else ["Unassigned"]
         for d_name in buckets:
@@ -16713,6 +17012,9 @@ def get_ad_domain_directory(dom_id):
     departments = real_depts + ([unassigned_rec] if unassigned_rec and unassigned_rec["total"] > 0 else [])
 
     pwd_expiring_soon = sum(1 for u in users if u.get("enabled", True) and u.get("pwdExpiryBucket") in ("expired", "critical_3d", "warn_7d"))
+    restricted_users = sum(1 for u in users if u.get("allowedWorkstations"))
+    comp_nb_active = {_ad_clean_netbios_host(c.get("cn") or c.get("samAccountName")) for c in computers if c.get("enabled", True)}
+    stale_ws_users = sum(1 for u in users if any(h not in comp_nb_active for h in (u.get("allowedWorkstations") or [])))
 
     summary = {
         "ous": len(ous),
@@ -16729,6 +17031,9 @@ def get_ad_domain_directory(dom_id):
         "departments": len(real_depts),
         "gpos": len(gpos),
         "roleRulesCount": len(dom_role_rules),
+        "restrictedUsers": restricted_users,
+        "staleWorkstationUsers": stale_ws_users,
+        "securityAlerts": stale_ws_users + sum(1 for u in users if u.get("isPrivileged") and u.get("passwordNeverExpires")),
     }
     all_audit = (a_row[0].get("events") if a_row and isinstance(a_row[0], dict) else [])
     dom_audit = [e for e in all_audit if e.get("domainId") == dom_id][:60]
@@ -19607,6 +19912,843 @@ def update_ad_domain_password_policy(dom_id):
         _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "gpo_pwd_policy"})
 
     return jsonify(ok=True, domainPolicy=new_pol)
+
+
+# ============================================================================
+# WAVE 16: DEEP AD SECURITY, ALLOWED WORKSTATIONS, LOGON HOURS & ASSET INTEGRATION
+# ============================================================================
+
+
+@app.get("/api/ad/domains/<dom_id>/security/overview")
+@signed_in
+def get_ad_security_overview(dom_id):
+    """Unified snapshot for Deep Allowed Workstations, AD Computers <-> Asset Sync, Logon Hours/Expiry, and Security Audit."""
+    stale_days = max(7, min(365, int(request.args.get("staleDays") or 60)))
+    tz_offset = max(-720, min(840, int(request.args.get("tzOffset") or 330)))
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        arow = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+        drow = conn.execute("SELECT value FROM app_state WHERE key='departments'").fetchone()
+        pools_doc = _load_ad_ws_pools_doc(conn)
+
+    assets_list = [a for a in (arow[0] if arow and isinstance(arow[0], list) else []) if isinstance(a, dict)]
+    local_depts = [_ad_dept_row_info(d)["name"] for d in (drow[0] if drow and isinstance(drow[0], list) else []) if _ad_dept_row_info(d)["name"]]
+    ous = list(cache.get("ous") or [])
+    groups = list(cache.get("groups") or [])
+    computers = list(cache.get("computers") or [])
+    raw_users = list(cache.get("users") or [])
+    ctx = _ad_build_dept_resolver_ctx(ous, groups, local_dept_names=local_depts)
+    now_dt = datetime.now(timezone.utc)
+
+    # Index AD computers by NetBIOS name + match Northstar Assets
+    computers_by_nb = {}
+    comp_asset_map = {}
+    matched_asset_tags = set()
+    for c in computers:
+        nb = _ad_clean_netbios_host(c.get("cn") or c.get("samAccountName"))
+        if nb:
+            computers_by_nb[nb] = c
+        ma = _ad_match_computer_to_asset(c, assets_list)
+        if ma:
+            comp_asset_map[nb] = ma
+            if ma.get("tag"):
+                matched_asset_tags.add(str(ma["tag"]).casefold())
+
+    # 1. Deep Allowed Workstations + Access Controls + Security Audit over AD Users
+    ws_users = []
+    access_users = []
+    privileged_users = []
+    stale_users = []
+    host_to_explicit_users = {}
+    unrestricted_enabled_count = 0
+    restricted_count = 0
+    stale_ws_ref_count = 0
+    auto_bindable_count = 0
+    expiring_soon_accounts = 0
+    expired_accounts = 0
+    pne_count = 0
+    bad_pwd_risk_count = 0
+
+    for raw_u in raw_users:
+        if not isinstance(raw_u, dict):
+            continue
+        p_dept, _ = _ad_resolve_user_departments(raw_u, ctx)
+        dept_lbl = str(raw_u.get("department") or p_dept or "").strip()
+        hosts = _ad_parse_workstations(raw_u.get("allowedWorkstations"))
+        is_restr = bool(hosts)
+        if is_restr:
+            restricted_count += 1
+        elif raw_u.get("enabled", True):
+            unrestricted_enabled_count += 1
+
+        valid_hosts = []
+        stale_hosts = []
+        host_details = []
+        for h in hosts:
+            cobj = computers_by_nb.get(h)
+            if cobj and cobj.get("enabled", True):
+                valid_hosts.append(h)
+                st = "active"
+            elif cobj and not cobj.get("enabled", True):
+                stale_hosts.append(h)
+                st = "disabled_in_ad"
+            else:
+                stale_hosts.append(h)
+                st = "missing_in_ad"
+            ma = comp_asset_map.get(h)
+            host_details.append({
+                "host": h,
+                "status": st,
+                "os": cobj.get("os", "") if cobj else "",
+                "assetTag": ma.get("tag", "") if ma else "",
+                "ipAddress": ma.get("ipAddress", "") if ma else "",
+                "ipStatus": (ma.get("ipStatus") or ma.get("status") or "") if ma else "",
+            })
+            host_to_explicit_users.setdefault(h, []).append({
+                "dn": raw_u.get("dn") or "",
+                "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+                "samAccountName": raw_u.get("samAccountName") or "",
+                "department": dept_lbl,
+                "enabled": bool(raw_u.get("enabled", True)),
+                "totalHosts": len(hosts),
+            })
+        if stale_hosts:
+            stale_ws_ref_count += 1
+
+        u_assets, rec_hosts = _ad_find_user_assets_and_hosts(raw_u, assets_list, computers_by_nb)
+        if rec_hosts and (not is_restr or set(rec_hosts) != set(hosts)):
+            auto_bindable_count += 1
+
+        ws_users.append({
+            "dn": raw_u.get("dn") or "",
+            "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+            "samAccountName": raw_u.get("samAccountName") or "",
+            "department": dept_lbl,
+            "enabled": bool(raw_u.get("enabled", True)),
+            "isRestricted": is_restr,
+            "allowedWorkstations": hosts,
+            "hostDetails": host_details,
+            "validHosts": valid_hosts,
+            "staleHosts": stale_hosts,
+            "assignedAssets": u_assets,
+            "recommendedHosts": rec_hosts,
+        })
+
+        # Account Expires & Logon Hours
+        acc_exp = _ad_parse_account_expires(raw_u.get("accountExpires"))
+        acc_exp_status = "never"
+        acc_exp_days = None
+        if acc_exp:
+            try:
+                exp_dt = datetime.strptime(acc_exp, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                acc_exp_days = (exp_dt.date() - now_dt.date()).days
+                if acc_exp_days < 0:
+                    acc_exp_status = "expired"
+                    expired_accounts += 1
+                elif acc_exp_days <= 14:
+                    acc_exp_status = "expiring_14d"
+                    expiring_soon_accounts += 1
+                else:
+                    acc_exp_status = "scheduled"
+            except ValueError:
+                acc_exp_status = "never"
+        lh_b64 = str(raw_u.get("logonHoursB64") or "")
+        lh_summary = _ad_summarize_logon_hours(lh_b64, tz_offset_mins=tz_offset)
+        lh_restricted = bool(lh_b64 and lh_summary != "24×7 All Hours")
+        access_users.append({
+            "dn": raw_u.get("dn") or "",
+            "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+            "samAccountName": raw_u.get("samAccountName") or "",
+            "department": dept_lbl,
+            "enabled": bool(raw_u.get("enabled", True)),
+            "accountExpires": acc_exp,
+            "accountExpiryStatus": acc_exp_status,
+            "accountExpiryDaysLeft": acc_exp_days,
+            "logonHoursB64": lh_b64,
+            "logonHoursSummary": lh_summary,
+            "logonHoursRestricted": lh_restricted,
+            "logonHoursGrid": _ad_logon_hours_to_grid(lh_b64, tz_offset_mins=tz_offset),
+        })
+
+        # Privileged & Stale User Audits
+        is_priv, priv_reasons = _ad_is_privileged_user(raw_u)
+        if raw_u.get("enabled", True) and raw_u.get("passwordNeverExpires"):
+            pne_count += 1
+        bad_pwd = int(raw_u.get("badPwdCount") or 0)
+        if bad_pwd >= 3 or raw_u.get("lockedOut"):
+            bad_pwd_risk_count += 1
+        if is_priv:
+            risks = []
+            if raw_u.get("passwordNeverExpires"):
+                risks.append("Password Never Expires")
+            if not is_restr:
+                risks.append("Unrestricted Workstations")
+            if not lh_restricted:
+                risks.append("24×7 Logon Allowed")
+            privileged_users.append({
+                "dn": raw_u.get("dn") or "",
+                "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+                "samAccountName": raw_u.get("samAccountName") or "",
+                "department": dept_lbl,
+                "enabled": bool(raw_u.get("enabled", True)),
+                "reasons": priv_reasons,
+                "allowedWorkstations": hosts,
+                "passwordNeverExpires": bool(raw_u.get("passwordNeverExpires")),
+                "risks": risks,
+            })
+
+        last_dt = _task_parse_dt(raw_u.get("lastLogon"))
+        inactive_days = max(0, (now_dt - last_dt).days) if last_dt else None
+        if raw_u.get("enabled", True) and (inactive_days is not None and inactive_days >= stale_days):
+            stale_users.append({
+                "dn": raw_u.get("dn") or "",
+                "displayName": raw_u.get("displayName") or raw_u.get("cn") or "",
+                "samAccountName": raw_u.get("samAccountName") or "",
+                "department": dept_lbl,
+                "lastLogon": raw_u.get("lastLogon") or "",
+                "inactiveDays": inactive_days,
+                "allowedWorkstations": hosts,
+            })
+
+    # 2. AD Computers <-> Northstar Asset Inventory Sync + Reverse Login Lookup
+    matched_comps = []
+    ad_only_comps = []
+    stale_comps = []
+    all_comps_enriched = []
+    for c in computers:
+        nb = _ad_clean_netbios_host(c.get("cn") or c.get("samAccountName"))
+        ma = comp_asset_map.get(nb)
+        last_dt = _task_parse_dt(c.get("lastLogon"))
+        inact_d = max(0, (now_dt - last_dt).days) if last_dt else None
+        is_dc = "domain controllers" in str(c.get("parentDn") or "").lower()
+        explicit_u = host_to_explicit_users.get(nb, [])
+        item = {
+            "dn": c.get("dn") or "",
+            "cn": c.get("cn") or "",
+            "netbios": nb,
+            "dnsHostName": c.get("dnsHostName") or "",
+            "os": c.get("os") or "",
+            "osVersion": c.get("osVersion") or "",
+            "parentDn": c.get("parentDn") or "",
+            "enabled": bool(c.get("enabled", True)),
+            "lastLogon": c.get("lastLogon") or "",
+            "inactiveDays": inact_d,
+            "isDc": is_dc,
+            "explicitUsers": explicit_u,
+            "explicitUserCount": len(explicit_u),
+            "unrestrictedUserCount": unrestricted_enabled_count,
+            "asset": {
+                "tag": ma.get("tag") or "",
+                "name": ma.get("name") or "",
+                "owner": ma.get("owner") or "",
+                "site": ma.get("site") or "",
+                "dept": ma.get("dept") or "",
+                "ipAddress": ma.get("ipAddress") or "",
+                "ipStatus": ma.get("ipStatus") or ma.get("status") or "",
+                "os": ma.get("os") or "",
+            } if ma else None,
+        }
+        all_comps_enriched.append(item)
+        if ma:
+            matched_comps.append(item)
+        else:
+            ad_only_comps.append(item)
+        if item["enabled"] and not is_dc and inact_d is not None and inact_d >= stale_days:
+            stale_comps.append(item)
+
+    # Unjoined Northstar PC/Server assets missing in AD
+    pc_asset_types = {"desktop", "laptop", "workstation", "computer", "pc", "server"}
+    asset_only = []
+    for a in assets_list:
+        tag = str(a.get("tag") or "")
+        if tag.casefold() in matched_asset_tags:
+            continue
+        at = str(a.get("type") or "").strip().lower()
+        if any(k in at for k in pc_asset_types):
+            asset_only.append({
+                "tag": tag,
+                "name": a.get("name") or "",
+                "type": a.get("type") or "",
+                "owner": a.get("owner") or "",
+                "site": a.get("site") or "",
+                "dept": a.get("dept") or "",
+                "ipAddress": a.get("ipAddress") or "",
+                "ipStatus": a.get("ipStatus") or a.get("status") or "",
+            })
+
+    # 3. Compute Live AD Security Score (0 - 100)
+    score = 100
+    hygiene_issues = []
+    if stale_ws_ref_count:
+        score -= min(18, stale_ws_ref_count * 6)
+        hygiene_issues.append({"severity": "high", "title": f"{stale_ws_ref_count} user(s) pinned to disabled/missing PCs", "detail": "Clean up stale hostnames in Allowed Workstations to prevent sign-in failures."})
+    if stale_users:
+        score -= min(18, len(stale_users) * 5)
+        hygiene_issues.append({"severity": "high", "title": f"{len(stale_users)} enabled AD user(s) inactive for {stale_days}+ days", "detail": "Disable or offboard dormant accounts to reduce lateral movement risk."})
+    if stale_comps:
+        score -= min(14, len(stale_comps) * 4)
+        hygiene_issues.append({"severity": "medium", "title": f"{len(stale_comps)} enabled AD computer(s) inactive for {stale_days}+ days", "detail": "Disable stale computer accounts so old machine passwords cannot be abused."})
+    priv_pne = sum(1 for p in privileged_users if p["enabled"] and p["passwordNeverExpires"])
+    if priv_pne:
+        score -= min(16, priv_pne * 8)
+        hygiene_issues.append({"severity": "high", "title": f"{priv_pne} privileged admin account(s) set to Password Never Expires", "detail": "Rotate privileged admin passwords regularly or restrict admin accounts to dedicated jump hosts."})
+    if bad_pwd_risk_count:
+        score -= min(12, bad_pwd_risk_count * 4)
+        hygiene_issues.append({"severity": "medium", "title": f"{bad_pwd_risk_count} account(s) with repeated failed sign-ins / lockout", "detail": "Review potential password-spray attempts or cached stale credentials."})
+    if ad_only_comps:
+        score -= min(8, len(ad_only_comps) * 2)
+        hygiene_issues.append({"severity": "low", "title": f"{len(ad_only_comps)} domain-joined PC(s) not yet tracked in Asset Inventory", "detail": "Use 1-Click Import in AD Computers ⇄ Asset Sync to track hardware & IP health."})
+    score = max(20, min(100, score))
+    grade = "A+" if score >= 92 else ("A" if score >= 84 else ("B" if score >= 72 else ("C" if score >= 58 else "D")))
+
+    pools = list((pools_doc.get("byDomain") or {}).get(dom_id) or [])
+    ws_users.sort(key=lambda x: (0 if x["staleHosts"] else (1 if x["isRestricted"] else 2), x["displayName"].casefold()))
+
+    return jsonify(
+        ok=True,
+        staleDays=stale_days,
+        tzOffset=tz_offset,
+        workstationStats={
+            "restrictedUsers": restricted_count,
+            "unrestrictedEnabled": unrestricted_enabled_count,
+            "autoBindable": auto_bindable_count,
+            "staleRefs": stale_ws_ref_count,
+            "poolsCount": len(pools),
+        },
+        workstationUsers=ws_users,
+        workstationPools=pools,
+        computers=all_comps_enriched,
+        computerSync={
+            "matched": matched_comps,
+            "adOnly": ad_only_comps,
+            "assetOnly": asset_only[:200],
+            "staleComputers": stale_comps,
+        },
+        accessControls=access_users,
+        accessStats={
+            "expiredAccounts": expired_accounts,
+            "expiringSoon": expiring_soon_accounts,
+            "logonHoursRestricted": sum(1 for a in access_users if a["logonHoursRestricted"]),
+        },
+        securityAudit={
+            "score": score,
+            "grade": grade,
+            "privilegedUsers": privileged_users,
+            "staleUsers": stale_users,
+            "hygieneIssues": hygiene_issues,
+            "stats": {
+                "privilegedCount": len(privileged_users),
+                "staleUsersCount": len(stale_users),
+                "staleComputersCount": len(stale_comps),
+                "pneCount": pne_count,
+                "badPwdRiskCount": bad_pwd_risk_count,
+            },
+        },
+    )
+
+
+@app.put("/api/ad/domains/<dom_id>/users/workstations")
+@signed_in
+def update_ad_user_workstations(dom_id):
+    """Deep live write-through for AD userWorkstations attribute (comma-separated NetBIOS list or unrestricted empty)."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dn = str(body.get("dn") or "").strip()
+    unrestricted = bool(body.get("unrestricted"))
+    raw_hosts = [] if unrestricted else (body.get("hosts") or [])
+    if not dn:
+        return jsonify(error="User DN is required."), 400
+    clean_hosts, ws_str = _ad_format_workstations(raw_hosts)
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        u_cur = next((u for u in (cache.get("users") or []) if str(u.get("dn") or "") == dn), None)
+        if not u_cur:
+            return jsonify(error="AD user not found."), 404
+        u_name = u_cur.get("displayName") or u_cur.get("samAccountName") or _ad_rdn_value(dn)
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        preset = AD_FLAVOR_PRESETS.get(dom_copy.get("flavor") or "samba4", AD_FLAVOR_PRESETS["samba4"])
+        if preset["schema"] != "ad":
+            return jsonify(error="Allowed Workstations (userWorkstations) is supported on Active Directory (Samba 4 / Microsoft AD / Synology AD)."), 400
+
+        def _do_ws(c, _s):
+            c.modify(dn, {"userWorkstations": [(_LDAP_MOD_REPLACE, [ws_str] if ws_str else [])]})
+            _ad_assert_ldap_ok(c, "update userWorkstations")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_ws)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for u in (cache.get("users") or []):
+            if str(u.get("dn") or "") == dn:
+                u["allowedWorkstations"] = clean_hosts
+                break
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        detail = f"Allowed Workstations set to: {', '.join(clean_hosts)}" if clean_hosts else "Cleared workstation restriction (All domain computers allowed)"
+        _record_ad_audit(conn, dom_id, dom["name"], "user_workstations", dn, u_name, actor, detail)
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "user_workstations"})
+
+    return jsonify(ok=True, dn=dn, allowedWorkstations=clean_hosts, userWorkstationsString=ws_str)
+
+
+@app.post("/api/ad/domains/<dom_id>/users/workstations/bulk")
+@signed_in
+def bulk_ad_user_workstations(dom_id):
+    """Bulk Allowed Workstations: replace, add, remove, clear, or auto_bind_assets (binds each user to their assigned IT Assets!)."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    mode = str(body.get("mode") or "replace").strip().lower()
+    if mode not in ("replace", "add", "remove", "clear", "auto_bind_assets"):
+        return jsonify(error="Invalid bulk workstation mode."), 400
+    dns = [str(x).strip() for x in (body.get("dns") or []) if str(x).strip()][:300]
+    raw_hosts = body.get("hosts") or []
+    pool_id = str(body.get("poolId") or "").strip()
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        users_by_dn = {str(u.get("dn") or ""): dict(u) for u in (cache.get("users") or [])}
+        computers_by_nb = {_ad_clean_netbios_host(c.get("cn") or c.get("samAccountName")): c for c in (cache.get("computers") or [])}
+        arow = conn.execute("SELECT value FROM app_state WHERE key='assets'").fetchone()
+        pools_doc = _load_ad_ws_pools_doc(conn)
+
+    assets_list = [a for a in (arow[0] if arow and isinstance(arow[0], list) else []) if isinstance(a, dict)]
+    if pool_id:
+        pool = next((p for p in ((pools_doc.get("byDomain") or {}).get(dom_id) or []) if p.get("id") == pool_id), None)
+        if not pool:
+            return jsonify(error="Workstation pool not found."), 404
+        raw_hosts = list(pool.get("hosts") or [])
+
+    if mode == "auto_bind_assets" and not dns:
+        dns = [dn for dn, u in users_by_dn.items() if u.get("enabled", True)]
+    if not dns:
+        return jsonify(error="Select at least one AD user."), 400
+
+    input_hosts = _ad_parse_workstations(raw_hosts)
+    if mode in ("replace", "add", "remove") and not input_hosts:
+        return jsonify(error="Choose at least one workstation or pool."), 400
+
+    plan = {}  # dn -> (clean_hosts, ws_str)
+    skipped = 0
+    for dn in dns:
+        u = users_by_dn.get(dn)
+        if not u:
+            continue
+        cur = _ad_parse_workstations(u.get("allowedWorkstations"))
+        if mode == "clear":
+            nxt = []
+        elif mode == "replace":
+            nxt = list(input_hosts)
+        elif mode == "add":
+            nxt = cur + [h for h in input_hosts if h not in cur]
+        elif mode == "remove":
+            rm_set = set(input_hosts)
+            nxt = [h for h in cur if h not in rm_set]
+        elif mode == "auto_bind_assets":
+            _, rec_h = _ad_find_user_assets_and_hosts(u, assets_list, computers_by_nb)
+            if not rec_h:
+                skipped += 1
+                continue
+            nxt = rec_h
+        clean_h, ws_str = _ad_format_workstations(nxt)
+        plan[dn] = (clean_h, ws_str)
+
+    if not plan:
+        return jsonify(ok=True, updated=0, skipped=skipped, failed=0, errors=[], message="No matching user-to-asset workstation bindings found.")
+
+    succeeded = {}
+    errors = []
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_bulk_ws(c, _s):
+            for dn, (cl, ws_s) in plan.items():
+                try:
+                    c.modify(dn, {"userWorkstations": [(_LDAP_MOD_REPLACE, [ws_s] if ws_s else [])]})
+                    _ad_assert_ldap_ok(c, "bulk userWorkstations")
+                    succeeded[dn] = cl
+                except Exception as exc:
+                    errors.append({"dn": dn, "error": str(exc)[:200]})
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_bulk_ws)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        for dn, (cl, _) in plan.items():
+            succeeded[dn] = cl
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for u in (cache.get("users") or []):
+            dn = str(u.get("dn") or "")
+            if dn in succeeded:
+                u["allowedWorkstations"] = succeeded[dn]
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], f"workstations_{mode}", dom["baseDn"], f"{len(succeeded)} users", actor, f"Bulk Allowed Workstations ({mode}) applied to {len(succeeded)} user(s)")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "user_workstations_bulk"})
+
+    return jsonify(ok=True, mode=mode, updated=len(succeeded), skipped=skipped, failed=len(errors), errors=errors[:20])
+
+
+@app.post("/api/ad/domains/<dom_id>/workstations/revoke-host")
+@signed_in
+def revoke_ad_workstation_host(dom_id):
+    """Removes a decommissioned/stolen PC NetBIOS name from EVERY user's userWorkstations list in AD."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    host_nb = _ad_clean_netbios_host(body.get("hostName") or body.get("host") or "")
+    allow_unrestrict = bool(body.get("allowUnrestrict", True))
+    if not host_nb:
+        return jsonify(error="Workstation hostname is required."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        users_snap = [dict(u) for u in (cache.get("users") or [])]
+
+    plan = {}
+    blocked_sole_host = []
+    for u in users_snap:
+        hosts = _ad_parse_workstations(u.get("allowedWorkstations"))
+        if host_nb not in hosts:
+            continue
+        rem = [h for h in hosts if h != host_nb]
+        if not rem and not allow_unrestrict:
+            blocked_sole_host.append(u.get("displayName") or u.get("samAccountName"))
+            continue
+        clean_h, ws_str = _ad_format_workstations(rem)
+        plan[u["dn"]] = (clean_h, ws_str)
+
+    if not plan:
+        return jsonify(ok=True, host=host_nb, updated=0, blockedSoleHost=blocked_sole_host)
+
+    succeeded = {}
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_rev(c, _s):
+            for dn, (cl, ws_s) in plan.items():
+                c.modify(dn, {"userWorkstations": [(_LDAP_MOD_REPLACE, [ws_s] if ws_s else [])]})
+                _ad_assert_ldap_ok(c, f"revoke workstation {host_nb}")
+                succeeded[dn] = cl
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_rev)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        for dn, (cl, _) in plan.items():
+            succeeded[dn] = cl
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for u in (cache.get("users") or []):
+            if u.get("dn") in succeeded:
+                u["allowedWorkstations"] = succeeded[u["dn"]]
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "workstation_revoke", host_nb, host_nb, actor, f"Revoked workstation '{host_nb}' from {len(succeeded)} AD user(s)")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "workstation_revoke"})
+
+    return jsonify(ok=True, host=host_nb, updated=len(succeeded), blockedSoleHost=blocked_sole_host)
+
+
+@app.route("/api/ad/domains/<dom_id>/workstation-pools", methods=["GET", "POST"])
+@signed_in
+def manage_ad_workstation_pools(dom_id):
+    with db() as conn:
+        d_doc, dom, _, _ = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        if request.method == "GET":
+            doc = _load_ad_ws_pools_doc(conn)
+            return jsonify(ok=True, pools=list((doc.get("byDomain") or {}).get(dom_id) or []))
+
+        profile = session.get("profile") or {}
+        actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+        body = request.get_json(silent=True) or {}
+        name = str(body.get("name") or "").strip()[:100]
+        desc = str(body.get("description") or "").strip()[:240]
+        hosts, _ = _ad_format_workstations(body.get("hosts") or [])
+        if not name:
+            return jsonify(error="Pool name is required."), 400
+        if not hosts:
+            return jsonify(error="Add at least one workstation to this pool."), 400
+
+        doc = _load_ad_ws_pools_doc(conn, for_update=True)
+        pools = list((doc.get("byDomain") or {}).get(dom_id) or [])
+        pid = str(body.get("id") or "").strip()
+        now_iso = _ad_now_iso()
+        existing = next((p for p in pools if p.get("id") == pid), None) if pid else None
+        rec = {
+            "id": existing["id"] if existing else ("wsp-" + uuid.uuid4().hex[:8]),
+            "name": name,
+            "description": desc,
+            "hosts": hosts,
+            "updatedAt": now_iso,
+        }
+        if existing:
+            pools = [rec if p.get("id") == rec["id"] else p for p in pools]
+        else:
+            pools.append(rec)
+        doc["byDomain"][dom_id] = pools
+        _save_ad_ws_pools_doc(conn, doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "ws_pool_save", rec["id"], name, actor, f"Saved Workstation Pool '{name}' ({len(hosts)} PCs)")
+        return jsonify(ok=True, pool=rec, pools=pools)
+
+
+@app.delete("/api/ad/domains/<dom_id>/workstation-pools/<pool_id>")
+@signed_in
+def delete_ad_workstation_pool(dom_id, pool_id):
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        d_doc, dom, _, _ = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        doc = _load_ad_ws_pools_doc(conn, for_update=True)
+        pools = list((doc.get("byDomain") or {}).get(dom_id) or [])
+        target = next((p for p in pools if p.get("id") == pool_id), None)
+        if not target:
+            return jsonify(error="Workstation pool not found."), 404
+        doc["byDomain"][dom_id] = [p for p in pools if p.get("id") != pool_id]
+        _save_ad_ws_pools_doc(conn, doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "ws_pool_delete", pool_id, target.get("name") or pool_id, actor, f"Deleted Workstation Pool '{target.get('name')}'")
+    return jsonify(ok=True)
+
+
+@app.put("/api/ad/domains/<dom_id>/users/access-policy")
+@signed_in
+def update_ad_user_access_policy(dom_id):
+    """Live AD write-through for accountExpires (FILETIME) and logonHours (21-byte UTC bitmap)."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dn = str(body.get("dn") or "").strip()
+    if not dn:
+        return jsonify(error="User DN is required."), 400
+
+    acc_exp_in = str(body.get("accountExpires") or "").strip()
+    try:
+        ft_exp = _ad_iso_to_account_expires_filetime(acc_exp_in)
+    except ValueError as ve:
+        return jsonify(error=str(ve)), 400
+    clean_exp = "" if ft_exp == "0" else acc_exp_in[:10]
+
+    tz_offset = max(-720, min(840, int(body.get("tzOffset") or 330)))
+    all_hours = bool(body.get("allHours"))
+    grid = body.get("logonHoursGrid")
+    lh_bytes = (b"\xff" * 21) if (all_hours or not isinstance(grid, list)) else _ad_grid_to_logon_hours_bytes(grid, tz_offset_mins=tz_offset)
+    lh_b64 = "" if lh_bytes == (b"\xff" * 21) else base64.b64encode(lh_bytes).decode("ascii")
+    lh_summary = _ad_summarize_logon_hours(lh_b64, tz_offset_mins=tz_offset)
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        u_cur = next((u for u in (cache.get("users") or []) if str(u.get("dn") or "") == dn), None)
+        if not u_cur:
+            return jsonify(error="AD user not found."), 404
+        u_name = u_cur.get("displayName") or u_cur.get("samAccountName") or _ad_rdn_value(dn)
+
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        def _do_ap(c, _s):
+            mods = {
+                "accountExpires": [(_LDAP_MOD_REPLACE, [ft_exp])],
+                "logonHours": [(_LDAP_MOD_REPLACE, [lh_bytes])],
+            }
+            c.modify(dn, mods)
+            _ad_assert_ldap_ok(c, "update access policy (accountExpires / logonHours)")
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_ap)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for u in (cache.get("users") or []):
+            if str(u.get("dn") or "") == dn:
+                u["accountExpires"] = clean_exp
+                u["logonHoursB64"] = lh_b64
+                break
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], "user_access_policy", dn, u_name, actor, f"Access policy updated · Expiry: {clean_exp or 'Never'} · Hours: {lh_summary}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": "user_access_policy"})
+
+    return jsonify(ok=True, dn=dn, accountExpires=clean_exp, logonHoursB64=lh_b64, logonHoursSummary=lh_summary)
+
+
+@app.post("/api/ad/domains/<dom_id>/computers/import-assets")
+@signed_in
+def import_ad_computers_to_assets(dom_id):
+    """Safely imports AD Domain Computers into Northstar Asset Inventory (strictly additive; never overwrites existing assets)."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    dns_req = {str(x).strip().casefold() for x in (body.get("dns") or []) if str(x).strip()}
+    default_site = str(body.get("site") or "ARG").strip()[:40]
+    default_dept = str(body.get("dept") or "IT").strip()[:80]
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        arow = conn.execute("SELECT value FROM app_state WHERE key='assets' FOR UPDATE").fetchone()
+        alist = list(arow[0] if arow and isinstance(arow[0], list) else [])
+        existing_tags = {str(a.get("tag") or "").casefold() for a in alist if isinstance(a, dict)}
+
+        added = []
+        skipped = 0
+        for c in (cache.get("computers") or []):
+            cdn = str(c.get("dn") or "")
+            if dns_req and cdn.casefold() not in dns_req:
+                continue
+            if _ad_match_computer_to_asset(c, alist):
+                skipped += 1
+                continue
+            nb = _ad_clean_netbios_host(c.get("cn") or c.get("samAccountName")) or "AD-PC"
+            tag = nb
+            suf = 1
+            while tag.casefold() in existing_tags:
+                tag = f"{nb}-{suf}"
+                suf += 1
+            existing_tags.add(tag.casefold())
+            os_str = str(c.get("os") or "")
+            is_srv = ("server" in os_str.lower()) or ("domain controllers" in str(c.get("parentDn") or "").lower()) or ("ubuntu" in os_str.lower() and "dc" in nb.lower())
+            new_asset = {
+                "tag": tag,
+                "name": c.get("cn") or nb,
+                "hostname": c.get("dnsHostName") or nb,
+                "type": "Server" if is_srv else "Desktop",
+                "subtype": "Domain Controller" if "domain controllers" in str(c.get("parentDn") or "").lower() else ("Server" if is_srv else "Workstation"),
+                "os": os_str or "Windows",
+                "site": default_site,
+                "dept": default_dept,
+                "owner": "",
+                "status": "Active" if c.get("enabled", True) else "Retired",
+                "ipAddress": "",
+                "adDn": cdn,
+                "adDomainId": dom_id,
+                "adSynced": True,
+                "notes": f"Imported from Active Directory ({dom['name']} · {c.get('dnsHostName') or nb})",
+            }
+            alist.append(new_asset)
+            added.append(tag)
+
+        if added:
+            conn.execute("INSERT INTO app_state(key,value) VALUES('assets',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(alist),))
+            _record_ad_audit(conn, dom_id, dom["name"], "computer_asset_import", dom["baseDn"], f"{len(added)} PCs", actor, f"Imported {len(added)} AD computer(s) into Northstar Asset Inventory: {', '.join(added[:8])}")
+            _pg_emit_notify(conn, "pulse", {"source": "assets", "action": "ad_import"})
+
+    return jsonify(ok=True, imported=len(added), skipped=skipped, tags=added)
+
+
+@app.post("/api/ad/domains/<dom_id>/computers/sync-assets")
+@signed_in
+def sync_ad_computers_to_matched_assets(dom_id):
+    """Updates OS, hostname & AD DN metadata on already-matched Northstar Assets without touching Owner/Value/IP."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        arow = conn.execute("SELECT value FROM app_state WHERE key='assets' FOR UPDATE").fetchone()
+        alist = list(arow[0] if arow and isinstance(arow[0], list) else [])
+        updated = 0
+        for c in (cache.get("computers") or []):
+            ma = _ad_match_computer_to_asset(c, alist)
+            if not ma:
+                continue
+            if c.get("os"):
+                ma["os"] = c["os"]
+            if c.get("dnsHostName"):
+                ma["hostname"] = c["dnsHostName"]
+            ma["adDn"] = c.get("dn") or ""
+            ma["adDomainId"] = dom_id
+            ma["adSynced"] = True
+            updated += 1
+        if updated:
+            conn.execute("INSERT INTO app_state(key,value) VALUES('assets',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(alist),))
+            _record_ad_audit(conn, dom_id, dom["name"], "computer_asset_sync", dom["baseDn"], f"{updated} assets", actor, f"Synced AD OS & hostname metadata to {updated} matched Asset Inventory record(s)")
+            _pg_emit_notify(conn, "pulse", {"source": "assets", "action": "ad_sync"})
+    return jsonify(ok=True, updated=updated)
+
+
+@app.post("/api/ad/domains/<dom_id>/security/stale-action")
+@signed_in
+def disable_ad_stale_objects(dom_id):
+    """Bulk disable stale AD Users or stale AD Computers detected by Security Audit."""
+    profile = session.get("profile") or {}
+    actor = str(profile.get("name") or profile.get("username") or "Admin")[:120]
+    body = request.get_json(silent=True) or {}
+    target = str(body.get("target") or "users").strip().lower()
+    dns = [str(x).strip() for x in (body.get("dns") or []) if str(x).strip()][:200]
+    if target not in ("users", "computers") or not dns:
+        return jsonify(error="Select stale users or computers to disable."), 400
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=False)
+        if not dom:
+            return jsonify(error="AD domain not found."), 404
+        dom_copy = dict(dom)
+        objs = {str(o.get("dn") or ""): dict(o) for o in (cache.get(target) or [])}
+
+    succeeded = set()
+    if not dom_copy.get("demoMode"):
+        pw_bind = _ad_decrypt_pw(dom_copy.get("encryptedBindPassword"))
+        default_uac = _AD_UAC_NORMAL if target == "users" else 4096
+        def _do_dis(c, _s):
+            for dn in dns:
+                o = objs.get(dn)
+                if not o:
+                    continue
+                new_uac = int(o.get("uac") or default_uac) | _AD_UAC_DISABLED
+                c.modify(dn, {"userAccountControl": [(_LDAP_MOD_REPLACE, [new_uac])]})
+                _ad_assert_ldap_ok(c, f"disable stale {target}")
+                succeeded.add(dn)
+        try:
+            _ad_live_execute(dom_copy, pw_bind, _do_dis)
+        except Exception as exc:
+            return jsonify(error=str(exc)[:400]), 400
+    else:
+        for dn in dns:
+            if dn in objs:
+                succeeded.add(dn)
+
+    with db() as conn:
+        d_doc, dom, c_doc, cache = _ad_get_domain_and_cache(conn, dom_id, for_update=True)
+        for o in (cache.get(target) or []):
+            if str(o.get("dn") or "") in succeeded:
+                o["enabled"] = False
+                o["uac"] = int(o.get("uac") or _AD_UAC_NORMAL) | _AD_UAC_DISABLED
+        cache["rev"] = int(cache.get("rev") or 0) + 1
+        _save_ad_cache_doc(conn, c_doc)
+        _ad_update_domain_counts(dom, cache)
+        _save_ad_domains_doc(conn, d_doc)
+        _record_ad_audit(conn, dom_id, dom["name"], f"stale_disable_{target}", dom["baseDn"], f"{len(succeeded)} {target}", actor, f"Disabled {len(succeeded)} stale AD {target}")
+        _pg_emit_notify(conn, "ad_directory", {"domainId": dom_id, "action": f"stale_disable_{target}"})
+
+    return jsonify(ok=True, disabled=len(succeeded))
 
 
 init_db()
