@@ -8500,6 +8500,7 @@ def _normalize_tile_node(raw, depth=0):
         "icon": str(raw.get("icon") or "▦")[:16],
         "bg": str(raw.get("bg") or "#e7f6ee")[:40],
         "color": str(raw.get("color") or "#157a54")[:40],
+        "cardBg": str(raw.get("cardBg") or "")[:40],
         "status": str(raw.get("status") or "all")[:32],
         "type": str(raw.get("type") or "")[:60],
         "subtype": str(raw.get("subtype") or "")[:60],
@@ -8571,6 +8572,7 @@ def _normalize_canvas_dashboards(raw):
                 "title": str(it.get("title") or "Widget")[:100],
                 "icon": str(it.get("icon") or "▦")[:16],
                 "color": str(it.get("color") or "#157a54")[:40],
+                "cardBg": str(it.get("cardBg") or "")[:40],
                 "x": max(0, min(4000, int(it.get("x") or 0))),
                 "y": max(0, min(4000, int(it.get("y") or 0))),
                 "w": max(180, min(1400, int(it.get("w") or 280))),
@@ -22944,7 +22946,11 @@ def _check_software_expiry_alerts_in_conn(conn):
     s_row = conn.execute("SELECT value FROM app_state WHERE key='settings'").fetchone()
     settings = s_row[0] if s_row and isinstance(s_row[0], dict) else {}
     alerts_enabled = settings.get("licenseAlertsEnabled", True) is not False
-    warn_days = int(settings.get("licenseWarningDays") if settings.get("licenseWarningDays") is not None else 60)
+    raw_warn = settings.get("licenseWarningDays")
+    if raw_warn is None or (int(raw_warn or 0) == 30 and not settings.get("licenseWarningDaysCustom")):
+        warn_days = 60
+    else:
+        warn_days = int(raw_warn)
     if warn_days <= 0:
         warn_days = 60
 

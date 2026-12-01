@@ -2757,7 +2757,7 @@ function addDepartment(){let name=(prompt('Department name')||'').trim();if(!nam
 function editDepartment(btn){let card=btn.closest('.dept-card'),old=card?.querySelector('h3')?.textContent;if(!old)return;let name=prompt('Edit department name',old);if(name===null)return;let d=depts.find(x=>x[0]===old);if(d)d[0]=name.trim()||old;persistLocal();saveAdminData();renderDepts()}
 function addUser(){let name=prompt('Employee name');if(!name)return;let username=prompt('Username','user'+(users.length+1))||'user'+(users.length+1),dept=prompt('Department','IT')||'IT',site=prompt('Factory (ARG, ARB, ARC, ARF)','ARG')||'ARG';users.unshift({name,username,id:username,email:'',dept,site,assets:0,software:0,active:true});persistLocal();renderUsers();showToast('Demo user added')}
 function restoreLocalBackup(input){let f=input.files[0];if(!f)return;let reader=new FileReader();reader.onload=()=>{try{let d=JSON.parse(reader.result);if(d.format!=='northstar-local-backup-v1')throw new Error('Unsupported backup format');if(!confirm('Replace the current browser demo data with this backup?'))return;for(const [key,target] of [['assets',assets],['users',users],['software',software],['depts',depts],['maintenanceRecords',maintenanceRecords],['partsCatalog',partsCatalog],['partsInventory',partsInventory],['partsStockEntries',partsStockEntries],['partsAssignments',partsAssignments],['tickets',tickets],['ipMappings',ipMappings]])if(Array.isArray(d[key]))target.splice(0,target.length,...d[key]);if(d.settings)localStorage.setItem('northstar-settings',JSON.stringify(d.settings));if(d.factories)localStorage.setItem('northstar-factories',JSON.stringify(d.factories));persistLocal();persistTickets();persistMappings();renderAssets();renderRecent();renderUsers();renderDepts();renderSoftware();renderMaintenance();renderParts();renderLifecycle();renderTickets();renderSettings();renderDashboard();renderMonitoring();renderReports();renderUsers();renderDepts();renderSoftware();renderMaintenance();showToast('Local data restored')}catch(e){showToast('Restore failed: '+e.message)}finally{input.value=''}};reader.readAsText(f)}const defaultAssetTypes=['Laptop','Desktop','Server','Printer','Network','Mobile','Tablet'];const defaultTicketCategories=['ERP / Software / Manufacturing','Network / Hardware'];
-function workspaceSettings(){try{return {...{companyName:'Swarnshilp',siteName:'',httpPort:8848,httpsPort:8849,modules:{},moduleLabels:{},admins:[],assetTypes:defaultAssetTypes,ticketCategories:defaultTicketCategories,licenseWarningDays:30,licenseAlertsEnabled:true,defaultTicketPriority:'Normal'},...JSON.parse(localStorage.getItem('northstar-settings')||'{}')}}catch(e){return {companyName:'Swarnshilp',siteName:'',httpPort:8848,httpsPort:8849,modules:{},moduleLabels:{},admins:[],assetTypes:defaultAssetTypes,ticketCategories:defaultTicketCategories,licenseWarningDays:30,licenseAlertsEnabled:true,defaultTicketPriority:'Normal'}}}
+function workspaceSettings(){try{const raw=JSON.parse(localStorage.getItem('northstar-settings')||'{}');const out={...{companyName:'Swarnshilp',siteName:'',httpPort:8848,httpsPort:8849,modules:{},moduleLabels:{},admins:[],assetTypes:defaultAssetTypes,ticketCategories:defaultTicketCategories,licenseWarningDays:60,licenseAlertsEnabled:true,defaultTicketPriority:'Normal'},...(raw&&typeof raw==='object'?raw:{})};if(Number(out.licenseWarningDays)===30&&!out.licenseWarningDaysCustom)out.licenseWarningDays=60;return out}catch(e){return {companyName:'Swarnshilp',siteName:'',httpPort:8848,httpsPort:8849,modules:{},moduleLabels:{},admins:[],assetTypes:defaultAssetTypes,ticketCategories:defaultTicketCategories,licenseWarningDays:60,licenseAlertsEnabled:true,defaultTicketPriority:'Normal'}}}
 const NS_MODULE_LABEL_DEFS=[['dashboard','Overview','▦'],['assets','Asset inventory','▤'],['datacenter','Data Center','▦'],['tickets','IT help desk','✉'],['messages','Messages','💬'],['tasks',"Task's",'☑'],['ad','Active Directory','🏛️'],['printers','Printers','🖨️'],['visitors','Visitor Pass','🪪'],['gatepass','Material Gate Pass','📦'],['maintenance','Maintenance & repairs','⚒'],['ageing','Asset ageing & risk','◷'],['users','Users','♙'],['departments','Departments','⌂'],['factories','Factories','🏭'],['valuation','Valuation','₹'],['billing','Billing / Invoices','🧾'],['software','Software & licenses','▧'],['firmware','Backups & Firmware','💾'],['credentials','Credentials Vault','🔐'],['monitoring','Network monitoring','⌁'],['networkmap','Network Map','🗺'],['snmp','SNMP bandwidth','📊'],['notifications','Notifications','🔔'],['surveillance','Surveillance','◉'],['parts','Parts inventory','▣'],['reports','Reports','▥'],['backups','Backup & restore','▣'],['settings','Settings','⚙']];
 function getCustomModuleLabelsMap(){const m=workspaceSettings().moduleLabels;return (m&&typeof m==='object'&&!Array.isArray(m))?m:{}}
 function getModuleDisplayName(id,fallback=''){const m=getCustomModuleLabelsMap();const v=String(m[id]||'').trim();return v||fallback}
@@ -2766,8 +2766,8 @@ function applyModuleCustomLabels(){const m=getCustomModuleLabelsMap();document.q
 async function saveModuleLabels(){return window.saveUnifiedModuleCustomization?.()}
 async function resetModuleLabels(){return window.resetUnifiedModuleCustomization?.()}
 window.getModuleDisplayName=getModuleDisplayName;window.applyModuleCustomLabels=applyModuleCustomLabels;window.saveModuleLabels=saveModuleLabels;window.resetModuleLabels=resetModuleLabels;document.addEventListener('DOMContentLoaded',()=>applyModuleCustomLabels());
-function countLicenseWarnings(){let x=workspaceSettings();if(x.licenseAlertsEnabled===false)return 0;let max=Number(x.licenseWarningDays||30),now=Date.now();return software.filter(s=>{let d=Date.parse(s.expiry||'');return Number.isFinite(d)?d>=now&&d<=now+max*864e5:s.state==='Expiring'}).length}
-function saveWorkspaceSettings(){let x=workspaceSettings();x.companyName=document.getElementById('companyNameInput').value.trim()||'Swarnshilp';x.licenseWarningDays=Number(document.getElementById('licenseWarningDays').value||30);x.licenseAlertsEnabled=document.getElementById('licenseAlertsEnabled').checked;x.defaultTicketPriority=document.getElementById('defaultTicketPriority').value;x.factories=JSON.parse(localStorage.getItem('northstar-factories')||'[]');localStorage.setItem('northstar-settings',JSON.stringify(x));applyCompanyName();renderDashboard();renderReports();if(serverMode&&serverAdmin)apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:x})}).catch(e=>showToast('Server settings not saved: '+e.message));showToast('Workspace settings saved')}
+function countLicenseWarnings(){let x=workspaceSettings();if(x.licenseAlertsEnabled===false)return 0;let max=Number(x.licenseWarningDays||60),now=Date.now();return software.filter(s=>{if(['perpetual','oem'].includes(String(s.type||'').toLowerCase()))return false;let d=Date.parse(s.expiry||'');return Number.isFinite(d)?d>=now&&d<=now+max*864e5:s.state==='Expiring'}).length}
+function saveWorkspaceSettings(){let x=workspaceSettings();x.companyName=document.getElementById('companyNameInput').value.trim()||'Swarnshilp';x.licenseWarningDays=Number(document.getElementById('licenseWarningDays').value||60);x.licenseWarningDaysCustom=true;x.licenseAlertsEnabled=document.getElementById('licenseAlertsEnabled').checked;x.defaultTicketPriority=document.getElementById('defaultTicketPriority').value;x.factories=JSON.parse(localStorage.getItem('northstar-factories')||'[]');localStorage.setItem('northstar-settings',JSON.stringify(x));applyCompanyName();renderDashboard();renderSoftware();renderReports();if(serverMode&&serverAdmin)apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:x})}).catch(e=>showToast('Server settings not saved: '+e.message));showToast('Workspace settings saved')}
 function saveCompanySettings(){let x=workspaceSettings();x.companyName=document.getElementById('companyNameInput').value.trim()||'Swarnshilp';x.loginBranding={...(x.loginBranding||loginBranding),companyName:x.companyName};setLoginBranding(x.loginBranding);localStorage.setItem('northstar-settings',JSON.stringify(x));applyCompanyName();renderDashboard();renderReports();if(serverMode&&serverAdmin)apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:x})}).catch(e=>showToast('Server settings not saved: '+e.message));showToast('Company name saved')}
 window._netCfgRuntime=window._netCfgRuntime||null;window._netCfgFetchedAt=0;
 function renderSiteNameNote(){let x=workspaceSettings(),snNote=document.getElementById('siteNameStatusNote');if(!snNote)return;let rt=window._netCfgRuntime||x.networkRuntime||{},sn=(x.siteName||'').trim(),hp=x.httpPort||8848,hsp=x.httpsPort||8849;if(sn){let primary=sn.split(/\s+/)[0],firstLabel=primary.split('.')[0],mdnsHost=primary.endsWith('.local')?primary:(firstLabel+'.local'),lanIp=rt.serverLanIp||location.hostname||'192.168.130.31',hostNginxOn=Boolean(rt.hostNginxApplied);let badges='';if(hostNginxOn){badges+='<span class="status healthy" style="font-size:12px">● Port 80/443 Live ('+(rt.hostNginxCertType==='trusted-host-cert'?'🔒 Trusted SSL':'Self-signed SSL')+'): <a href="https://'+esc(primary)+'" target="_blank" style="color:#0f5132;font-weight:700">https://'+esc(primary)+'</a> · <a href="http://'+esc(primary)+'" target="_blank" style="color:#0f5132;font-weight:700">http://'+esc(primary)+'</a></span>';}badges+='<span class="status healthy" style="font-size:12px">● Zero-Config LAN (.local): <a href="http://'+esc(mdnsHost)+(hostNginxOn?'':':'+hp)+'" target="_blank" style="color:#0f5132;font-weight:700">http://'+esc(mdnsHost)+(hostNginxOn?'':':'+hp)+'</a></span>';badges+='<span class="status healthy" style="font-size:12px">● Custom Ports: <a href="https://'+esc(primary)+':'+hsp+'" target="_blank" style="color:#0f5132;font-weight:700">https://'+esc(primary)+':'+hsp+'</a> · <a href="http://'+esc(primary)+':'+hp+'" target="_blank" style="color:#0f5132;font-weight:700">http://'+esc(primary)+':'+hp+'</a></span>';snNote.innerHTML='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">'+badges+'</div>'+'<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:10px;padding:11px 14px;color:#166534;margin-top:6px;line-height:1.6"><div style="font-weight:700;font-size:12.5px">📡 LAN &amp; Domain Network Status</div><div style="font-size:11.5px;margin-top:4px">• <b>Zero-Config mDNS + LLMNR + NetBIOS:</b> Broadcasts <code>'+esc(mdnsHost)+'</code> and <code>'+esc(firstLabel)+'</code> ➔ <code>'+esc(lanIp)+'</code> on your LAN.'+(hostNginxOn?'<br>• <b>Host Nginx Multi-Site Active:</b> Port 80/443 active cleanly — open directly without typing <code>:'+hp+'</code>!'+(rt.hostNginxCertType==='trusted-host-cert'?' Matched trusted SSL certificate on this server.':''):'<br>• <b>Custom Ports Active:</b> HTTP <code>'+hp+'</code> &amp; HTTPS <code>'+hsp+'</code>.')+'</div></div>';}else{snNote.innerHTML='<span style="color:#64748b">Enter a LAN name like <code>swarnshilp.local</code> or custom domain like <code>it.yourcompany.com</code>.</span>'}}
@@ -14113,11 +14113,11 @@ let lastPulseGatepassRev = '';
       overview: {
         groups: [{ id:'grp-default', name:'Core Metrics', icon:'▦', color:'#157a54', collapsed:false }],
         tiles: [
-          { id:'ov-tot', groupId:'grp-default', domCountId:'totalAssets', title:'IT Assets · Live Health', icon:'💻', bg:'#e7f6ee', color:'#157a54', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'assets', metricKey:'online_offline', vizStyle:'bars', foot:'Online / Offline live split', visible:true, subtiles:[] },
-          { id:'ov-cctv', groupId:'grp-default', title:'Surveillance · CCTV & NVR', icon:'📹', bg:'#fdf2f8', color:'#db2777', status:'all', type:'CCTV', subtype:'', site:'', dept:'', keyword:'', sourceModule:'surveillance', metricKey:'online_offline', vizStyle:'split', foot:'Live camera reachability', visible:true, subtiles:[] },
-          { id:'ov-net', groupId:'grp-default', title:'Network & Data Center', icon:'📶', bg:'#e0f2fe', color:'#0284c7', status:'all', type:'Network', subtype:'', site:'', dept:'', keyword:'', sourceModule:'datacenter', metricKey:'online_offline', vizStyle:'bars', foot:'Switches, Firewalls & Servers', visible:true, subtiles:[] },
+          { id:'ov-tot', groupId:'grp-default', domCountId:'totalAssets', title:'IT Assets', icon:'💻', bg:'#e8f2ff', color:'#1687d9', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'assets', metricKey:'online_offline', vizStyle:'bars', foot:'Online / Offline live split', visible:true, subtiles:[] },
+          { id:'ov-cctv', groupId:'grp-default', title:'Surveillance', icon:'📹', bg:'#fdf2f8', color:'#db2777', status:'all', type:'CCTV', subtype:'', site:'', dept:'', keyword:'', sourceModule:'surveillance', metricKey:'online_offline', vizStyle:'split', foot:'Live camera reachability', visible:true, subtiles:[] },
+          { id:'ov-net', groupId:'grp-default', title:'Network & Servers', icon:'📶', bg:'#e0f2fe', color:'#0284c7', status:'all', type:'Network', subtype:'', site:'', dept:'', keyword:'', sourceModule:'datacenter', metricKey:'online_offline', vizStyle:'bars', foot:'Switches, Firewalls & Servers', visible:true, subtiles:[] },
           { id:'ov-sw', groupId:'grp-default', title:'Software & Licenses', icon:'📜', bg:'#f5f3ff', color:'#7c3aed', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'software', metricKey:'overview_summary', vizStyle:'ring', foot:'Active · Expiring 60d · Perpetual', visible:true, subtiles:[] },
-          { id:'ov-tkt', groupId:'grp-default', title:'IT Help Desk & Tasks', icon:'🎫', bg:'#fffbeb', color:'#d97706', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'tickets', metricKey:'open_active', vizStyle:'split', foot:'Open queue & active tasks', visible:true, subtiles:[] },
+          { id:'ov-tkt', groupId:'grp-default', title:'IT Help Desk', icon:'🎫', bg:'#fffbeb', color:'#d97706', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'tickets', metricKey:'open_active', vizStyle:'split', foot:'Open queue & active tasks', visible:true, subtiles:[] },
           { id:'ov-prt', groupId:'grp-default', title:'Printers & Alerts', icon:'🖨️', bg:'#f0fdfa', color:'#0d9488', status:'all', type:'', subtype:'', site:'', dept:'', keyword:'', sourceModule:'printers', metricKey:'online_offline', vizStyle:'compact', foot:'LAN / Wi-Fi / USB health', visible:true, subtiles:[] }
         ]
       },
@@ -14157,6 +14157,7 @@ let lastPulseGatepassRev = '';
       icon: String(t?.icon || '▦'),
       bg: String(t?.bg || '#e7f6ee'),
       color: String(t?.color || '#157a54'),
+      cardBg: String(t?.cardBg || ''),
       status: String(t?.status || 'all'),
       type: String(t?.type || ''),
       subtype: String(t?.subtype || ''),
@@ -14588,7 +14589,7 @@ let lastPulseGatepassRev = '';
       richOv ? 'gx' : 'plain',
       hasExplicitGroups ? 'G' : 'F',
       groups.map(g => `${g.id}:${g.name}:${g.icon}:${g.color}:${g.collapsed?1:0}`).join(';'),
-      visibleTiles.map(t => `${t.id}:${t.title}:${t.icon}:${t.color}:${t.bg}:${t.groupId||''}:${t.sourceModule||''}:${t.metricKey||''}:${t.vizStyle||''}:${(t.subtiles||[]).filter(s=>s.visible!==false).length}`).join(';')
+      visibleTiles.map(t => `${t.id}:${t.title}:${t.icon}:${t.color}:${t.bg}:${t.cardBg||''}:${t.groupId||''}:${t.sourceModule||''}:${t.metricKey||''}:${t.vizStyle||''}:${(t.subtiles||[]).filter(s=>s.visible!==false).length}`).join(';')
     ].join('||');
     const tileAttr = mod === 'overview' ? 'data-ov-tile-id' : 'data-mod-tile-id';
     const existingTiles = host.querySelectorAll('[' + tileAttr + ']');
@@ -14844,6 +14845,21 @@ let lastPulseGatepassRev = '';
                       <option value="#db2777,#fdf2f8">Rose Pink</option>
                       <option value="#0284c7,#f0f9ff">Sky Blue</option>
                       <option value="#475569,#f1f5f9">Slate Gray</option>
+                    </select>
+                  </label>
+                  <label class="login-field" style="margin:0">
+                    <span style="font-size:11px;font-weight:700">🎨 Sticky Note Background</span>
+                    <select id="ovNewCardBg" class="filter-select" style="width:100%;height:38px">
+                      <option value="">⬜ Clean White (Default)</option>
+                      <option value="#eff6ff">🔵 Sky Blue Note</option>
+                      <option value="#ecfdf5">🟢 Soft Mint Note</option>
+                      <option value="#fefce8">🟡 Warm Butter Note</option>
+                      <option value="#fff1f2">🔴 Soft Rose Note</option>
+                      <option value="#f5f3ff">🟣 Lavender Note</option>
+                      <option value="#fff7ed">🟠 Warm Peach Note</option>
+                      <option value="#f0fdfa">🩵 Aqua Teal Note</option>
+                      <option value="#eef2ff">💠 Indigo Mist Note</option>
+                      <option value="#f1f5f9">🩶 Cool Slate Note</option>
                     </select>
                   </label>
                   <label class="login-field" style="margin:0">
@@ -15187,6 +15203,7 @@ let lastPulseGatepassRev = '';
     const t = document.getElementById('ovNewTitle')?.value || 'My Custom Metric';
     const ic = document.getElementById('ovNewIcon')?.value || '▦';
     const [col, bg] = (document.getElementById('ovNewTheme')?.value || '#157a54,#e7f6ee').split(',');
+    const cardBg = document.getElementById('ovNewCardBg')?.value || '';
     const st = document.getElementById('ovNewStatus')?.value || 'all';
     const cat = document.getElementById('ovNewCategory')?.value || '';
     const subcat = document.getElementById('ovNewSubcategory')?.value || '';
@@ -15194,11 +15211,13 @@ let lastPulseGatepassRev = '';
     const dept = document.getElementById('ovNewDept')?.value || '';
     const kw = (document.getElementById('ovNewKeyword')?.value || '').trim();
 
+    const pCard = document.getElementById('ovTilePreviewCard');
     const pTitle = document.getElementById('ovPrevTitle');
     const pBadge = document.getElementById('ovPrevBadge');
     const pVal = document.getElementById('ovPrevVal');
     const pFoot = document.getElementById('ovPrevFoot');
 
+    if(pCard){ pCard.style.background = cardBg || '#ffffff'; pCard.style.borderTop = `3px solid ${col}`; }
     if(pTitle) pTitle.textContent = t;
     if(pBadge){ pBadge.textContent = ic; pBadge.style.background = bg; pBadge.style.color = col; }
 
@@ -15217,7 +15236,7 @@ let lastPulseGatepassRev = '';
       populateCustomizeSubcategories(false);
       updateCustPreview();
     });
-    ['ovNewTitle','ovNewIcon','ovNewTheme','ovNewStatus','ovNewSubcategory','ovNewFactory','ovNewDept','ovNewKeyword'].forEach(id => {
+    ['ovNewTitle','ovNewIcon','ovNewTheme','ovNewCardBg','ovNewStatus','ovNewSubcategory','ovNewFactory','ovNewDept','ovNewKeyword'].forEach(id => {
       const el = document.getElementById(id);
       el?.addEventListener('input', updateCustPreview);
       el?.addEventListener('change', updateCustPreview);
@@ -15255,14 +15274,17 @@ let lastPulseGatepassRev = '';
     renderDrillModalContent();
   };
 
-  window.openAdHocTileDrilldown = function(modName, tempTile){
+  window.openAdHocTileDrilldown = function(modName, tempTile, optBaseStack=null){
     const mod = MODULE_META[modName] ? modName : 'overview';
     ensureModals();
+    const stack = (Array.isArray(optBaseStack) && optBaseStack.length)
+      ? [...optBaseStack.map(x => normalizeTileNode(x)), normalizeTileNode(tempTile)]
+      : [normalizeTileNode(tempTile)];
     drillState = {
       module: mod,
-      tileStack: [normalizeTileNode(tempTile)],
+      tileStack: stack,
       adHocTile: tempTile,
-      dimension: 'factory',
+      dimension: tempTile?.defaultDimension || 'factory',
       selectedGroupKey: '',
       search: '',
       level: 1
@@ -15321,7 +15343,7 @@ let lastPulseGatepassRev = '';
     const invBtn = document.getElementById('ovDrillInventoryBtn');
     if(invBtn){
       const ad = drillState.adHocTile || drillState.tileStack[drillState.tileStack.length - 1];
-      invBtn.style.display = (ad && (ad.assetFilterType || ad.assetFilterSubtype || ad.type || ad.subtype)) ? 'inline-flex' : 'none';
+      invBtn.style.display = (ad && (ad.assetFilterType || ad.assetFilterSubtype || ad.assetFilterStatus || ad.type || ad.subtype)) ? 'inline-flex' : 'none';
     }
     if(manageSubBtn){
       const canEdit = !document.body.classList.contains('viewer-mode');
@@ -15784,6 +15806,8 @@ let lastPulseGatepassRev = '';
       catSel.value = '';
     }
     populateCustomizeSubcategories(false);
+    const cardBgEl = document.getElementById('ovNewCardBg');
+    if(cardBgEl) cardBgEl.value = '';
     const titleIn = document.getElementById('ovNewTitle');
     if(titleIn && !titleIn.value) titleIn.value = 'My Custom Metric';
     updateCustPreview();
@@ -15911,6 +15935,13 @@ let lastPulseGatepassRev = '';
     const themeVal = `${t.color || '#157a54'},${t.bg || '#e7f6ee'}`;
     const themeSel = document.getElementById('ovNewTheme');
     if(themeSel && [...themeSel.options].some(o => o.value === themeVal)) themeSel.value = themeVal;
+    const cardBgSel = document.getElementById('ovNewCardBg');
+    if(cardBgSel){
+      if(t.cardBg && ![...cardBgSel.options].some(o => o.value.toLowerCase() === String(t.cardBg).toLowerCase())){
+        const o = document.createElement('option'); o.value = t.cardBg; o.textContent = `🎨 Custom (${t.cardBg})`; cardBgSel.appendChild(o);
+      }
+      cardBgSel.value = t.cardBg || '';
+    }
     document.getElementById('ovNewStatus').value = t.status || 'all';
     const catSel = document.getElementById('ovNewCategory');
     const subSel = document.getElementById('ovNewSubcategory');
@@ -16033,6 +16064,7 @@ let lastPulseGatepassRev = '';
     }
     const icon = document.getElementById('ovNewIcon')?.value || '▦';
     const [color, bg] = (document.getElementById('ovNewTheme')?.value || '#157a54,#e7f6ee').split(',');
+    const cardBg = document.getElementById('ovNewCardBg')?.value || '';
     const status = document.getElementById('ovNewStatus')?.value || 'all';
     const type = document.getElementById('ovNewCategory')?.value || '';
     const subtype = document.getElementById('ovNewSubcategory')?.value || '';
@@ -16050,7 +16082,7 @@ let lastPulseGatepassRev = '';
     if(custState.editingId){
       const target = list.find(x => x.id === custState.editingId);
       if(target){
-        Object.assign(target, { title, icon, color, bg, status, type, subtype, site, dept, keyword, sourceModule, metricKey, vizStyle });
+        Object.assign(target, { title, icon, color, bg, cardBg, status, type, subtype, site, dept, keyword, sourceModule, metricKey, vizStyle });
         if(!chain.length) target.groupId = groupId;
         saveModuleCfg(custState.module, cfg);
         cancelEditTile();
@@ -16066,7 +16098,7 @@ let lastPulseGatepassRev = '';
     list.push({
       id: newId,
       groupId: chain.length ? 'grp-default' : (groupId || cfg.groups[0]?.id || 'grp-default'),
-      title, icon, color, bg, status, type, subtype, site, dept, keyword, sourceModule, metricKey, vizStyle,
+      title, icon, color, bg, cardBg, status, type, subtype, site, dept, keyword, sourceModule, metricKey, vizStyle,
       foot: chain.length ? 'Custom sub-tile' : 'Live module metric',
       visible: true,
       subtiles: []
@@ -40638,87 +40670,135 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
 :root[data-theme="dark"] .ns-sw-gcard-sub{color:#94a3b8}
 :root[data-theme="dark"] .ns-sw-bar-track{background:#1e293b}
 
-/* 3. Redesigned Compact Graphical Overview Tiles + Live Subtle Animations */
+/* 3. Redesigned Compact Graphical Overview Tiles + Live Subtle Animations + Sticky-Note Colors */
 #view-dashboard .ov-dynamic-tiles-grid{
   display:grid !important;
-  grid-template-columns:repeat(3,minmax(0,1fr)) !important;
-  gap:13px !important;
-  margin-bottom:15px !important;
+  grid-template-columns:repeat(auto-fill,minmax(214px,1fr)) !important;
+  gap:10px !important;
+  margin-bottom:14px !important;
 }
-@media(max-width:1180px){#view-dashboard .ov-dynamic-tiles-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important}}
-@media(max-width:680px){#view-dashboard .ov-dynamic-tiles-grid{grid-template-columns:1fr !important}}
+@media(max-width:720px){#view-dashboard .ov-dynamic-tiles-grid{grid-template-columns:repeat(2,minmax(0,1fr)) !important}}
+@media(max-width:460px){#view-dashboard .ov-dynamic-tiles-grid{grid-template-columns:1fr !important}}
 
-@keyframes nsLivePulseGreen{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,.55)}70%{box-shadow:0 0 0 6px rgba(16,185,129,0)}}
+@keyframes nsLivePulseGreen{0%,100%{box-shadow:0 0 0 0 rgba(22,135,217,.52)}70%{box-shadow:0 0 0 6px rgba(22,135,217,0)}}
 @keyframes nsLivePulseRed{0%,100%{box-shadow:0 0 0 0 rgba(239,68,68,.62)}70%{box-shadow:0 0 0 7px rgba(239,68,68,0)}}
 @keyframes nsLivePulseAmber{0%,100%{box-shadow:0 0 0 0 rgba(245,158,11,.55)}70%{box-shadow:0 0 0 6px rgba(245,158,11,0)}}
 @keyframes nsBarGrow{from{transform:scaleY(.2);opacity:.4}to{transform:scaleY(1);opacity:1}}
 .ns-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;flex-shrink:0}
-.ns-live-dot.green{background:#10b981;animation:nsLivePulseGreen 2.2s infinite}
+.ns-live-dot.green{background:#1687d9;animation:nsLivePulseGreen 2.2s infinite}
+.ns-live-dot.emerald{background:#10b981;animation:nsLivePulseGreen 2.2s infinite}
 .ns-live-dot.red{background:#ef4444;animation:nsLivePulseRed 1.5s infinite}
 .ns-live-dot.amber{background:#f59e0b;animation:nsLivePulseAmber 1.8s infinite}
 
 .ns-gx-tile{
-  position:relative;overflow:hidden;border-radius:16px;padding:13px 15px 12px;
-  background:#ffffff;border:1px solid #e3eaf2;border-top:3.5px solid var(--gx-c,#157a54);
-  cursor:pointer;display:flex;flex-direction:column;gap:8px;min-height:132px;
-  box-shadow:0 3px 10px rgba(15,23,42,.04);
-  transition:transform .18s cubic-bezier(.2,.8,.2,1),box-shadow .2s,border-color .18s;
+  position:relative;overflow:hidden;border-radius:13px;padding:9px 11px 8px;
+  background:var(--gx-card-bg,#ffffff);border:1px solid var(--gx-card-bd,#e3eaf2);border-top:3px solid var(--gx-c,#157a54);
+  cursor:pointer;display:flex;flex-direction:column;gap:5px;min-height:104px;
+  box-shadow:0 2px 8px rgba(15,23,42,.04);
+  transition:transform .16s cubic-bezier(.2,.8,.2,1),box-shadow .18s,border-color .16s,background-color .2s;
 }
 .ns-gx-tile::after{
-  content:"";position:absolute;right:-24px;top:-24px;width:96px;height:96px;border-radius:50%;
-  background:radial-gradient(circle,var(--gx-glow,rgba(21,122,84,.12)),transparent 70%);pointer-events:none;
+  content:"";position:absolute;right:-20px;top:-20px;width:76px;height:76px;border-radius:50%;
+  background:radial-gradient(circle,var(--gx-glow,rgba(22,135,217,.10)),transparent 70%);pointer-events:none;
 }
-.ns-gx-tile:hover{transform:translateY(-3px);box-shadow:0 14px 28px rgba(15,23,42,.10);border-color:var(--gx-c,#157a54)}
+.ns-gx-tile:hover{transform:translateY(-2px);box-shadow:0 10px 22px rgba(15,23,42,.09);border-color:var(--gx-c,#157a54)}
 .ns-gx-tile.dragging{opacity:.48;transform:scale(.97)}
 .ns-gx-tile.drag-over{outline:2px dashed var(--gx-c,#157a54);outline-offset:2px}
 .ns-gx-tile.viz-holo3d{
-  background:linear-gradient(145deg,#ffffff 0%,var(--gx-bg,#f0fdf4) 100%);
-  box-shadow:0 10px 26px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.9);
+  background:linear-gradient(145deg,var(--gx-card-bg,#ffffff) 0%,var(--gx-bg,#f0f9ff) 100%);
+  box-shadow:0 8px 20px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.9);
 }
-.ns-gx-tile.viz-holo3d:hover{transform:perspective(700px) rotateX(2.5deg) rotateY(-2deg) translateY(-4px)}
-.ns-gx-head{display:flex;align-items:center;justify-content:space-between;gap:8px;position:relative;z-index:1}
-.ns-gx-title-wrap{display:flex;align-items:center;gap:7px;min-width:0}
-.ns-gx-cat-tag{font-size:12.5px;font-weight:800;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ns-gx-mod-pill{font-size:9.5px;font-weight:800;padding:2px 6px;border-radius:99px;background:var(--gx-bg,#e7f6ee);color:var(--gx-c,#157a54);text-transform:uppercase;letter-spacing:.04em;flex-shrink:0}
-.ns-gx-ico{width:32px;height:32px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;font-size:15px;background:var(--gx-bg,#e7f6ee);color:var(--gx-c,#157a54);flex-shrink:0}
-.ns-gx-body{display:flex;align-items:center;justify-content:space-between;gap:12px;position:relative;z-index:1;flex:1}
-.ns-gx-num-col{display:flex;flex-direction:column;gap:4px;min-width:0}
-.ns-gx-val{font:800 28px/1.05 'Manrope',system-ui,sans-serif;color:#0f172a;letter-spacing:-.03em}
-.ns-gx-pills{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11px;font-weight:700}
-.ns-gx-pill{display:inline-flex;align-items:center;gap:4px;padding:2px 7px;border-radius:999px;background:#f8fafc;border:1px solid #e2e8f0;color:#334155}
-.ns-gx-pill.on{background:#ecfdf5;border-color:#a7f3d0;color:#047857}
-.ns-gx-pill.off{background:#fef2f2;border-color:#fecaca;color:#b91c1c}
+.ns-gx-tile.viz-holo3d:hover{transform:perspective(700px) rotateX(2deg) rotateY(-1.5deg) translateY(-3px)}
+.ns-gx-head{display:flex;align-items:center;justify-content:space-between;gap:6px;position:relative;z-index:2}
+.ns-gx-title-wrap{display:flex;align-items:center;gap:6px;min-width:0}
+.ns-gx-cat-tag{font-size:11.8px;font-weight:800;color:#1e293b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ns-gx-head-right{display:inline-flex;align-items:center;gap:4px;flex-shrink:0}
+.ns-tile-color-btn{
+  width:22px;height:22px;border-radius:7px;border:1px solid transparent;background:rgba(148,163,184,.12);
+  color:#475569;font-size:11px;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;opacity:.62;transition:opacity .15s,background .15s,transform .14s;padding:0;line-height:1;
+}
+.ns-gx-tile:hover .ns-tile-color-btn,.ns-tile-color-btn:hover,.ns-tile-color-btn:focus-visible{
+  opacity:1;background:rgba(255,255,255,.88);border-color:#cbd5e1;transform:scale(1.06);
+}
+.ns-gx-ico{width:26px;height:26px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:13px;background:var(--gx-bg,#e7f6ee);color:var(--gx-c,#157a54);flex-shrink:0}
+.ns-gx-body{display:flex;align-items:center;justify-content:space-between;gap:8px;position:relative;z-index:1}
+.ns-gx-num-col{display:flex;flex-direction:column;gap:2px;min-width:0}
+.ns-gx-val{font:800 23px/1.05 'Manrope',system-ui,sans-serif;color:#0f172a;letter-spacing:-.025em}
+.ns-gx-pills{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:9.8px;font-weight:700;position:relative;z-index:1}
+.ns-gx-pill{
+  display:inline-flex;align-items:center;gap:3px;padding:1.5px 6px;border-radius:999px;
+  background:#f8fafc;border:1px solid #e2e8f0;color:#334155;line-height:1.25;white-space:nowrap;
+  transition:transform .12s,box-shadow .14s,filter .14s,background .14s;
+}
+.ns-gx-pill[data-gx-act]{cursor:pointer}
+.ns-gx-pill[data-gx-act]:hover{transform:translateY(-1px);box-shadow:0 2px 7px rgba(15,23,42,.12);filter:brightness(.96)}
+.ns-gx-pill.on{background:#eff6ff;border-color:#bfdbfe;color:#0284c7}
+.ns-gx-pill.on[data-gx-act]:hover{background:#dbeafe;border-color:#60a5fa}
+.ns-gx-pill.off{background:#fef2f2;border-color:#fecaca;color:#dc2626}
+.ns-gx-pill.off[data-gx-act]:hover{background:#fee2e2;border-color:#f87171}
 .ns-gx-pill.warn{background:#fffbeb;border-color:#fde68a;color:#b45309}
 .ns-gx-pill.perp{background:#eef2ff;border-color:#c7d2fe;color:#4338ca}
 
-/* Mini Visuals inside Tiles (Image 2 bars, Image 3 split, Images 6-9 rings) */
-.ns-gx-mini-bars{display:flex;align-items:flex-end;gap:7px;height:52px;padding:2px 4px 0;flex-shrink:0}
-.ns-gx-mbar-col{display:flex;flex-direction:column;align-items:center;gap:3px;width:24px}
-.ns-gx-mbar-track{width:16px;height:40px;border-radius:6px;background:#eef2f6;display:flex;align-items:flex-end;overflow:hidden}
-.ns-gx-mbar-fill{width:100%;border-radius:5px;transition:height .35s ease}
-.ns-gx-mbar-lbl{font-size:9px;font-weight:800;color:#64748b;line-height:1}
+/* Mini Visuals inside Tiles (Compact Network-Breakdown Blue/Red/Amber bars, split, rings) */
+.ns-gx-mini-bars{display:flex;align-items:flex-end;gap:5px;height:38px;padding:1px 2px 0;flex-shrink:0}
+.ns-gx-mbar-col{display:flex;flex-direction:column;align-items:center;gap:2px;width:19px;border-radius:5px;padding:1px 1px 0;transition:background .14s,transform .12s}
+.ns-gx-mbar-col[data-gx-act]{cursor:pointer}
+.ns-gx-mbar-col[data-gx-act]:hover{background:rgba(22,135,217,.10);transform:translateY(-1px)}
+.ns-gx-mbar-track{width:12px;height:26px;border-radius:4px 4px 2px 2px;background:rgba(148,163,184,.16);display:flex;align-items:flex-end;overflow:hidden}
+.ns-gx-mbar-fill{width:100%;border-radius:4px 4px 1px 1px;transition:height .35s ease,opacity .25s ease}
+.ns-gx-mbar-lbl{font-size:8px;font-weight:800;color:#64748b;line-height:1}
 
-.ns-gx-split-wrap{width:100%;display:flex;flex-direction:column;gap:5px}
-.ns-gx-split-bar{height:8px;border-radius:999px;background:#e2e8f0;overflow:hidden;display:flex;width:100%}
-.ns-gx-split-seg{height:100%;transition:width .45s ease}
+.ns-gx-split-wrap{width:100%;display:flex;flex-direction:column;gap:3px}
+.ns-gx-split-bar{height:5px;border-radius:999px;background:rgba(148,163,184,.22);overflow:hidden;display:flex;width:100%}
+.ns-gx-split-seg{height:100%;transition:width .4s ease}
+.ns-gx-split-seg[data-gx-act]{cursor:pointer}
+.ns-gx-split-seg[data-gx-act]:hover{filter:brightness(1.1)}
 
-.ns-gx-ring-wrap{position:relative;width:58px;height:58px;flex-shrink:0}
-.ns-gx-ring-wrap svg{width:58px;height:58px;transform:rotate(-90deg)}
-.ns-gx-ring-txt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:800;color:#0f172a}
+.ns-gx-ring-wrap{position:relative;width:38px;height:38px;flex-shrink:0}
+.ns-gx-ring-wrap svg{width:38px;height:38px;transform:rotate(-90deg)}
+.ns-gx-ring-txt{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:9.5px;font-weight:800;color:#0f172a}
 
-.ns-gx-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10.8px;color:#64748b;border-top:1px solid #f1f5f9;padding-top:6px;position:relative;z-index:1}
-.ns-gx-drill{font-weight:800;color:var(--gx-c,#157a54);white-space:nowrap}
+.ns-gx-foot{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:10px;color:#64748b;border-top:1px solid rgba(148,163,184,.18);padding-top:5px;position:relative;z-index:1}
+.ns-gx-foot > span:first-child{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.ns-gx-drill{font-weight:800;color:var(--gx-c,#157a54);white-space:nowrap;flex-shrink:0}
 
-:root[data-theme="dark"] .ns-gx-tile{background:#111a2e;border-color:#22304a;border-top-color:var(--gx-c,#34d399);box-shadow:0 8px 22px rgba(0,0,0,.28)}
+/* Sticky-Note Floating Color Picker Popover */
+#nsStickyColorPopover{
+  position:fixed;z-index:120000;width:228px;border-radius:14px;padding:11px 12px;
+  background:#ffffff;border:1px solid #cbd5e1;box-shadow:0 18px 42px rgba(15,23,42,.22);
+  display:none;flex-direction:column;gap:9px;
+}
+#nsStickyColorPopover.open{display:flex}
+.ns-sc-head{display:flex;align-items:center;justify-content:space-between;font-size:11px;font-weight:800;color:#1e293b}
+.ns-sc-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:7px}
+.ns-sc-swatch{
+  width:32px;height:32px;border-radius:50%;border:2px solid #cbd5e1;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:900;color:#0f172a;
+  transition:transform .14s,box-shadow .14s,border-color .14s;padding:0;
+}
+.ns-sc-swatch:hover{transform:scale(1.12);box-shadow:0 4px 10px rgba(15,23,42,.18)}
+.ns-sc-swatch.active{border-color:#0f172a;box-shadow:0 0 0 2px #fff,0 0 0 4px #0284c7}
+.ns-sc-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:6px;border-top:1px solid #e2e8f0}
+.ns-sc-custom{display:inline-flex;align-items:center;gap:5px;font-size:10.5px;font-weight:700;color:#475569;cursor:pointer}
+.ns-sc-custom input[type="color"]{width:24px;height:22px;border:1px solid #cbd5e1;border-radius:6px;padding:0;background:transparent;cursor:pointer}
+
+:root[data-theme="dark"] .ns-gx-tile{background:#111a2e;border-color:#22304a;border-top-color:var(--gx-c,#38bdf8);box-shadow:0 8px 22px rgba(0,0,0,.28)}
+:root[data-theme="dark"] .ns-gx-tile[data-has-sticky-bg="1"]{background:color-mix(in srgb,var(--gx-c,#38bdf8) 18%,#111a2e);border-color:color-mix(in srgb,var(--gx-c,#38bdf8) 42%,#22304a)}
 :root[data-theme="dark"] .ns-gx-tile.viz-holo3d{background:linear-gradient(145deg,#13203a,#0c1426);box-shadow:0 14px 32px rgba(0,0,0,.4)}
 :root[data-theme="dark"] .ns-gx-cat-tag,:root[data-theme="dark"] .ns-gx-val,:root[data-theme="dark"] .ns-gx-ring-txt{color:#f8fafc}
 :root[data-theme="dark"] .ns-gx-pill{background:#182338;border-color:#2c3d5e;color:#cbd5e1}
-:root[data-theme="dark"] .ns-gx-pill.on{background:#0b2b20;border-color:#065f46;color:#6ee7b7}
+:root[data-theme="dark"] .ns-gx-pill.on{background:#0c2544;border-color:#1d4ed8;color:#7dd3fc}
 :root[data-theme="dark"] .ns-gx-pill.off{background:#311219;border-color:#7f1d1d;color:#fca5a5}
 :root[data-theme="dark"] .ns-gx-pill.warn{background:#2d200c;border-color:#854d0e;color:#fde047}
 :root[data-theme="dark"] .ns-gx-pill.perp{background:#1d1b4b;border-color:#4338ca;color:#c7d2fe}
 :root[data-theme="dark"] .ns-gx-mbar-track,:root[data-theme="dark"] .ns-gx-split-bar{background:#1e293b}
 :root[data-theme="dark"] .ns-gx-foot{border-top-color:#1e2b42;color:#94a3b8}
+:root[data-theme="dark"] .ns-tile-color-btn{background:rgba(148,163,184,.16);color:#cbd5e1}
+:root[data-theme="dark"] .ns-gx-tile:hover .ns-tile-color-btn,:root[data-theme="dark"] .ns-tile-color-btn:hover{background:#1e293b;border-color:#475569;color:#fff}
+:root[data-theme="dark"] #nsStickyColorPopover{background:#0f172a;border-color:#334155;box-shadow:0 18px 46px rgba(0,0,0,.6)}
+:root[data-theme="dark"] .ns-sc-head,:root[data-theme="dark"] .ns-sc-custom{color:#e2e8f0}
+:root[data-theme="dark"] .ns-sc-foot{border-top-color:#1e293b}
 
 /* 4. 3D Movable & Resizable Command Canvas Studio (Video + Images 6-9) */
 .ns-cstudio-shell{
@@ -40780,7 +40860,7 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
 .ns-cstudio-shell.cyber .ns-gx-mbar-track,.ns-cstudio-shell.cyber .ns-gx-split-bar{background:rgba(30,41,59,.85)}
 .ns-cstudio-shell.cyber .ns-gx-mbar-lbl{color:#94a3b8}
 .ns-cstudio-shell.cyber .ns-gx-pill{background:rgba(15,31,58,.9);border-color:rgba(56,189,248,.28);color:#cbd5e1}
-.ns-cstudio-shell.cyber .ns-gx-pill.on{background:rgba(6,78,59,.62);border-color:#059669;color:#6ee7b7}
+.ns-cstudio-shell.cyber .ns-gx-pill.on{background:rgba(12,74,110,.68);border-color:#0284c7;color:#7dd3fc}
 .ns-cstudio-shell.cyber .ns-gx-pill.off{background:rgba(127,29,29,.62);border-color:#dc2626;color:#fca5a5}
 .ns-cstudio-shell.cyber .ns-gx-pill.warn{background:rgba(120,53,15,.62);border-color:#d97706;color:#fde047}
 .ns-cstudio-shell.cyber .ns-gx-pill.perp{background:rgba(49,46,129,.68);border-color:#6366f1;color:#c7d2fe}
@@ -41149,12 +41229,12 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     if(sm === 'software'){
       const s = swSummary();
       const map = {
-        overview_summary: { val:s.active, valText:String(s.active), pct:s.total?Math.round((s.active/s.total)*100):100, alert:s.expired>0?'red':(s.expiring>0?'amber':'green'), pills:[{cls:'on',t:`${s.total} Total`},{cls:s.expiring?'warn':'',t:`${s.expiring} Exp ≤${s.warnDays}d`},{cls:s.expired?'off':'',t:`${s.expired} Expired`},{cls:'perp',t:`♾ ${s.perpetual} Perp`}], bars:[{l:'Act',v:s.active,c:'#10b981'},{l:'60d',v:s.expiring,c:'#f59e0b'},{l:'Exp',v:s.expired,c:'#ef4444'}], foot:`${s.usedSeats}/${s.totSeats} seats · Click to drill down` },
-        active: { val:s.active, valText:String(s.active), pct:s.total?Math.round((s.active/s.total)*100):100, alert:'green', pills:[{cls:'on',t:`${s.active} Active`},{cls:'perp',t:`♾ ${s.perpetual} Perpetual`}], foot:'Valid subscriptions & permanent keys' },
-        expiring: { val:s.expiring, valText:String(s.expiring), pct:s.total?Math.round((s.expiring/s.total)*100):0, alert:s.expiring>0?'amber':'green', pills:[{cls:s.expiring?'warn':'on',t:`≤ ${s.warnDays} days`},{cls:'off',t:`${s.expired} Expired`}], bars:[{l:'60d',v:s.expiring,c:'#f59e0b'},{l:'Exp',v:s.expired,c:'#ef4444'},{l:'Act',v:s.active,c:'#10b981'}], foot:'2-month procurement renewal radar' },
-        expired: { val:s.expired, valText:String(s.expired), pct:s.total?Math.round((s.expired/s.total)*100):0, alert:s.expired>0?'red':'green', pills:[{cls:s.expired?'off':'on',t:s.expired?`${s.expired} Urgent`:'All current'}], foot:'Past expiry — renew immediately' },
-        perpetual: { val:s.perpetual, valText:String(s.perpetual), pct:s.total?Math.round((s.perpetual/s.total)*100):0, alert:'green', pills:[{cls:'perp',t:'♾ Lifetime / OEM'},{cls:'on',t:`of ${s.total} total`}], foot:'Windows, Office & permanent licenses' },
-        portfolio_value: { val:s.totVal, valText:'₹'+s.totVal.toLocaleString('en-IN'), pct:100, alert:'green', pills:[{cls:'on',t:`${s.total} apps`},{cls:'perp',t:`${s.totSeats} seats`}], foot:'Total recorded software portfolio' },
+        overview_summary: { val:s.active, valText:String(s.active), pct:s.total?Math.round((s.active/s.total)*100):100, alert:s.expired>0?'red':(s.expiring>0?'amber':'green'), pills:[{cls:s.expiring?'warn':'on',t:`${s.expiring} Exp ≤${s.warnDays}d`,act:'expiring'},{cls:s.expired?'off':'',t:`${s.expired} Exp`,act:'expired'},{cls:'perp',t:`♾ ${s.perpetual} Perp`,act:'perpetual'}], bars:[{l:'Act',v:s.active,c:'#1687d9',act:'active'},{l:`${s.warnDays}d`,v:s.expiring,c:'#f59e0b',act:'expiring'},{l:'Exp',v:s.expired,c:'#ef4444',act:'expired'}], foot:`${s.total} total · ${s.usedSeats}/${s.totSeats} seats` },
+        active: { val:s.active, valText:String(s.active), pct:s.total?Math.round((s.active/s.total)*100):100, alert:'green', pills:[{cls:'on',t:`${s.active} Active`,act:'active'},{cls:'perp',t:`♾ ${s.perpetual} Perpetual`,act:'perpetual'}], foot:'Valid subscriptions & permanent keys' },
+        expiring: { val:s.expiring, valText:String(s.expiring), pct:s.total?Math.round((s.expiring/s.total)*100):0, alert:s.expiring>0?'amber':'green', pills:[{cls:s.expiring?'warn':'on',t:`≤ ${s.warnDays} days`,act:'expiring'},{cls:'off',t:`${s.expired} Expired`,act:'expired'}], bars:[{l:`${s.warnDays}d`,v:s.expiring,c:'#f59e0b',act:'expiring'},{l:'Exp',v:s.expired,c:'#ef4444',act:'expired'},{l:'Act',v:s.active,c:'#1687d9',act:'active'}], foot:'2-month procurement renewal radar' },
+        expired: { val:s.expired, valText:String(s.expired), pct:s.total?Math.round((s.expired/s.total)*100):0, alert:s.expired>0?'red':'green', pills:[{cls:s.expired?'off':'on',t:s.expired?`${s.expired} Urgent`:'All current',act:'expired'}], foot:'Past expiry — renew immediately' },
+        perpetual: { val:s.perpetual, valText:String(s.perpetual), pct:s.total?Math.round((s.perpetual/s.total)*100):0, alert:'green', pills:[{cls:'perp',t:'♾ Lifetime / OEM',act:'perpetual'},{cls:'on',t:`of ${s.total} total`,act:'all'}], foot:'Windows, Office & permanent licenses' },
+        portfolio_value: { val:s.totVal, valText:'₹'+s.totVal.toLocaleString('en-IN'), pct:100, alert:'green', pills:[{cls:'on',t:`${s.total} apps`,act:'all'},{cls:'perp',t:`${s.totSeats} seats`,act:'all'}], foot:'Total recorded software portfolio' },
       };
       return map[mk] || map.overview_summary;
     }
@@ -41168,12 +41248,12 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
       const ret = tks.filter(x => Number(x.reopenCount || 0) > 0).length;
       const pendTasks = (liveCache.tasks || []).filter(x => x.status !== 'Completed' && x.status !== 'Cancelled').length;
       const activeCnt = open + prog;
-      if(mk === 'open') return { val:open, valText:String(open), pct:tks.length?Math.round((open/tks.length)*100):0, alert:open>0?'amber':'green', pills:[{cls:'warn',t:`${open} Open`},{cls:'on',t:`${prog} Active`}], foot:'Awaiting IT response' };
-      if(mk === 'in_progress') return { val:prog, valText:String(prog), pct:tks.length?Math.round((prog/tks.length)*100):0, alert:'green', pills:[{cls:'on',t:`${prog} In progress`}], foot:'Currently being worked on' };
-      if(mk === 'material') return { val:mat, valText:String(mat), pct:tks.length?Math.round((mat/tks.length)*100):0, alert:mat>0?'amber':'green', pills:[{cls:'warn',t:`${mat} Open reqs`}], foot:'Pending material issuance' };
-      if(mk === 'returned') return { val:ret, valText:String(ret), pct:0, alert:ret>0?'red':'green', pills:[{cls:ret?'off':'on',t:`${ret} Re-opened`}], foot:'Returned tickets needing follow-up' };
-      if(mk === 'resolved') return { val:done, valText:String(done), pct:tks.length?Math.round((done/tks.length)*100):100, alert:'green', pills:[{cls:'on',t:`${done} Resolved`}], foot:'Closed support issues' };
-      return { val:activeCnt, valText:String(activeCnt), pct:tks.length?Math.round((done/Math.max(1,tks.length))*100):100, alert:open>0?'amber':'green', pills:[{cls:open?'warn':'on',t:`${open} Open`},{cls:'on',t:`${prog} In Prog`},{cls:'perp',t:`☑ ${pendTasks} Tasks`}], split:[{v:done,c:'#10b981'},{v:prog,c:'#3b82f6'},{v:open,c:'#f59e0b'}], foot:`${done} closed · ${pendTasks} pending tasks` };
+      if(mk === 'open') return { val:open, valText:String(open), pct:tks.length?Math.round((open/tks.length)*100):0, alert:open>0?'amber':'green', pills:[{cls:'warn',t:`${open} Open`,act:'open'},{cls:'on',t:`${prog} Active`,act:'in_progress'}], foot:'Awaiting IT response' };
+      if(mk === 'in_progress') return { val:prog, valText:String(prog), pct:tks.length?Math.round((prog/tks.length)*100):0, alert:'green', pills:[{cls:'on',t:`${prog} In progress`,act:'in_progress'}], foot:'Currently being worked on' };
+      if(mk === 'material') return { val:mat, valText:String(mat), pct:tks.length?Math.round((mat/tks.length)*100):0, alert:mat>0?'amber':'green', pills:[{cls:'warn',t:`${mat} Open reqs`,act:'material'}], foot:'Pending material issuance' };
+      if(mk === 'returned') return { val:ret, valText:String(ret), pct:0, alert:ret>0?'red':'green', pills:[{cls:ret?'off':'on',t:`${ret} Re-opened`,act:'returned'}], foot:'Returned tickets needing follow-up' };
+      if(mk === 'resolved') return { val:done, valText:String(done), pct:tks.length?Math.round((done/tks.length)*100):100, alert:'green', pills:[{cls:'on',t:`${done} Resolved`,act:'resolved'}], foot:'Closed support issues' };
+      return { val:activeCnt, valText:String(activeCnt), pct:tks.length?Math.round((done/Math.max(1,tks.length))*100):100, alert:open>0?'amber':'green', pills:[{cls:open?'warn':'on',t:`${open} Open`,act:'open'},{cls:'on',t:`${prog} In Prog`,act:'in_progress'},{cls:'perp',t:`☑ ${pendTasks} Tasks`,act:'tasks'}], split:[{v:done,c:'#1687d9',act:'resolved'},{v:prog,c:'#6366f1',act:'in_progress'},{v:open,c:'#f59e0b',act:'open'}], foot:`${done} closed · ${pendTasks} pending tasks` };
     }
 
     if(sm === 'tasks'){
@@ -41183,20 +41263,20 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
       const over = list.filter(x => x.isOverdue && x.status !== 'Completed').length;
       const awaitAcc = list.filter(x => x.acceptanceStatus === 'pending').length;
       const pct = list.length ? Math.round((done / list.length) * 100) : 100;
-      if(mk === 'overdue') return { val:over, valText:String(over), pct, alert:over>0?'red':'green', pills:[{cls:over?'off':'on',t:`${over} Overdue`}], foot:'Needs immediate attention' };
-      if(mk === 'awaiting') return { val:awaitAcc, valText:String(awaitAcc), pct, alert:awaitAcc>0?'amber':'green', pills:[{cls:'warn',t:`${awaitAcc} Pending accept`}], foot:'Delegated handoffs' };
-      if(mk === 'completed') return { val:done, valText:String(done), pct, alert:'green', pills:[{cls:'on',t:`${pct}% done`}], foot:`${done} of ${list.length} tasks` };
-      return { val:pend, valText:String(pend), pct, alert:over>0?'red':(pend>0?'amber':'green'), pills:[{cls:'warn',t:`${pend} Pending`},{cls:'on',t:`${done} Done`},{cls:over?'off':'',t:`${over} Overdue`}], foot:`${pct}% completion rate` };
+      if(mk === 'overdue') return { val:over, valText:String(over), pct, alert:over>0?'red':'green', pills:[{cls:over?'off':'on',t:`${over} Overdue`,act:'overdue'}], foot:'Needs immediate attention' };
+      if(mk === 'awaiting') return { val:awaitAcc, valText:String(awaitAcc), pct, alert:awaitAcc>0?'amber':'green', pills:[{cls:'warn',t:`${awaitAcc} Pending accept`,act:'awaiting'}], foot:'Delegated handoffs' };
+      if(mk === 'completed') return { val:done, valText:String(done), pct, alert:'green', pills:[{cls:'on',t:`${pct}% done`,act:'completed'}], foot:`${done} of ${list.length} tasks` };
+      return { val:pend, valText:String(pend), pct, alert:over>0?'red':(pend>0?'amber':'green'), pills:[{cls:'warn',t:`${pend} Pending`,act:'pending'},{cls:'on',t:`${done} Done`,act:'completed'},{cls:over?'off':'',t:`${over} Overdue`,act:'overdue'}], foot:`${pct}% completion rate` };
     }
 
     if(sm === 'printers'){
       const ps = liveCache.printers?.summary || {};
       const tot = Number(ps.total || 0), on = Number(ps.online || 0), off = Number(ps.offline || 0), usb = Number(ps.usb || 0);
       const sws = swSummary();
-      if(mk === 'offline') return { val:off, valText:String(off), pct:tot?Math.round((on/tot)*100):100, alert:off>0?'red':'green', pills:[{cls:off?'off':'on',t:`${off} Offline`},{cls:'on',t:`${on} Online`}], foot:'LAN / Wi-Fi printers down' };
-      if(mk === 'servers') return { val:ps.printServers||0, valText:String(ps.printServers||0), pct:100, alert:'green', pills:[{cls:'on',t:`CUPS & 1-Click`}], foot:'Department print servers' };
-      if(mk === 'gpo') return { val:ps.gpoMappings||0, valText:String(ps.gpoMappings||0), pct:100, alert:'green', pills:[{cls:'perp',t:'AD GPO rules'}], foot:'Auto-deployed LAN/Wi-Fi policies' };
-      return { val:tot, valText:String(tot), pct:tot?Math.round(((on+usb)/tot)*100):100, alert:off>0?'red':((sws.expired+sws.expiring)>0?'amber':'green'), pills:[{cls:'on',t:`${on} Online`},{cls:off?'off':'',t:`${off} Offline`},{cls:'perp',t:`${usb} USB`}], bars:[{l:'On',v:on,c:'#10b981'},{l:'Off',v:off,c:'#ef4444'},{l:'USB',v:usb,c:'#6366f1'}], foot:`${ps.printServers||0} Dept Servers · ${ps.gpoMappings||0} GPO` };
+      if(mk === 'offline') return { val:off, valText:String(off), pct:tot?Math.round((on/tot)*100):100, alert:off>0?'red':'green', pills:[{cls:off?'off':'on',t:`${off} Offline`,act:'offline'},{cls:'on',t:`${on} Online`,act:'online'}], foot:'LAN / Wi-Fi printers down' };
+      if(mk === 'servers') return { val:ps.printServers||0, valText:String(ps.printServers||0), pct:100, alert:'green', pills:[{cls:'on',t:`CUPS & 1-Click`,act:'all'}], foot:'Department print servers' };
+      if(mk === 'gpo') return { val:ps.gpoMappings||0, valText:String(ps.gpoMappings||0), pct:100, alert:'green', pills:[{cls:'perp',t:'AD GPO rules',act:'all'}], foot:'Auto-deployed LAN/Wi-Fi policies' };
+      return { val:tot, valText:String(tot), pct:tot?Math.round(((on+usb)/tot)*100):100, alert:off>0?'red':((sws.expired+sws.expiring)>0?'amber':'green'), pills:[{cls:'on',t:`${on} Online`,act:'online'},{cls:off?'off':'',t:`${off} Offline`,act:'offline'},{cls:'perp',t:`${usb} USB`,act:'usb'}], bars:[{l:'On',v:on,c:'#1687d9',act:'online'},{l:'Off',v:off,c:'#ef4444',act:'offline'},{l:'USB',v:usb,c:'#6366f1',act:'usb'}], foot:`${ps.printServers||0} Dept Servers · ${ps.gpoMappings||0} GPO` };
     }
 
     if(sm === 'ad'){
@@ -41213,9 +41293,9 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     if(sm === 'flapping'){
       const fs = liveCache.flapping?.summary || {};
       const tot = Number(fs.flappingTotal || 0), cc = Number(fs.surveillanceFlapping || 0), sws = Number(fs.sharedSwitchSuspects || 0), iso = Number(fs.isolatedCableSuspects || 0);
-      if(mk === 'cctv') return { val:cc, valText:String(cc), pct:0, alert:cc>0?'red':'green', pills:[{cls:cc?'off':'on',t:`${cc} CCTV Flapping`},{cls:'warn',t:`${sws} Switch`}], bars:[{l:'CCTV',v:cc,c:'#ef4444'},{l:'Sw',v:sws,c:'#f59e0b'},{l:'Cbl',v:iso,c:'#6366f1'}], foot:'Offline ↔ Online in last 24h' };
-      if(mk === 'switch_suspect') return { val:sws, valText:String(sws), pct:0, alert:sws>0?'red':'green', pills:[{cls:sws?'off':'on',t:`${sws} Switch/Power`}], foot:'Simultaneous multi-device drops' };
-      return { val:tot, valText:String(tot), pct:0, alert:tot>0?'red':'green', pills:[{cls:tot?'off':'on',t:`${tot} Unstable`},{cls:'warn',t:`${sws} Switch`},{cls:'perp',t:`${iso} Cable`}], bars:[{l:'CCTV',v:cc,c:'#ef4444'},{l:'Sw',v:sws,c:'#f59e0b'},{l:'Cbl',v:iso,c:'#6366f1'}], foot:'24h Offline ↔ Online diagnostics' };
+      if(mk === 'cctv') return { val:cc, valText:String(cc), pct:0, alert:cc>0?'red':'green', pills:[{cls:cc?'off':'on',t:`${cc} CCTV Flapping`,act:'cctv'},{cls:'warn',t:`${sws} Switch`,act:'switch'}], bars:[{l:'CCTV',v:cc,c:'#ef4444',act:'cctv'},{l:'Sw',v:sws,c:'#f59e0b',act:'switch'},{l:'Cbl',v:iso,c:'#6366f1',act:'cable'}], foot:'Offline ↔ Online in last 24h' };
+      if(mk === 'switch_suspect') return { val:sws, valText:String(sws), pct:0, alert:sws>0?'red':'green', pills:[{cls:sws?'off':'on',t:`${sws} Switch/Power`,act:'switch'}], foot:'Simultaneous multi-device drops' };
+      return { val:tot, valText:String(tot), pct:0, alert:tot>0?'red':'green', pills:[{cls:tot?'off':'on',t:`${tot} Unstable`,act:'all'},{cls:'warn',t:`${sws} Switch`,act:'switch'},{cls:'perp',t:`${iso} Cable`,act:'cable'}], bars:[{l:'CCTV',v:cc,c:'#ef4444',act:'cctv'},{l:'Sw',v:sws,c:'#f59e0b',act:'switch'},{l:'Cbl',v:iso,c:'#6366f1',act:'cable'}], foot:'24h Offline ↔ Online diagnostics' };
     }
 
     if(sm === 'maintenance'){
@@ -41290,43 +41370,89 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     const off = list.filter(a => stOf(a) === 'Offline').length;
     const other = Math.max(0, list.length - on - off);
     const pct = (on + off) > 0 ? Math.round((on / (on + off)) * 100) : (list.length ? 0 : 100);
+    const stFilter = String(t.status || 'all').toLowerCase();
+    const isOnlyOnline = stFilter === 'online';
+    const isOnlyOffline = ['offline','offline7','offline_or_maint'].includes(stFilter) || (stFilter === 'attention' && on === 0);
+    let pills;
+    if(isOnlyOnline){
+      pills = [{ cls:'on', t:`${on} Online`, act:'online', tip:'Click to inspect Online devices' }];
+    } else if(isOnlyOffline){
+      pills = [
+        { cls: off > 0 ? 'off' : '', t:`${off} Offline`, act:'offline', tip:'Click to inspect Offline devices' },
+        ...(other > 0 ? [{ cls:'warn', t:`${other} Other`, act:'pending', tip:'Click to inspect Pending / Maintenance devices' }] : []),
+      ];
+    } else {
+      pills = [
+        { cls:'on', t:`${on} Online`, act:'online', tip:'Click to inspect Online devices only' },
+        { cls: off > 0 ? 'off' : '', t:`${off} Offline`, act:'offline', tip:'Click to inspect Offline devices only' },
+        ...(other > 0 ? [{ cls:'warn', t:`${other} Pend`, act:'pending', tip:'Click to inspect Not Checked / Pending devices' }] : []),
+      ];
+    }
     return {
       val: list.length,
       valText: String(list.length),
       pct,
       alert: off > 0 ? 'red' : (on > 0 ? 'green' : 'amber'),
-      pills: [
-        { cls:'on', t:`${on} Online` },
-        { cls: off > 0 ? 'off' : '', t:`${off} Offline` },
-        ...(other > 0 ? [{ cls:'', t:`${other} Pending` }] : []),
+      pills,
+      bars: [
+        { l:'On', v:on, c:'#1687d9', act:'online', tip:`Online (${on}) — click to inspect` },
+        { l:'Off', v:off, c:'#ef4444', act:'offline', tip:`Offline (${off}) — click to inspect` },
+        { l:'Pend', v:other, c:'#e6b637', act:'pending', tip:`Pending / Not Checked (${other}) — click to inspect` },
       ],
-      bars: [{ l:'On', v:on, c:'#10b981' }, { l:'Off', v:off, c:'#ef4444' }, { l:'Pend', v:other, c:'#94a3b8' }],
-      split: [{ v:on, c:'#10b981' }, { v:off, c:'#ef4444' }, { v:other, c:'#cbd5e1' }],
+      split: [
+        { v:on, c:'#1687d9', act:'online', tip:`Online (${on})` },
+        { v:off, c:'#ef4444', act:'offline', tip:`Offline (${off})` },
+        { v:other, c:'#e6b637', act:'pending', tip:`Pending (${other})` },
+      ],
       foot: t.foot || `${on} online · ${off} offline`,
     };
   }
 
-  /* ---- 4. RENDER COMPACT GRAPHICAL OVERVIEW TILE CARD ---- */
-  function renderGraphicPart(viz, m, accent){
+  /* ---- 4. RENDER COMPACT GRAPHICAL OVERVIEW TILE CARD + STICKY-NOTE COLORS ---- */
+  const STICKY_SWATCHES = [
+    { name:'Clean White', bg:'', c:'' },
+    { name:'Sky Blue', bg:'#eff6ff', c:'#1687d9' },
+    { name:'Soft Mint', bg:'#ecfdf5', c:'#157a54' },
+    { name:'Warm Butter', bg:'#fefce8', c:'#ca8a04' },
+    { name:'Soft Rose', bg:'#fff1f2', c:'#e11d48' },
+    { name:'Lavender', bg:'#f5f3ff', c:'#7c3aed' },
+    { name:'Warm Peach', bg:'#fff7ed', c:'#ea580c' },
+    { name:'Aqua Teal', bg:'#f0fdfa', c:'#0d9488' },
+    { name:'Indigo Mist', bg:'#eef2ff', c:'#4f46e5' },
+    { name:'Cool Slate', bg:'#f1f5f9', c:'#475569' },
+  ];
+
+  function renderPillHtml(p, clickFn, targetId){
+    const act = p.act ? String(p.act) : '';
+    const actAttr = act ? ` data-gx-act="${escH(act)}" title="${escH(p.tip || 'Click to inspect ' + p.t)}" onclick="${clickFn}(event,'${escH(targetId)}','${escH(act)}')"` : '';
+    return `<span class="ns-gx-pill ${escH(p.cls||'')}"${actAttr}>${escH(p.t)}</span>`;
+  }
+
+  function renderGraphicPart(viz, m, accent, clickFn='', targetId=''){
     if(viz === 'ring'){
       const pct = Math.max(0, Math.min(100, Number(m.pct ?? 0)));
-      const r = 23, circ = 2 * Math.PI * r, dash = (pct / 100) * circ;
-      return `<div class="ns-gx-ring-wrap"><svg viewBox="0 0 58 58"><circle cx="29" cy="29" r="${r}" fill="none" stroke="rgba(148,163,184,.22)" stroke-width="5.5"/><circle cx="29" cy="29" r="${r}" fill="none" stroke="${escH(accent)}" stroke-width="5.5" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" stroke-linecap="round"/></svg><div class="ns-gx-ring-txt">${pct}%</div></div>`;
+      const r = 19, circ = 2 * Math.PI * r, dash = (pct / 100) * circ;
+      return `<div class="ns-gx-ring-wrap"><svg viewBox="0 0 46 46"><circle cx="23" cy="23" r="${r}" fill="none" stroke="rgba(148,163,184,.22)" stroke-width="5"/><circle cx="23" cy="23" r="${r}" fill="none" stroke="${escH(accent)}" stroke-width="5" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" stroke-linecap="round"/></svg><div class="ns-gx-ring-txt">${pct}%</div></div>`;
     }
     if(viz === 'bars' && Array.isArray(m.bars) && m.bars.length){
       const maxV = Math.max(1, ...m.bars.map(b => Number(b.v || 0)));
       return `<div class="ns-gx-mini-bars">${m.bars.map(b => {
-        const h = b.v > 0 ? Math.max(18, Math.round((b.v / maxV) * 100)) : 8;
-        return `<div class="ns-gx-mbar-col"><div class="ns-gx-mbar-track"><div class="ns-gx-mbar-fill" style="height:${h}%;background:${b.c}"></div></div><span class="ns-gx-mbar-lbl">${escH(b.l)}</span></div>`;
+        const h = b.v > 0 ? Math.max(16, Math.round((b.v / maxV) * 100)) : 6;
+        const op = b.v > 0 ? 1 : 0.25;
+        const actAttr = (b.act && clickFn) ? ` data-gx-act="${escH(b.act)}" title="${escH(b.tip || b.l + ': ' + b.v)}" onclick="${clickFn}(event,'${escH(targetId)}','${escH(b.act)}')"` : '';
+        return `<div class="ns-gx-mbar-col"${actAttr}><div class="ns-gx-mbar-track"><div class="ns-gx-mbar-fill" style="height:${h}%;background:${b.c};opacity:${op}"></div></div><span class="ns-gx-mbar-lbl">${escH(b.l)}</span></div>`;
       }).join('')}</div>`;
     }
     return '';
   }
 
-  function renderSplitBar(viz, m){
+  function renderSplitBar(viz, m, clickFn='', targetId=''){
     if(viz !== 'split' || !Array.isArray(m.split)) return '';
     const sum = Math.max(1, m.split.reduce((a, x) => a + Number(x.v || 0), 0));
-    return `<div class="ns-gx-split-wrap"><div class="ns-gx-split-bar">${m.split.map(s => `<div class="ns-gx-split-seg" style="width:${((s.v / sum) * 100).toFixed(1)}%;background:${s.c}"></div>`).join('')}</div></div>`;
+    return `<div class="ns-gx-split-wrap"><div class="ns-gx-split-bar">${m.split.map(s => {
+      const actAttr = (s.act && clickFn) ? ` data-gx-act="${escH(s.act)}" title="${escH(s.tip || '')}" onclick="${clickFn}(event,'${escH(targetId)}','${escH(s.act)}')"` : '';
+      return `<div class="ns-gx-split-seg"${actAttr} style="width:${((s.v / sum) * 100).toFixed(1)}%;background:${s.c}"></div>`;
+    }).join('')}</div></div>`;
   }
 
   function renderOverviewCardHtml(t, matched, meta){
@@ -41335,31 +41461,38 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     const modMeta = MODULE_METRICS[sm] || MODULE_METRICS.assets;
     const accent = t.color || modMeta.color || '#157a54';
     const bg = t.bg || modMeta.bg || '#e7f6ee';
+    const cardBg = String(t.cardBg || '').trim();
+    const cardBgStyle = cardBg ? `--gx-card-bg:${escH(cardBg)};--gx-card-bd:${escH(accent)}40;` : '';
+    const stickyAttr = cardBg ? ' data-has-sticky-bg="1"' : '';
     const viz = (t.vizStyle && t.vizStyle !== 'auto') ? t.vizStyle : (sm === 'software' || sm === 'tasks' ? 'ring' : (sm === 'surveillance' || sm === 'tickets' ? 'split' : 'bars'));
-    const rightGfx = renderGraphicPart(viz, m, accent);
-    const splitGfx = renderSplitBar(viz, m);
+    const clickFn = 'window.nsUniversalTiles?.onTilePartClick';
+    const rightGfx = renderGraphicPart(viz, m, accent, clickFn, t.id);
+    const splitGfx = renderSplitBar(viz, m, clickFn, t.id);
     const valAttr = meta?.valAttr || '';
     const footAttr = meta?.footAttr || '';
     const subCnt = meta?.subCnt || 0;
     const holoCls = viz === 'holo3d' ? ' viz-holo3d' : '';
 
     return `
-      <div class="ov-custom-tile ns-gx-tile${holoCls}" draggable="true" data-ov-tile-id="${escH(t.id)}" style="--gx-c:${escH(accent)};--gx-bg:${escH(bg)};--gx-glow:${escH(accent)}22" onclick="openTileDrilldown('overview','${escH(t.id)}')" ondragstart="window.nsUniversalTiles?.onGridDragStart?.(event,'${escH(t.id)}')" ondragover="window.nsUniversalTiles?.onGridDragOver?.(event)" ondragleave="event.currentTarget.classList.remove('drag-over')" ondrop="window.nsUniversalTiles?.onGridDrop?.(event,'${escH(t.id)}')" ondragend="event.currentTarget.classList.remove('dragging')">
+      <div class="ov-custom-tile ns-gx-tile${holoCls}" draggable="true" data-ov-tile-id="${escH(t.id)}"${stickyAttr} style="${cardBgStyle}--gx-c:${escH(accent)};--gx-bg:${escH(bg)};--gx-glow:${escH(accent)}20" onclick="openTileDrilldown('overview','${escH(t.id)}')" ondragstart="window.nsUniversalTiles?.onGridDragStart?.(event,'${escH(t.id)}')" ondragover="window.nsUniversalTiles?.onGridDragOver?.(event)" ondragleave="event.currentTarget.classList.remove('drag-over')" ondrop="window.nsUniversalTiles?.onGridDrop?.(event,'${escH(t.id)}')" ondragend="event.currentTarget.classList.remove('dragging')">
         <div class="ns-gx-head">
           <div class="ns-gx-title-wrap">
             <i class="ns-live-dot ${escH(m.alert || 'green')}"></i>
             <span class="ns-gx-cat-tag">${escH(t.title)}</span>
           </div>
-          <span class="ns-gx-ico">${escH(t.icon || modMeta.icon)}</span>
+          <div class="ns-gx-head-right">
+            <button type="button" class="ns-tile-color-btn" title="Change tile color (Sticky Note style)" onclick="window.nsUniversalTiles?.openStickyColorMenu?.(event,'overview','${escH(t.id)}')">🎨</button>
+            <span class="ns-gx-ico">${escH(t.icon || modMeta.icon)}</span>
+          </div>
         </div>
         <div class="ns-gx-body">
           <div class="ns-gx-num-col">
             <div class="ov-tile-val ns-gx-val"${valAttr}>${escH(m.valText)}</div>
-            <div class="ns-gx-pills">
-              ${(m.pills || []).slice(0, 4).map(p => `<span class="ns-gx-pill ${escH(p.cls||'')}">${escH(p.t)}</span>`).join('')}
-            </div>
           </div>
           ${rightGfx}
+        </div>
+        <div class="ns-gx-pills">
+          ${(m.pills || []).slice(0, 3).map(p => renderPillHtml(p, clickFn, t.id)).join('')}
         </div>
         ${splitGfx}
         <div class="ns-gx-foot">
@@ -41375,6 +41508,7 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     const m = evalTileMetrics(t, matched);
     const sm = t.sourceModule || 'assets';
     const viz = (t.vizStyle && t.vizStyle !== 'auto') ? t.vizStyle : (sm === 'software' || sm === 'tasks' ? 'ring' : (sm === 'surveillance' || sm === 'tickets' ? 'split' : 'bars'));
+    const clickFn = 'window.nsUniversalTiles?.onTilePartClick';
     const dot = card.querySelector('.ns-live-dot');
     const nextDotCls = 'ns-live-dot ' + (m.alert || 'green');
     if(dot && dot.className !== nextDotCls) dot.className = nextDotCls;
@@ -41382,12 +41516,12 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     if(valEl && valEl.textContent !== String(m.valText)) valEl.textContent = String(m.valText);
     const pillsEl = card.querySelector('.ns-gx-pills');
     if(pillsEl){
-      const pillsHtml = (m.pills || []).slice(0, 4).map(p => `<span class="ns-gx-pill ${escH(p.cls||'')}">${escH(p.t)}</span>`).join('');
+      const pillsHtml = (m.pills || []).slice(0, 3).map(p => renderPillHtml(p, clickFn, t.id)).join('');
       if(pillsEl.innerHTML !== pillsHtml) pillsEl.innerHTML = pillsHtml;
     }
     if(viz === 'ring'){
       const pct = Math.max(0, Math.min(100, Number(m.pct ?? 0)));
-      const r = 23, circ = 2 * Math.PI * r, dash = (pct / 100) * circ;
+      const r = 19, circ = 2 * Math.PI * r, dash = (pct / 100) * circ;
       const ringArc = card.querySelector('.ns-gx-ring-wrap svg circle:nth-child(2)');
       const ringTxt = card.querySelector('.ns-gx-ring-txt');
       if(ringArc) ringArc.setAttribute('stroke-dasharray', `${dash.toFixed(1)} ${circ.toFixed(1)}`);
@@ -41397,8 +41531,9 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
       const fills = card.querySelectorAll('.ns-gx-mbar-fill');
       const lbls = card.querySelectorAll('.ns-gx-mbar-lbl');
       m.bars.forEach((b, idx) => {
-        const h = b.v > 0 ? Math.max(18, Math.round((b.v / maxV) * 100)) : 8;
-        if(fills[idx]){ fills[idx].style.height = h + '%'; fills[idx].style.background = b.c; }
+        const h = b.v > 0 ? Math.max(16, Math.round((b.v / maxV) * 100)) : 6;
+        const op = b.v > 0 ? '1' : '0.25';
+        if(fills[idx]){ fills[idx].style.height = h + '%'; fills[idx].style.background = b.c; fills[idx].style.opacity = op; }
         if(lbls[idx] && lbls[idx].textContent !== b.l) lbls[idx].textContent = b.l;
       });
     } else if(viz === 'split' && Array.isArray(m.split)){
@@ -41411,6 +41546,193 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     const footEl = card.querySelector('.ns-gx-foot > span:first-child');
     const footText = String(m.foot || meta?.footText || '');
     if(footEl && footEl.textContent !== footText) footEl.textContent = footText;
+  }
+
+  /* ---- 4B. ACCURATE CLICK DRILL-DOWN FOR ONLINE / OFFLINE / PENDING PILLS & BARS ---- */
+  function openAssetPartDrill(baseTile, act){
+    const sm = baseTile.sourceModule || 'assets';
+    const actLow = String(act || '').toLowerCase();
+    const stMap = {
+      online: { status:'online', suffix:'Online', filterStatus:'Online', color:'#1687d9', bg:'#eff6ff' },
+      offline: { status:'offline', suffix:'Offline', filterStatus:'Offline', color:'#dc2626', bg:'#fef2f2' },
+      pending: { status:'unverified', suffix:'Pending / Not Checked', filterStatus:'', color:'#d97706', bg:'#fffbeb' },
+    };
+    const spec = stMap[actLow];
+    if(!spec){
+      const targetMod = sm === 'datacenter' ? 'datacenter' : (sm === 'surveillance' ? 'surveillance' : 'overview');
+      const baseScope = { ...baseTile };
+      if(sm === 'surveillance' && !baseScope.type) baseScope.type = 'Surveillance';
+      if(sm === 'datacenter' && !baseScope.site) baseScope.site = window.nsTileMgrBridge?.getActiveSiteScope?.() || '';
+      window.openAdHocTileDrilldown?.(targetMod, baseScope);
+      return;
+    }
+    const targetMod = sm === 'datacenter' ? 'datacenter' : (sm === 'surveillance' ? 'surveillance' : 'overview');
+    const parentNode = { ...baseTile };
+    if(sm === 'surveillance' && !parentNode.type) parentNode.type = 'Surveillance';
+    if(sm === 'datacenter' && !parentNode.site) parentNode.site = window.nsTileMgrBridge?.getActiveSiteScope?.() || '';
+    const filterTile = {
+      id: `${baseTile.id || 'tile'}-${actLow}`,
+      title: `${baseTile.title || 'Devices'} · ${spec.suffix}`,
+      icon: baseTile.icon || '▦',
+      color: spec.color,
+      bg: spec.bg,
+      status: spec.status,
+      type: parentNode.type || '',
+      subtype: parentNode.subtype || '',
+      site: parentNode.site || '',
+      dept: parentNode.dept || '',
+      keyword: parentNode.keyword || '',
+      assetFilterType: parentNode.type || (sm === 'surveillance' ? 'Surveillance' : ''),
+      assetFilterSubtype: parentNode.subtype || '',
+      assetFilterStatus: spec.filterStatus,
+      defaultDimension: 'category',
+      subtiles: [],
+    };
+    window.openAdHocTileDrilldown?.(targetMod, filterTile, [parentNode]);
+  }
+
+  function onTilePartClick(ev, tileId, act){
+    ev?.stopPropagation?.();
+    const br = window.nsTileMgrBridge;
+    if(!br) return;
+    const cfg = br.getModuleCfg('overview');
+    const path = br.findTileNodeById(cfg.tiles, tileId);
+    const t = path?.[path.length - 1];
+    if(!t) return;
+    const sm = t.sourceModule || 'assets';
+    if(sm === 'software'){
+      window.openSoftwareDrilldown?.(act || 'all');
+      return;
+    }
+    if(['assets','surveillance','datacenter'].includes(sm)){
+      openAssetPartDrill(t, act);
+      return;
+    }
+    if(sm === 'tickets' && act === 'tasks'){
+      openModuleTileDrilldown({ ...t, sourceModule:'tasks', title:'Pending Tasks', icon:'☑', color:'#0ea5e9', bg:'#f0f9ff' }, 'pending');
+      return;
+    }
+    openModuleTileDrilldown(t, act);
+  }
+
+  function onCanvasPartClick(ev, wid, act){
+    ev?.stopPropagation?.();
+    const b = activeBoard();
+    const it = b.items.find(x => x.id === wid);
+    if(!it) return;
+    const sm = it.sourceModule || 'assets';
+    if(sm === 'software'){ window.openSoftwareDrilldown?.(act || 'all'); return; }
+    if(['assets','surveillance','datacenter'].includes(sm)){
+      openAssetPartDrill(it, act);
+      return;
+    }
+    if(sm === 'tickets' && act === 'tasks'){
+      openModuleTileDrilldown({ ...it, sourceModule:'tasks', title:'Pending Tasks', icon:'☑', color:'#0ea5e9', bg:'#f0f9ff' }, 'pending');
+      return;
+    }
+    openModuleTileDrilldown(it, act);
+  }
+
+  /* ---- 4C. STICKY-NOTE COLOR PICKER POPOVER (OVERVIEW TILES & 3D CANVAS WIDGETS) ---- */
+  let stickyTarget = null;
+  function ensureStickyColorPopover(){
+    let pop = document.getElementById('nsStickyColorPopover');
+    if(pop) return pop;
+    pop = document.createElement('div');
+    pop.id = 'nsStickyColorPopover';
+    pop.addEventListener('click', e => e.stopPropagation());
+    document.body.appendChild(pop);
+    document.addEventListener('click', () => closeStickyColorMenu());
+    document.addEventListener('keydown', e => { if(e.key === 'Escape') closeStickyColorMenu(); });
+    return pop;
+  }
+
+  function closeStickyColorMenu(){
+    const pop = document.getElementById('nsStickyColorPopover');
+    if(pop) pop.classList.remove('open');
+    stickyTarget = null;
+  }
+
+  function openStickyColorMenu(ev, scope, id){
+    ev?.stopPropagation?.();
+    ev?.preventDefault?.();
+    const pop = ensureStickyColorPopover();
+    let curBg = '', curColor = '#1687d9';
+    if(scope === 'overview'){
+      const cfg = window.nsTileMgrBridge?.getModuleCfg('overview');
+      const path = window.nsTileMgrBridge?.findTileNodeById(cfg?.tiles || [], id);
+      const t = path?.[path.length - 1];
+      if(!t) return;
+      curBg = String(t.cardBg || '').toLowerCase();
+      curColor = t.color || '#1687d9';
+    } else if(scope === 'canvas'){
+      const it = activeBoard().items.find(x => x.id === id);
+      if(!it) return;
+      curBg = String(it.cardBg || '').toLowerCase();
+      curColor = it.color || '#1687d9';
+    }
+    stickyTarget = { scope, id };
+    pop.innerHTML = `
+      <div class="ns-sc-head">
+        <span>🎨 Tile Sticky Color</span>
+        <button type="button" style="border:none;background:none;cursor:pointer;font-size:13px;color:#64748b" onclick="window.nsUniversalTiles?.closeStickyColorMenu?.()">✕</button>
+      </div>
+      <div class="ns-sc-grid">
+        ${STICKY_SWATCHES.map((sw, idx) => {
+          const active = curBg === sw.bg.toLowerCase();
+          const fill = sw.bg || '#ffffff';
+          const ring = sw.c || '#cbd5e1';
+          return `<button type="button" class="ns-sc-swatch${active?' active':''}" title="${escH(sw.name)}" style="background:${fill};border-color:${active?'#0f172a':ring}" onclick="window.nsUniversalTiles?.applyStickySwatch?.(${idx})">${active?'✓':''}</button>`;
+        }).join('')}
+      </div>
+      <div class="ns-sc-foot">
+        <label class="ns-sc-custom">
+          <input type="color" value="${escH(curBg || '#eff6ff')}" onchange="window.nsUniversalTiles?.applyCustomStickyColor?.(this.value)">
+          <span>Custom color</span>
+        </label>
+        <button type="button" class="btn" style="padding:3px 8px;font-size:10.5px" onclick="window.nsUniversalTiles?.applyStickySwatch?.(0)">↺ Default</button>
+      </div>`;
+    const btnRect = ev?.currentTarget?.getBoundingClientRect?.() || { left: 200, bottom: 200, right: 224 };
+    pop.classList.add('open');
+    const pw = 228, ph = pop.offsetHeight || 165;
+    const left = Math.max(10, Math.min(window.innerWidth - pw - 12, btnRect.right - pw));
+    const top = (btnRect.bottom + ph + 10 > window.innerHeight) ? Math.max(10, btnRect.top - ph - 6) : (btnRect.bottom + 6);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+  }
+
+  function applyStickyColorValues(bgHex, accentHex=''){
+    if(!stickyTarget) return;
+    const { scope, id } = stickyTarget;
+    if(scope === 'overview'){
+      const br = window.nsTileMgrBridge; if(!br) return;
+      const cfg = JSON.parse(JSON.stringify(br.getModuleCfg('overview')));
+      const path = br.findTileNodeById(cfg.tiles, id);
+      const t = path?.[path.length - 1];
+      if(!t) return;
+      t.cardBg = bgHex || '';
+      if(accentHex) t.color = accentHex;
+      br.saveModuleCfg('overview', cfg);
+      br.renderModuleDynamicTiles('overview');
+      toast(bgHex ? '🎨 Tile color updated' : '↺ Tile color reset to default');
+    } else if(scope === 'canvas'){
+      const b = activeBoard();
+      const it = b.items.find(x => x.id === id);
+      if(!it) return;
+      it.cardBg = bgHex || '';
+      if(accentHex) it.color = accentHex;
+      persistCanvas(true);
+      renderCanvasStudio();
+      toast(bgHex ? '🎨 Widget color updated' : '↺ Widget color reset');
+    }
+    closeStickyColorMenu();
+  }
+  function applyStickySwatch(idx){
+    const sw = STICKY_SWATCHES[idx] || STICKY_SWATCHES[0];
+    applyStickyColorValues(sw.bg, sw.c);
+  }
+  function applyCustomStickyColor(hex){
+    applyStickyColorValues(hex || '', '');
   }
 
   /* Grid Direct Drag & Drop Reorder */
@@ -41433,39 +41755,63 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     dragTileId = '';
   }
 
-  /* ---- 5. UNIVERSAL MODULE DRILL-DOWN MODAL ---- */
-  function openModuleTileDrilldown(t){
+  /* ---- 5. UNIVERSAL MODULE DRILL-DOWN MODAL (WITH SUB-STATUS FILTERING) ---- */
+  function openModuleTileDrilldown(t, filterAct=''){
     const sm = t.sourceModule || 'assets';
     if(sm === 'software'){
       const mkMap = { overview_summary:'all', active:'active', expiring:'expiring', expired:'expired', perpetual:'perpetual', portfolio_value:'all' };
-      window.openSoftwareDrilldown(mkMap[t.metricKey] || 'all');
+      window.openSoftwareDrilldown(filterAct || mkMap[t.metricKey] || 'all');
+      return;
+    }
+    if(['assets','surveillance','datacenter'].includes(sm)){
+      openAssetPartDrill(t, filterAct || '');
       return;
     }
     const modMeta = MODULE_METRICS[sm] || MODULE_METRICS.assets;
-    const m = evalTileMetrics(t, []);
+    const m = evalTileMetrics(t, null);
     const icoEl = document.getElementById('nsModDrillIco');
     if(icoEl){ icoEl.textContent = t.icon || modMeta.icon; icoEl.style.background = t.bg || modMeta.bg; icoEl.style.color = t.color || modMeta.color; }
-    document.getElementById('nsModDrillTitle').textContent = `${t.title} — ${m.valText}`;
-    document.getElementById('nsModDrillSub').textContent = `${modMeta.label} · ${m.foot}`;
-    let rowsHtml = '';
+    const actLbl = filterAct ? ` · ${filterAct.replace(/_/g,' ').toUpperCase()}` : '';
+    let rowsHtml = '', filteredCount = null;
     if(sm === 'tickets'){
-      const tks = (typeof tickets !== 'undefined' && Array.isArray(tickets) ? tickets : []).slice(0, 20);
-      rowsHtml = tks.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>TICKET</th><th>USER</th><th>ISSUE</th><th>STATUS</th></tr></thead><tbody>${tks.map(x=>`<tr><td><b>${escH(x.id)}</b></td><td>${escH(x.name)} · ${escH(x.site)}</td><td>${escH(x.description||x.sub)}</td><td><span class="status">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No tickets recorded.</div>';
+      let tks = (typeof tickets !== 'undefined' && Array.isArray(tickets) ? tickets : []);
+      if(filterAct === 'open') tks = tks.filter(x => x.status === 'Open');
+      else if(filterAct === 'in_progress') tks = tks.filter(x => x.status === 'In progress');
+      else if(filterAct === 'resolved') tks = tks.filter(x => x.status === 'Resolved' || x.status === 'Closed');
+      else if(filterAct === 'material') tks = tks.filter(x => x.kind === 'Material request' && x.status !== 'Closed' && x.status !== 'Resolved');
+      else if(filterAct === 'returned') tks = tks.filter(x => Number(x.reopenCount || 0) > 0);
+      filteredCount = tks.length;
+      rowsHtml = tks.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>TICKET</th><th>USER</th><th>ISSUE</th><th>STATUS</th></tr></thead><tbody>${tks.slice(0,30).map(x=>`<tr><td><b>${escH(x.id)}</b></td><td>${escH(x.name)} · ${escH(x.site)}</td><td>${escH(x.description||x.sub)}</td><td><span class="status">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No matching tickets in this filter.</div>';
     } else if(sm === 'tasks'){
-      const list = (liveCache.tasks || []).slice(0, 20);
-      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>TASK</th><th>ASSIGNEE</th><th>CADENCE</th><th>STATUS</th></tr></thead><tbody>${list.map(x=>`<tr><td><b>${escH(x.title)}</b></td><td>${escH(x.assigneeName||x.ownerName||'—')}</td><td>${escH(x.cadence||'Daily')}</td><td><span class="status">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No tasks loaded yet — click Open Module below.</div>';
+      let list = (liveCache.tasks || []);
+      if(filterAct === 'pending') list = list.filter(x => x.status !== 'Completed' && x.status !== 'Cancelled');
+      else if(filterAct === 'completed') list = list.filter(x => x.status === 'Completed');
+      else if(filterAct === 'overdue') list = list.filter(x => x.isOverdue && x.status !== 'Completed');
+      else if(filterAct === 'awaiting') list = list.filter(x => x.acceptanceStatus === 'pending');
+      filteredCount = list.length;
+      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>TASK</th><th>ASSIGNEE</th><th>CADENCE</th><th>STATUS</th></tr></thead><tbody>${list.slice(0,30).map(x=>`<tr><td><b>${escH(x.title)}</b></td><td>${escH(x.assigneeName||x.ownerName||'—')}</td><td>${escH(x.cadence||'Daily')}</td><td><span class="status">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No matching tasks found.</div>';
     } else if(sm === 'printers'){
-      const list = (liveCache.printers?.printers || []).slice(0, 25);
-      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>PRINTER</th><th>TYPE / LINK</th><th>IP / HOST</th><th>STATUS</th></tr></thead><tbody>${list.map(x=>`<tr><td><b>${escH(x.name)}</b></td><td>${escH(x.connectionType)} · ${escH(x.printerType)}</td><td>${escH(x.ipAddress||x.usbHostPc||'—')}</td><td><span class="status ${x.status==='Online'?'healthy':'warning'}">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No printers configured yet.</div>';
+      let list = (liveCache.printers?.printers || []);
+      if(filterAct === 'online') list = list.filter(x => String(x.status||'').toLowerCase() === 'online');
+      else if(filterAct === 'offline') list = list.filter(x => String(x.status||'').toLowerCase() === 'offline');
+      else if(filterAct === 'usb') list = list.filter(x => String(x.connectionType||'').toUpperCase() === 'USB');
+      filteredCount = list.length;
+      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>PRINTER</th><th>TYPE / LINK</th><th>IP / HOST</th><th>STATUS</th></tr></thead><tbody>${list.slice(0,30).map(x=>`<tr><td><b>${escH(x.name)}</b></td><td>${escH(x.connectionType)} · ${escH(x.printerType)}</td><td>${escH(x.ipAddress||x.usbHostPc||'—')}</td><td><span class="status ${x.status==='Online'?'healthy':'warning'}">${escH(x.status)}</span></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No matching printers in this status.</div>';
     } else if(sm === 'flapping'){
-      const list = (liveCache.flapping?.devices || []).slice(0, 20);
-      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>DEVICE</th><th>IP</th><th>DROPS</th><th>ROOT CAUSE</th></tr></thead><tbody>${list.map(x=>`<tr><td><b>${escH(x.name)}</b></td><td>${escH(x.ip||'—')}</td><td><b>${x.offlineDrops}×</b></td><td>${escH(x.rootCauseLabel)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">✅ Zero flapping devices in last 24h!</div>';
+      let list = (liveCache.flapping?.devices || []);
+      if(filterAct === 'cctv') list = list.filter(x => String(x.category||'').toLowerCase().includes('surv') || String(x.category||'').toLowerCase().includes('cctv'));
+      else if(filterAct === 'switch') list = list.filter(x => String(x.rootCause||'').includes('switch') || String(x.rootCauseLabel||'').toLowerCase().includes('switch'));
+      else if(filterAct === 'cable') list = list.filter(x => String(x.rootCause||'').includes('cable') || String(x.rootCauseLabel||'').toLowerCase().includes('cable'));
+      filteredCount = list.length;
+      rowsHtml = list.length ? `<div class="table-wrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>DEVICE</th><th>IP</th><th>DROPS</th><th>ROOT CAUSE</th></tr></thead><tbody>${list.slice(0,25).map(x=>`<tr><td><b>${escH(x.name)}</b></td><td>${escH(x.ip||'—')}</td><td><b>${x.offlineDrops}×</b></td><td>${escH(x.rootCauseLabel)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">✅ Zero matching flapping devices in last 24h!</div>';
     } else if(sm === 'ad'){
       const list = liveCache.adDomains || [];
       rowsHtml = list.length ? `<div class="table-wrap"><table><thead><tr><th>AD DOMAIN</th><th>USERS</th><th>GROUPS</th><th>COMPUTERS</th></tr></thead><tbody>${list.map(d=>`<tr><td><b>${escH(d.name)}</b></td><td>${d.userCount||0}</td><td>${d.groupCount||0}</td><td>${d.computerCount||0}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty-state">No Active Directory servers configured yet.</div>';
     } else {
       rowsHtml = `<div style="display:flex;gap:8px;flex-wrap:wrap;padding:8px 0">${(m.pills||[]).map(p=>`<span class="ns-gx-pill ${escH(p.cls||'')}" style="font-size:13px;padding:6px 12px">${escH(p.t)}</span>`).join('')}</div><p style="font-size:12.5px;color:#64748b">Click <b>Open ${escH(modMeta.label)} →</b> below to inspect full records and actions.</p>`;
     }
+    document.getElementById('nsModDrillTitle').textContent = `${t.title}${actLbl} — ${filteredCount !== null ? filteredCount : m.valText}`;
+    document.getElementById('nsModDrillSub').textContent = `${modMeta.label} · ${m.foot}`;
     document.getElementById('nsModDrillBody').innerHTML = rowsHtml;
     document.getElementById('nsModDrillFoot').innerHTML = `
       <button type="button" class="btn primary" onclick="window.nsUniversalTiles?.closeModDrill?.();go('${escH(modMeta.view)}')">Open ${escH(modMeta.label)} →</button>
@@ -41685,13 +42031,14 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
     }
     const m = evalTileMetrics(it, null);
     const viz = it.vizStyle || 'bars';
-    const gfx = renderGraphicPart(viz, m, it.color || '#38bdf8');
-    const spl = renderSplitBar(viz, m);
+    const clickFn = 'window.nsUniversalTiles?.onCanvasPartClick';
+    const gfx = renderGraphicPart(viz, m, it.color || '#38bdf8', clickFn, it.id);
+    const spl = renderSplitBar(viz, m, clickFn, it.id);
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer" onclick="window.nsUniversalTiles?.openModuleTileDrilldown?.(${JSON.stringify({ title:it.title, sourceModule:it.sourceModule, metricKey:it.metricKey, icon:it.icon, color:it.color }).replace(/"/g,'&quot;')})">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:pointer" onclick="window.nsUniversalTiles?.onCanvasPartClick?.(event,'${escH(it.id)}','')">
         <div>
-          <div style="font:800 30px/1.05 'Manrope',system-ui,sans-serif;color:${isCyber?'#f8fafc':'#0f172a'}">${escH(m.valText)}</div>
-          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${(m.pills||[]).slice(0,3).map(p=>`<span class="ns-gx-pill ${escH(p.cls||'')}">${escH(p.t)}</span>`).join('')}</div>
+          <div style="font:800 28px/1.05 'Manrope',system-ui,sans-serif;color:${isCyber?'#f8fafc':'#0f172a'}">${escH(m.valText)}</div>
+          <div style="display:flex;gap:5px;flex-wrap:wrap;margin-top:6px">${(m.pills||[]).slice(0,3).map(p=>renderPillHtml(p, clickFn, it.id)).join('')}</div>
         </div>
         ${gfx}
       </div>
@@ -41743,18 +42090,23 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
           </div>
           <div class="ns-cstudio-stage" id="nsCanvasStage">
             <div class="ns-cstudio-canvas" id="nsCanvasSurface">
-              ${b.items.map(it => `
-                <div class="ns-cw-box" data-cw-id="${escH(it.id)}" style="left:${it.x}px;top:${it.y}px;width:${it.w}px;height:${it.h}px">
+              ${b.items.map(it => {
+                const cBg = String(it.cardBg || '').trim();
+                const bgCss = cBg ? (isCyber ? `background:color-mix(in srgb,${escH(it.color||'#38bdf8')} 22%,rgba(12,24,48,.90));border-color:${escH(it.color||'#38bdf8')}66;` : `background:${escH(cBg)};border-color:${escH(it.color||'#cbd5e1')}55;`) : '';
+                return `
+                <div class="ns-cw-box" data-cw-id="${escH(it.id)}" style="left:${it.x}px;top:${it.y}px;width:${it.w}px;height:${it.h}px;${bgCss}">
                   <div class="ns-cw-head${cState.locked?' locked':''}" onpointerdown="window.nsUniversalTiles?.startCwDrag?.(event,'${escH(it.id)}')">
                     <span class="ns-cw-title"><i class="ns-live-dot green"></i> ${escH(it.icon||'▦')} ${escH(it.title)}</span>
                     <div class="ns-cw-acts">
+                      <button type="button" class="ns-cw-act" title="Change widget sticky color" onclick="window.nsUniversalTiles?.openStickyColorMenu?.(event,'canvas','${escH(it.id)}')">🎨</button>
                       <button type="button" class="ns-cw-act" title="Open module" onclick="event.stopPropagation();go('${escH((MODULE_METRICS[it.sourceModule]||MODULE_METRICS.assets).view)}')">↗</button>
                       ${cState.locked ? '' : `<button type="button" class="ns-cw-act" title="Remove from canvas" onclick="event.stopPropagation();window.nsUniversalTiles?.removeCanvasWidget?.('${escH(it.id)}')">✕</button>`}
                     </div>
                   </div>
                   <div class="ns-cw-body">${renderWidgetInner(it, isCyber)}</div>
                   ${cState.locked ? '' : `<div class="ns-cw-resize" title="Drag to resize" onpointerdown="window.nsUniversalTiles?.startCwResize?.(event,'${escH(it.id)}')">⤡</div>`}
-                </div>`).join('')}
+                </div>`;
+              }).join('')}
             </div>
           </div>
         </div>
@@ -41869,6 +42221,7 @@ input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picke
 
   window.nsUniversalTiles = {
     renderOverviewCardHtml, patchOverviewCardInPlace, openModuleTileDrilldown, closeModDrill,
+    onTilePartClick, onCanvasPartClick, openStickyColorMenu, closeStickyColorMenu, applyStickySwatch, applyCustomStickyColor,
     onCustomizeSourceChange, onCustomizeMetricChange, openPinModal,
     onGridDragStart, onGridDragOver, onGridDrop,
     setOverviewMode, renderCanvasStudio, renderCanvasIfActive, hydrateCanvasFromServer,
