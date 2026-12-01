@@ -2503,5 +2503,616 @@ async function load(){
   }, 120);
 })();
 </script>
+<!-- WAVE 19: NEXT-GEN ANDROID 17 / MATERIAL 3 EXPRESSIVE UNIVERSAL DATE & DATETIME PICKER -->
+<style id="ns-m3-datepicker-css">
+input[type="date"]:not([data-native-date="1"]),
+input[type="datetime-local"]:not([data-native-date="1"]){
+  cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236d28d9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='4'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3Ccircle cx='12' cy='15' r='1.5' fill='%236d28d9' stroke='none'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 10px center;
+  background-size:16px 16px;
+  padding-right:32px !important;
+}
+input[type="date"]:not([data-native-date="1"])::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picker-indicator{
+  opacity:0;
+  pointer-events:none;
+  width:18px;
+}
+:root[data-theme="dark"] input[type="date"]:not([data-native-date="1"]),
+:root[data-theme="dark"] input[type="datetime-local"]:not([data-native-date="1"]){
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23c4b5fd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='4'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3Ccircle cx='12' cy='15' r='1.5' fill='%23c4b5fd' stroke='none'/%3E%3C/svg%3E");
+}
+.ns-m3dp-backdrop{
+  position:fixed;inset:0;z-index:120000;display:none;align-items:center;justify-content:center;
+  padding:14px;background:rgba(15,23,42,.46);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);
+  opacity:0;transition:opacity .18s ease;
+}
+.ns-m3dp-backdrop.open{display:flex;opacity:1}
+.ns-m3dp-sheet{
+  width:min(368px,calc(100vw - 24px));max-height:92vh;overflow-y:auto;
+  border-radius:28px;background:#fefbff;color:#1c1b1f;
+  box-shadow:0 24px 60px rgba(30,20,60,.28),0 4px 16px rgba(15,23,42,.12);
+  border:1px solid rgba(124,58,237,.14);
+  transform:scale(.94) translateY(10px);
+  animation:nsM3DpPop .22s cubic-bezier(.2,.9,.2,1.04) forwards;
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','DM Sans','Segoe UI',sans-serif;
+  user-select:none;
+}
+@keyframes nsM3DpPop{to{transform:scale(1) translateY(0)}}
+.ns-m3dp-head{
+  position:relative;padding:18px 22px 18px;
+  background:linear-gradient(135deg,#5b21b6 0%,#7c3aed 52%,#4f46e5 100%);
+  color:#fff;overflow:hidden;
+}
+.ns-m3dp-head::after{
+  content:"";position:absolute;right:-36px;top:-44px;width:150px;height:150px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.22),rgba(255,255,255,0) 70%);pointer-events:none;
+}
+.ns-m3dp-head-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;position:relative;z-index:1}
+.ns-m3dp-overline{font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.84)}
+.ns-m3dp-year-chip{
+  border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.16);color:#fff;
+  padding:4px 11px;border-radius:999px;font-size:12px;font-weight:800;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;transition:background .15s,transform .12s;
+}
+.ns-m3dp-year-chip:hover{background:rgba(255,255,255,.28);transform:translateY(-1px)}
+.ns-m3dp-head-main{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;z-index:1}
+.ns-m3dp-display{font:800 28px/1.15 'Manrope',system-ui,sans-serif;letter-spacing:-.02em;color:#fff}
+.ns-m3dp-display-sub{font-size:12px;font-weight:700;color:rgba(255,255,255,.82);margin-top:4px;display:flex;align-items:center;gap:6px}
+.ns-m3dp-mode-btn{
+  width:40px;height:40px;border-radius:999px;border:1px solid rgba(255,255,255,.26);
+  background:rgba(255,255,255,.16);color:#fff;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;flex-shrink:0;transition:background .15s,transform .15s;
+}
+.ns-m3dp-mode-btn:hover{background:rgba(255,255,255,.28);transform:scale(1.06)}
+.ns-m3dp-body{padding:14px 18px 10px}
+.ns-m3dp-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.ns-m3dp-my-btn{
+  border:0;background:rgba(124,58,237,.08);color:#3b0764;border-radius:999px;
+  padding:7px 14px;font-size:13.5px;font-weight:800;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px;transition:background .14s;
+}
+.ns-m3dp-my-btn:hover{background:rgba(124,58,237,.16)}
+.ns-m3dp-nav-arrows{display:flex;align-items:center;gap:4px}
+.ns-m3dp-arrow{
+  width:36px;height:36px;border-radius:999px;border:0;background:transparent;color:#475569;
+  font-size:19px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;transition:background .14s,color .14s;
+}
+.ns-m3dp-arrow:hover{background:rgba(124,58,237,.1);color:#5b21b6}
+.ns-m3dp-view-pills{display:inline-flex;gap:4px;padding:3px;border-radius:999px;background:#f3f0ff;margin-bottom:10px}
+.ns-m3dp-vpill{border:0;background:transparent;color:#5b21b6;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:800;cursor:pointer;transition:all .14s}
+.ns-m3dp-vpill.active{background:#6d28d9;color:#fff;box-shadow:0 2px 8px rgba(109,40,217,.3)}
+.ns-m3dp-wk{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;margin-bottom:6px}
+.ns-m3dp-wk span{font-size:11.5px;font-weight:800;color:#64748b;padding:4px 0}
+.ns-m3dp-wk span:first-child,.ns-m3dp-wk span:last-child{color:#7c3aed}
+.ns-m3dp-days{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+.ns-m3dp-day{
+  width:40px;height:40px;margin:auto;border-radius:999px;border:1.5px solid transparent;
+  background:transparent;color:#1e293b;font-size:13px;font-weight:700;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;transition:all .13s;
+}
+.ns-m3dp-day:hover:not(:disabled){background:rgba(124,58,237,.12);color:#5b21b6;transform:scale(1.06)}
+.ns-m3dp-day.muted{color:#cbd5e1;font-weight:600}
+.ns-m3dp-day.today{border-color:#6d28d9;color:#6d28d9;font-weight:900}
+.ns-m3dp-day.selected{
+  background:linear-gradient(135deg,#6d28d9,#4f46e5) !important;color:#fff !important;
+  border-color:transparent !important;box-shadow:0 6px 16px rgba(109,40,217,.38);font-weight:900;
+}
+.ns-m3dp-day:disabled{opacity:.3;cursor:not-allowed}
+.ns-m3dp-months{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:6px 2px 10px}
+.ns-m3dp-pill-item{
+  height:42px;border-radius:999px;border:1.5px solid #ede9fe;background:#faf8ff;color:#334155;
+  font-size:13px;font-weight:800;cursor:pointer;transition:all .14s;
+}
+.ns-m3dp-pill-item:hover{background:#ede9fe;color:#5b21b6;border-color:#c4b5fd}
+.ns-m3dp-pill-item.cur{border-color:#7c3aed;color:#6d28d9}
+.ns-m3dp-pill-item.active{background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;border-color:transparent;box-shadow:0 5px 14px rgba(109,40,217,.32)}
+.ns-m3dp-years{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:8px;
+  max-height:244px;overflow-y:auto;padding:4px 4px 8px;scroll-behavior:smooth;
+}
+.ns-m3dp-manual{padding:10px 4px 12px}
+.ns-m3dp-manual label{display:block;font-size:11.5px;font-weight:800;color:#6d28d9;margin-bottom:6px;letter-spacing:.03em}
+.ns-m3dp-manual input{
+  width:100%;height:46px;border-radius:14px;border:2px solid #7c3aed;background:#fff;color:#0f172a;
+  padding:0 14px;font-size:16px;font-weight:700;letter-spacing:.04em;outline:none;
+}
+.ns-m3dp-manual-err{margin-top:6px;font-size:11.5px;font-weight:700;color:#dc2626;min-height:16px}
+.ns-m3dp-time{
+  margin-top:10px;padding:10px 12px;border-radius:18px;background:#f5f3ff;border:1px solid #e9d5ff;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+}
+.ns-m3dp-time-lbl{font-size:11px;font-weight:800;color:#5b21b6;text-transform:uppercase;letter-spacing:.06em}
+.ns-m3dp-time-ctrl{display:flex;align-items:center;gap:5px}
+.ns-m3dp-time-sel{
+  height:34px;border-radius:12px;border:1.5px solid #d8b4fe;background:#fff;color:#1e293b;
+  padding:0 8px;font-size:13.5px;font-weight:800;outline:none;cursor:pointer;
+}
+.ns-m3dp-ampm{display:inline-flex;border-radius:12px;overflow:hidden;border:1.5px solid #d8b4fe;background:#fff}
+.ns-m3dp-ampm button{border:0;background:transparent;color:#5b21b6;padding:6px 9px;font-size:11.5px;font-weight:800;cursor:pointer}
+.ns-m3dp-ampm button.active{background:#6d28d9;color:#fff}
+.ns-m3dp-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:10px 16px 16px;border-top:1px solid #f1f5f9;
+}
+.ns-m3dp-foot-l,.ns-m3dp-foot-r{display:flex;align-items:center;gap:6px}
+.ns-m3dp-btn-text{
+  border:0;background:transparent;color:#6d28d9;padding:8px 12px;border-radius:999px;
+  font-size:12.5px;font-weight:800;letter-spacing:.03em;cursor:pointer;transition:background .14s;
+}
+.ns-m3dp-btn-text:hover{background:rgba(124,58,237,.1)}
+.ns-m3dp-btn-tonal{
+  border:0;background:#ede9fe;color:#5b21b6;padding:8px 13px;border-radius:999px;
+  font-size:12px;font-weight:800;cursor:pointer;transition:background .14s;
+}
+.ns-m3dp-btn-tonal:hover{background:#ddd6fe}
+.ns-m3dp-btn-ok{
+  border:0;background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;padding:9px 22px;border-radius:999px;
+  font-size:12.5px;font-weight:800;letter-spacing:.04em;cursor:pointer;
+  box-shadow:0 6px 16px rgba(109,40,217,.32);transition:transform .12s,box-shadow .14s;
+}
+.ns-m3dp-btn-ok:hover{transform:translateY(-1px);box-shadow:0 8px 20px rgba(109,40,217,.42)}
+
+:root[data-theme="dark"] .ns-m3dp-sheet{
+  background:#161524;color:#e6e1e5;border-color:rgba(167,139,250,.22);
+  box-shadow:0 28px 68px rgba(0,0,0,.62);
+}
+:root[data-theme="dark"] .ns-m3dp-head{background:linear-gradient(135deg,#3b0764 0%,#5b21b6 54%,#312e81 100%)}
+:root[data-theme="dark"] .ns-m3dp-my-btn{background:rgba(167,139,250,.14);color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-my-btn:hover{background:rgba(167,139,250,.24)}
+:root[data-theme="dark"] .ns-m3dp-arrow{color:#cbd5e1}
+:root[data-theme="dark"] .ns-m3dp-arrow:hover{background:rgba(167,139,250,.16);color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-view-pills{background:#231f38}
+:root[data-theme="dark"] .ns-m3dp-vpill{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-vpill.active{background:#7c3aed;color:#fff}
+:root[data-theme="dark"] .ns-m3dp-wk span{color:#94a3b8}
+:root[data-theme="dark"] .ns-m3dp-wk span:first-child,:root[data-theme="dark"] .ns-m3dp-wk span:last-child{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-day{color:#f1f5f9}
+:root[data-theme="dark"] .ns-m3dp-day.muted{color:#475569}
+:root[data-theme="dark"] .ns-m3dp-day.today{border-color:#a78bfa;color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-day:hover:not(:disabled){background:rgba(167,139,250,.18);color:#fff}
+:root[data-theme="dark"] .ns-m3dp-pill-item{background:#1f1d33;border-color:#312d4b;color:#e2e8f0}
+:root[data-theme="dark"] .ns-m3dp-pill-item:hover{background:#2e2854;border-color:#7c3aed;color:#fff}
+:root[data-theme="dark"] .ns-m3dp-pill-item.cur{border-color:#a78bfa;color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-manual label{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-manual input{background:#0f0e1b;border-color:#8b5cf6;color:#f8fafc}
+:root[data-theme="dark"] .ns-m3dp-time{background:#1f1d33;border-color:#3b3460}
+:root[data-theme="dark"] .ns-m3dp-time-lbl{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-time-sel{background:#0f0e1b;border-color:#4c3d82;color:#f1f5f9}
+:root[data-theme="dark"] .ns-m3dp-ampm{background:#0f0e1b;border-color:#4c3d82}
+:root[data-theme="dark"] .ns-m3dp-ampm button{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-foot{border-top-color:#26233d}
+:root[data-theme="dark"] .ns-m3dp-btn-text{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-btn-tonal{background:#2d2550;color:#ddd6fe}
+</style>
+
+<script id="ns-m3-datepicker-js">
+(function(){
+  if(window.nsM3DatePicker) return;
+  const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const MONTHS_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const pad2 = n => String(n).padStart(2, '0');
+
+  let bd = null;
+  const st = {
+    input: null,
+    isDateTime: false,
+    mode: 'calendar', // 'calendar' | 'month' | 'year' | 'manual'
+    viewYear: new Date().getFullYear(),
+    viewMonth: new Date().getMonth(),
+    selY: null, selM: null, selD: null,
+    hour12: 12, minute: 0, ampm: 'AM',
+    minStr: '', maxStr: '',
+    manualVal: '', manualErr: '',
+  };
+
+  function ensureDom(){
+    if(bd) return bd;
+    bd = document.createElement('div');
+    bd.id = 'nsM3DatePickerModal';
+    bd.className = 'ns-m3dp-backdrop';
+    bd.setAttribute('role', 'dialog');
+    bd.setAttribute('aria-modal', 'true');
+    bd.innerHTML = '<div class="ns-m3dp-sheet" id="nsM3DpSheet"></div>';
+    bd.addEventListener('mousedown', e => { if(e.target === bd) close(); });
+    document.body.appendChild(bd);
+    return bd;
+  }
+
+  function parseInput(inp){
+    const raw = String(inp?.value || '').trim();
+    const isDT = inp?.type === 'datetime-local';
+    const now = new Date();
+    let y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), h24 = now.getHours(), min = now.getMinutes();
+    let hasSel = false;
+    const mDate = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if(mDate){
+      y = Number(mDate[1]); m = Number(mDate[2]) - 1; d = Number(mDate[3]);
+      if(mDate[4] !== undefined){ h24 = Number(mDate[4]); min = Number(mDate[5]); }
+      hasSel = true;
+    }
+    st.isDateTime = isDT;
+    st.viewYear = y; st.viewMonth = Math.max(0, Math.min(11, m));
+    st.selY = y; st.selM = st.viewMonth; st.selD = d;
+    st.ampm = h24 >= 12 ? 'PM' : 'AM';
+    st.hour12 = (h24 % 12) || 12;
+    st.minute = Math.max(0, Math.min(59, min));
+    st.minStr = String(inp?.min || '').slice(0, 10);
+    st.maxStr = String(inp?.max || '').slice(0, 10);
+    st.mode = 'calendar';
+    st.manualErr = '';
+    st.manualVal = `${pad2(st.selD)}/${pad2(st.selM + 1)}/${st.selY}`;
+    st._hadValue = hasSel;
+  }
+
+  function formatIsoDate(y, m, d){
+    return `${y}-${pad2(m + 1)}-${pad2(d)}`;
+  }
+
+  function formatFinalValue(){
+    const base = formatIsoDate(st.selY, st.selM, st.selD);
+    if(!st.isDateTime) return base;
+    let h24 = st.hour12 % 12;
+    if(st.ampm === 'PM') h24 += 12;
+    return `${base}T${pad2(h24)}:${pad2(st.minute)}`;
+  }
+
+  function headerDisplay(){
+    const dt = new Date(st.selY, st.selM, st.selD);
+    const wd = DAYS_SHORT[dt.getDay()] || 'Day';
+    const ms = MONTHS_SHORT[st.selM] || 'Jan';
+    return `${wd}, ${ms} ${st.selD}`;
+  }
+
+  function isDisabledDate(y, m, d){
+    const iso = formatIsoDate(y, m, d);
+    if(st.minStr && iso < st.minStr) return true;
+    if(st.maxStr && iso > st.maxStr) return true;
+    return false;
+  }
+
+  function render(){
+    const sheet = document.getElementById('nsM3DpSheet');
+    if(!sheet) return;
+    const now = new Date();
+    const todayY = now.getFullYear(), todayM = now.getMonth(), todayD = now.getDate();
+
+    const pencilSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+    const calSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+
+    let bodyHtml = '';
+    if(st.mode === 'manual'){
+      bodyHtml = `
+        <div class="ns-m3dp-manual">
+          <label for="nsM3DpManualInp">Enter Date (DD/MM/YYYY)</label>
+          <input type="text" id="nsM3DpManualInp" value="${st.manualVal}" placeholder="DD/MM/YYYY" autocomplete="off">
+          <div class="ns-m3dp-manual-err" id="nsM3DpManualErr">${st.manualErr || ''}</div>
+          <div style="font-size:11.5px;color:#64748b;margin-top:4px">Tip: Type e.g. <b>17/11/2026</b> or <b>2026-11-17</b> and press Enter or OK.</div>
+        </div>`;
+    } else {
+      const viewPills = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <div class="ns-m3dp-view-pills">
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='calendar'?'active':''}" data-dp-act="mode" data-val="calendar">Date</button>
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='month'?'active':''}" data-dp-act="mode" data-val="month">Month</button>
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='year'?'active':''}" data-dp-act="mode" data-val="year">Year</button>
+          </div>
+          ${st.mode === 'calendar' ? `<div class="ns-m3dp-nav-arrows">
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="prevMonth" aria-label="Previous month">‹</button>
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="nextMonth" aria-label="Next month">›</button>
+          </div>` : (st.mode === 'month' ? `<div class="ns-m3dp-nav-arrows">
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="prevYear" aria-label="Previous year">‹</button>
+            <span style="font-size:13px;font-weight:800;min-width:44px;text-align:center">${st.viewYear}</span>
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="nextYear" aria-label="Next year">›</button>
+          </div>` : `<span style="font-size:11.5px;font-weight:700;opacity:.68">Pick Year (1980–2050)</span>`)}
+        </div>`;
+
+      if(st.mode === 'calendar'){
+        const firstDow = new Date(st.viewYear, st.viewMonth, 1).getDay();
+        const daysInCur = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
+        const daysInPrev = new Date(st.viewYear, st.viewMonth, 0).getDate();
+        const cells = [];
+        for(let i = firstDow - 1; i >= 0; i--){
+          const pd = daysInPrev - i;
+          const pm = st.viewMonth === 0 ? 11 : st.viewMonth - 1;
+          const py = st.viewMonth === 0 ? st.viewYear - 1 : st.viewYear;
+          cells.push({ y: py, m: pm, d: pd, muted: true });
+        }
+        for(let d = 1; d <= daysInCur; d++){
+          cells.push({ y: st.viewYear, m: st.viewMonth, d, muted: false });
+        }
+        const rem = (7 - (cells.length % 7)) % 7;
+        for(let d = 1; d <= rem; d++){
+          const nm = st.viewMonth === 11 ? 0 : st.viewMonth + 1;
+          const ny = st.viewMonth === 11 ? st.viewYear + 1 : st.viewYear;
+          cells.push({ y: ny, m: nm, d, muted: true });
+        }
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-nav" style="margin-bottom:8px">
+            <button type="button" class="ns-m3dp-my-btn" data-dp-act="mode" data-val="year">${MONTHS_FULL[st.viewMonth]} ${st.viewYear} <span style="font-size:10px">▼</span></button>
+          </div>
+          <div class="ns-m3dp-wk"><span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span></div>
+          <div class="ns-m3dp-days">
+            ${cells.map(c => {
+              const isToday = c.y === todayY && c.m === todayM && c.d === todayD;
+              const isSel = c.y === st.selY && c.m === st.selM && c.d === st.selD;
+              const dis = isDisabledDate(c.y, c.m, c.d);
+              const cls = ['ns-m3dp-day', c.muted ? 'muted' : '', isToday ? 'today' : '', isSel ? 'selected' : ''].filter(Boolean).join(' ');
+              return `<button type="button" class="${cls}" ${dis?'disabled':''} data-dp-act="pickDay" data-y="${c.y}" data-m="${c.m}" data-d="${c.d}">${c.d}</button>`;
+            }).join('')}
+          </div>`;
+      } else if(st.mode === 'month'){
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-months">
+            ${MONTHS_SHORT.map((lbl, idx) => {
+              const isAct = st.viewYear === st.selY && idx === st.selM;
+              const isCur = st.viewYear === todayY && idx === todayM;
+              return `<button type="button" class="ns-m3dp-pill-item ${isAct?'active':''} ${isCur?'cur':''}" data-dp-act="pickMonth" data-m="${idx}">${lbl}</button>`;
+            }).join('')}
+          </div>`;
+      } else {
+        const years = [];
+        for(let y = 1980; y <= 2050; y++) years.push(y);
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-years" id="nsM3DpYearsGrid">
+            ${years.map(y => {
+              const isAct = y === st.viewYear;
+              const isCur = y === todayY;
+              return `<button type="button" class="ns-m3dp-pill-item ${isAct?'active':''} ${isCur?'cur':''}" data-dp-act="pickYear" data-y="${y}">${y}</button>`;
+            }).join('')}
+          </div>`;
+      }
+    }
+
+    const timeHtml = st.isDateTime ? `
+      <div class="ns-m3dp-time">
+        <span class="ns-m3dp-time-lbl">⏰ Time</span>
+        <div class="ns-m3dp-time-ctrl">
+          <select class="ns-m3dp-time-sel" id="nsM3DpHourSel" aria-label="Hour">
+            ${Array.from({length:12}, (_,i) => i+1).map(h => `<option value="${h}" ${st.hour12===h?'selected':''}>${pad2(h)}</option>`).join('')}
+          </select>
+          <b style="font-size:15px">:</b>
+          <select class="ns-m3dp-time-sel" id="nsM3DpMinSel" aria-label="Minute">
+            ${Array.from({length:60}, (_,i) => i).map(m => `<option value="${m}" ${st.minute===m?'selected':''}>${pad2(m)}</option>`).join('')}
+          </select>
+          <div class="ns-m3dp-ampm">
+            <button type="button" class="${st.ampm==='AM'?'active':''}" data-dp-act="ampm" data-val="AM">AM</button>
+            <button type="button" class="${st.ampm==='PM'?'active':''}" data-dp-act="ampm" data-val="PM">PM</button>
+          </div>
+        </div>
+      </div>` : '';
+
+    sheet.innerHTML = `
+      <div class="ns-m3dp-head">
+        <div class="ns-m3dp-head-top">
+          <span class="ns-m3dp-overline">${st.isDateTime ? 'Select Date & Time' : 'Select Date'}</span>
+          <button type="button" class="ns-m3dp-year-chip" data-dp-act="mode" data-val="year">${st.selY} ▾</button>
+        </div>
+        <div class="ns-m3dp-head-main">
+          <div>
+            <div class="ns-m3dp-display">${headerDisplay()}</div>
+            ${st.isDateTime ? `<div class="ns-m3dp-display-sub">⏰ ${pad2(st.hour12)}:${pad2(st.minute)} ${st.ampm}</div>` : ''}
+          </div>
+          <button type="button" class="ns-m3dp-mode-btn" data-dp-act="toggleManual" title="${st.mode==='manual'?'Switch to calendar':'Type date manually'}">
+            ${st.mode === 'manual' ? calSvg : pencilSvg}
+          </button>
+        </div>
+      </div>
+      <div class="ns-m3dp-body">
+        ${bodyHtml}
+        ${timeHtml}
+      </div>
+      <div class="ns-m3dp-foot">
+        <div class="ns-m3dp-foot-l">
+          <button type="button" class="ns-m3dp-btn-text" data-dp-act="clear">Clear</button>
+          <button type="button" class="ns-m3dp-btn-tonal" data-dp-act="today">Today</button>
+        </div>
+        <div class="ns-m3dp-foot-r">
+          <button type="button" class="ns-m3dp-btn-text" data-dp-act="cancel">Cancel</button>
+          <button type="button" class="ns-m3dp-btn-ok" data-dp-act="ok">OK</button>
+        </div>
+      </div>`;
+
+    if(st.mode === 'year'){
+      requestAnimationFrame(() => {
+        const g = document.getElementById('nsM3DpYearsGrid');
+        const act = g?.querySelector('.ns-m3dp-pill-item.active');
+        if(act && g) g.scrollTop = Math.max(0, act.offsetTop - g.clientHeight / 2 + 22);
+      });
+    }
+    if(st.mode === 'manual'){
+      const mi = document.getElementById('nsM3DpManualInp');
+      if(mi){
+        mi.focus(); mi.select();
+        mi.addEventListener('input', () => { st.manualVal = mi.value; st.manualErr = ''; const er = document.getElementById('nsM3DpManualErr'); if(er) er.textContent = ''; });
+        mi.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); applyManualAndCommit(); } });
+      }
+    }
+    const hs = document.getElementById('nsM3DpHourSel');
+    if(hs) hs.addEventListener('change', () => { st.hour12 = Number(hs.value); render(); });
+    const ms = document.getElementById('nsM3DpMinSel');
+    if(ms) ms.addEventListener('change', () => { st.minute = Number(ms.value); render(); });
+  }
+
+  function applyManual(){
+    const raw = String(st.manualVal || '').trim();
+    let y, m, d;
+    let mm = raw.match(/^(\d{1,2})[\/\-.\s](\d{1,2})[\/\-.\s](\d{4})$/);
+    if(mm){ d = Number(mm[1]); m = Number(mm[2]) - 1; y = Number(mm[3]); }
+    else {
+      mm = raw.match(/^(\d{4})[\/\-.\s](\d{1,2})[\/\-.\s](\d{1,2})$/);
+      if(mm){ y = Number(mm[1]); m = Number(mm[2]) - 1; d = Number(mm[3]); }
+    }
+    if(!mm){ st.manualErr = 'Use DD/MM/YYYY format (e.g. 17/11/2026)'; render(); return false; }
+    const dt = new Date(y, m, d);
+    if(dt.getFullYear() !== y || dt.getMonth() !== m || dt.getDate() !== d || y < 1900 || y > 2100){
+      st.manualErr = 'Invalid calendar date.'; render(); return false;
+    }
+    if(isDisabledDate(y, m, d)){
+      st.manualErr = 'Date is outside allowed range.'; render(); return false;
+    }
+    st.selY = y; st.selM = m; st.selD = d;
+    st.viewYear = y; st.viewMonth = m;
+    st.manualErr = '';
+    return true;
+  }
+
+  function commitValue(val){
+    const inp = st.input;
+    close();
+    if(!inp) return;
+    inp.value = val;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function applyManualAndCommit(){
+    if(applyManual()) commitValue(formatFinalValue());
+  }
+
+  function handleClick(e){
+    const btn = e.target.closest('[data-dp-act]');
+    if(!btn) return;
+    const act = btn.dataset.dpAct;
+    if(act === 'mode'){
+      st.mode = btn.dataset.val || 'calendar';
+      render();
+    } else if(act === 'toggleManual'){
+      if(st.mode === 'manual'){
+        if(st.manualVal) applyManual();
+        st.mode = 'calendar';
+      } else {
+        st.manualVal = `${pad2(st.selD)}/${pad2(st.selM + 1)}/${st.selY}`;
+        st.manualErr = '';
+        st.mode = 'manual';
+      }
+      render();
+    } else if(act === 'prevMonth'){
+      if(st.viewMonth === 0){ st.viewMonth = 11; st.viewYear--; } else st.viewMonth--;
+      render();
+    } else if(act === 'nextMonth'){
+      if(st.viewMonth === 11){ st.viewMonth = 0; st.viewYear++; } else st.viewMonth++;
+      render();
+    } else if(act === 'prevYear'){
+      st.viewYear--; render();
+    } else if(act === 'nextYear'){
+      st.viewYear++; render();
+    } else if(act === 'pickDay'){
+      st.selY = Number(btn.dataset.y); st.selM = Number(btn.dataset.m); st.selD = Number(btn.dataset.d);
+      st.viewYear = st.selY; st.viewMonth = st.selM;
+      render();
+    } else if(act === 'pickMonth'){
+      st.viewMonth = Number(btn.dataset.m);
+      const maxD = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
+      st.selY = st.viewYear; st.selM = st.viewMonth; st.selD = Math.min(st.selD, maxD);
+      st.mode = 'calendar';
+      render();
+    } else if(act === 'pickYear'){
+      st.viewYear = Number(btn.dataset.y);
+      const maxD = new Date(st.viewYear, st.selM + 1, 0).getDate();
+      st.selY = st.viewYear; st.selD = Math.min(st.selD, maxD);
+      st.mode = 'month';
+      render();
+    } else if(act === 'ampm'){
+      st.ampm = btn.dataset.val === 'PM' ? 'PM' : 'AM';
+      render();
+    } else if(act === 'today'){
+      const n = new Date();
+      st.selY = st.viewYear = n.getFullYear();
+      st.selM = st.viewMonth = n.getMonth();
+      st.selD = n.getDate();
+      if(st.isDateTime){
+        const h24 = n.getHours();
+        st.ampm = h24 >= 12 ? 'PM' : 'AM';
+        st.hour12 = (h24 % 12) || 12;
+        st.minute = n.getMinutes();
+      }
+      st.mode = 'calendar';
+      render();
+    } else if(act === 'clear'){
+      commitValue('');
+    } else if(act === 'cancel'){
+      close();
+    } else if(act === 'ok'){
+      if(st.mode === 'manual') applyManualAndCommit();
+      else commitValue(formatFinalValue());
+    }
+  }
+
+  function open(inp){
+    if(!inp || inp.disabled || inp.readOnly) return;
+    ensureDom();
+    st.input = inp;
+    parseInput(inp);
+    render();
+    bd.classList.add('open');
+  }
+
+  function close(){
+    if(bd) bd.classList.remove('open');
+    st.input = null;
+  }
+
+  function isTargetDateInput(el){
+    return !!(el && el.tagName === 'INPUT' && (el.type === 'date' || el.type === 'datetime-local') && !el.disabled && !el.readOnly && el.dataset.nativeDate !== '1');
+  }
+
+  // Intercept all clicks & taps on date/datetime-local inputs across the ENTIRE app
+  document.addEventListener('mousedown', e => {
+    const inp = e.target?.closest?.('input[type="date"],input[type="datetime-local"]');
+    if(isTargetDateInput(inp)){
+      e.preventDefault();
+      open(inp);
+    }
+  }, true);
+
+  document.addEventListener('click', e => {
+    if(bd && bd.classList.contains('open') && bd.contains(e.target)){
+      handleClick(e);
+      return;
+    }
+    const inp = e.target?.closest?.('input[type="date"],input[type="datetime-local"]');
+    if(isTargetDateInput(inp)){
+      e.preventDefault();
+      if(!bd?.classList.contains('open')) open(inp);
+    }
+  }, true);
+
+  document.addEventListener('keydown', e => {
+    if(bd && bd.classList.contains('open')){
+      if(e.key === 'Escape'){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+      }
+      return;
+    }
+    if(isTargetDateInput(document.activeElement) && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')){
+      e.preventDefault();
+      open(document.activeElement);
+    }
+  }, true);
+
+  // Also override native showPicker() on date/datetime-local inputs
+  try{
+    const origShow = HTMLInputElement.prototype.showPicker;
+    if(typeof origShow === 'function'){
+      HTMLInputElement.prototype.showPicker = function(){
+        if(isTargetDateInput(this)){ open(this); return; }
+        return origShow.apply(this, arguments);
+      };
+    }
+  }catch(_){}
+
+  window.nsM3DatePicker = { open, close, getState: () => st };
+})();
+</script>
 </body>
 </html>

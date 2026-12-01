@@ -2735,9 +2735,9 @@ const software=[];
 const depts=[];
 let maintenanceRecords=[];let partsInventory=[];let partsAssignments=[];let partsCatalog=[];let partsStockEntries=[];
 const initials=n=>n.split(' ').map(x=>x[0]).join('').slice(0,2).toUpperCase();
-function ageLabel(d){if(!d)return 'Not recorded';let start=new Date(d+'T00:00:00'),now=new Date();if(Number.isNaN(start.getTime()))return 'Not recorded';let months=Math.max(0,(now.getFullYear()-start.getFullYear())*12+now.getMonth()-start.getMonth()-(now.getDate()<start.getDate()?1:0));let y=Math.floor(months/12),m=months%12;return y?y+'y '+m+'m':m+' months'}function categoryLabel(a){return a.type==='Network'?(a.subtype||'Network device'):a.type==='Mobile'?'Smartphone':a.type==='Desktop'?'Desktop PC':a.type}function assetOpenLink(a){let ips=[...(Array.isArray(a.networkInterfaces)?a.networkInterfaces.map(n=>n.ipAddress):[]),a.ipAddress].filter(Boolean);let ip=ips.find(v=>/^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(v)));return ip?' <a class=\"link-btn\" href=\"http://'+esc(ip)+'\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open device web page in a new tab\">Open device ↗</a>':''}
+function ageLabel(d){const raw=(d&&typeof d==='object')?(d.purchaseDate||d.purchase_date||d.inServiceDate||''):d;const s=String(raw||'').trim();if(!s)return 'Not recorded';const iso=/^\d{4}-\d{2}-\d{2}/.test(s)?s.slice(0,10):s;let start=new Date(/^\d{4}-\d{2}-\d{2}$/.test(iso)?(iso+'T00:00:00'):iso),now=new Date();if(Number.isNaN(start.getTime()))return 'Not recorded';let diffDays=Math.floor((now.getTime()-start.getTime())/86400000);if(diffDays<0)return 'Not recorded';let months=Math.max(0,(now.getFullYear()-start.getFullYear())*12+now.getMonth()-start.getMonth()-(now.getDate()<start.getDate()?1:0));let y=Math.floor(months/12),m=months%12;if(y)return m?(y+'y '+m+'m'):(y+(y===1?' year':' years'));if(m)return m+(m===1?' month':' months');return diffDays===0?'Today':(diffDays+(diffDays===1?' day':' days'))}function categoryLabel(a){return a.type==='Network'?(a.subtype||'Network device'):a.type==='Mobile'?'Smartphone':a.type==='Desktop'?'Desktop PC':a.type}function assetOpenLink(a){let ips=[...(Array.isArray(a.networkInterfaces)?a.networkInterfaces.map(n=>n.ipAddress):[]),a.ipAddress].filter(Boolean);let ip=ips.find(v=>/^\d{1,3}(?:\.\d{1,3}){3}$/.test(String(v)));return ip?' <a class=\"link-btn\" href=\"http://'+esc(ip)+'\" target=\"_blank\" rel=\"noopener noreferrer\" title=\"Open device web page in a new tab\">Open device ↗</a>':''}
 function formatAssetSpecsCell(value){if(typeof window.formatSpecs==='function')return window.formatSpecs(value);const raw=String(value||'').trim();if(!raw||raw==='—')return '—';if(raw.startsWith('{')){try{const x=JSON.parse(raw);if(x&&typeof x==='object'){const lbls={ramGb:'RAM (GB)',ramSpec:'RAM',ssdCapacity:'SSD capacity',ssdType:'SSD Type',hddCapacity:'HDD capacity',wifiAdapter:'Wi-Fi',graphics:'GPU',cpu:'CPU',cpuGeneration:'CPU Gen',osActivation:'OS Status',motherboardType:'Board Type',motherboardManufacturer:'Board Make',switchMake:'Switch Make',switchModel:'Switch Model',usablePorts:'Usable Ports',switchManageability:'Switch Type',routerSpecs:'Router / AP Specs',firewallModel:'Firewall Model',printerCategory:'Printer Category',printerMakeModel:'Printer Model',storageGb:'Storage (GB)',otherSpecs:'Notes'};const out=Object.entries(x).filter(([k,v])=>k!=='hddUnit'&&k!=='ssdUnit'&&String(v??'').trim()&&String(v).trim()!=='—'&&String(v).trim()!=='-').map(([k,v])=>k==='hddCapacity'||k==='hddGb'?'HDD: '+v+' '+(x.hddUnit||'GB'):k==='ssdCapacity'?'SSD: '+v+' '+(x.ssdUnit||'GB'):(lbls[k]||k)+': '+v).join(' · ');return out||'—'}}catch(_){}}return raw}
-function assetRow(a,cachedState){let icon={Laptop:'▱',Desktop:'▣',Server:'▤',Printer:'▧',Network:'⌁',Mobile:'▯',Tablet:'▭',Computers:'▣',Surveillance:'◉'}[a.type]||'▤',old=ageLabel(a.purchaseDate),oldClass=parseInt(old)>=5?' old':'',pingState=cachedState||dcStatus(a),pingClass=deviceStatusClass(pingState),checked=window.selectedAssetTags&&window.selectedAssetTags.has(a.tag)?' checked':'',rowCls=checked?' class="ns-row-selected"':'',mm=window.resolveAssetMappingMeta?window.resolveAssetMappingMeta(a):{owner:(a.owner&&a.owner!=='Unassigned'?a.owner:''),dept:a.dept||'',site:a.site||'',ipMap:null};let dispOwner=mm.owner||'Unassigned',ipBadge=mm.ipMap?'<div class="ticket-meta" style="color:#157a54;font-weight:700">⌖ IP Synced · '+esc(mm.ipMap.ip)+'</div>':(a.mappedSource==='ticketing-ip-map'?'<div class="ticket-meta" style="color:#0369a1;font-weight:700">⌖ From Ticketing</div>':'');const deptDisp=[mm.dept||a.dept,a.subdept].filter(Boolean).join(' · '),cleanSpec=formatAssetSpecsCell(a.specs),specParts=[a.manufacturer,a.model,(!cleanSpec||cleanSpec==='—'||cleanSpec==='-')?'':cleanSpec,a.osVersion,a.storageCapacity?(a.storageCapacity+' '+(a.storageUnit||'GB')):''].filter(Boolean);const uniqueSpecs=[];for(const sp of specParts){if(!uniqueSpecs.some(u=>u.toLowerCase()===String(sp).toLowerCase()))uniqueSpecs.push(sp)}return '<tr'+rowCls+' data-site="'+esc(a.site)+'" data-type="'+esc(a.type)+'" data-dept="'+esc(mm.dept||a.dept)+'" data-subdept="'+esc(a.subdept||'')+'" data-status="'+esc(pingState)+'" data-asset-tag="'+esc(a.tag)+'"><td class="asset-check-col"><input type="checkbox" class="asset-row-check" data-asset-tag="'+esc(a.tag)+'"'+checked+' aria-label="Select '+esc(a.name||a.tag)+'"></td><td><div class="asset-cell"><span class="device-icon">'+icon+'</span><div><div class="asset-name">'+esc(a.name)+'</div><div class="asset-id">'+esc(a.tag)+' · '+esc(a.serial)+(Array.isArray(a.networkInterfaces)&&a.networkInterfaces.length?' · '+a.networkInterfaces.map(n=>[n.name,n.ipAddress?'IP '+n.ipAddress:'',n.macAddress?'MAC '+n.macAddress:''].filter(Boolean).map(v=>esc(v)).join(' ')).join(' · '):(a.ipAddress?' · IP '+esc(a.ipAddress):'')+(a.macAddress?' · MAC '+esc(a.macAddress):''))+'</div></div></div></td><td>'+esc(categoryLabel(a))+'</td><td>'+esc(uniqueSpecs.join(' · ')||'—')+'</td><td>'+esc(dispOwner)+ipBadge+'</td><td>'+esc(deptDisp)+'</td><td>'+esc(mm.site||a.site)+'</td><td><span class="age-pill'+oldClass+'">'+old+'</span></td><td>'+esc(a.lastMaintenance||'Not recorded')+'</td><td><span class="status '+pingClass+'">'+esc(pingState)+'</span></td><td>'+esc(a.ipCheckedAt?'Ping checked '+new Date(a.ipCheckedAt).toLocaleString():(a.seen||'Not checked'))+assetOpenLink(a)+'</td></tr>'}
+function assetRow(a,cachedState){let icon={Laptop:'▱',Desktop:'▣',Server:'▤',Printer:'▧',Network:'⌁',Mobile:'▯',Tablet:'▭',Computers:'▣',Surveillance:'◉'}[a.type]||'▤',old=ageLabel(a.purchaseDate),oldClass=(ageYears(a.purchaseDate)??0)>=5?' old':'',pingState=cachedState||dcStatus(a),pingClass=deviceStatusClass(pingState),checked=window.selectedAssetTags&&window.selectedAssetTags.has(a.tag)?' checked':'',rowCls=checked?' class="ns-row-selected"':'',mm=window.resolveAssetMappingMeta?window.resolveAssetMappingMeta(a):{owner:(a.owner&&a.owner!=='Unassigned'?a.owner:''),dept:a.dept||'',site:a.site||'',ipMap:null};let dispOwner=mm.owner||'Unassigned',ipBadge=mm.ipMap?'<div class="ticket-meta" style="color:#157a54;font-weight:700">⌖ IP Synced · '+esc(mm.ipMap.ip)+'</div>':(a.mappedSource==='ticketing-ip-map'?'<div class="ticket-meta" style="color:#0369a1;font-weight:700">⌖ From Ticketing</div>':'');const deptDisp=[mm.dept||a.dept,a.subdept].filter(Boolean).join(' · '),cleanSpec=formatAssetSpecsCell(a.specs),specParts=[a.manufacturer,a.model,(!cleanSpec||cleanSpec==='—'||cleanSpec==='-')?'':cleanSpec,a.osVersion,a.storageCapacity?(a.storageCapacity+' '+(a.storageUnit||'GB')):''].filter(Boolean);const uniqueSpecs=[];for(const sp of specParts){if(!uniqueSpecs.some(u=>u.toLowerCase()===String(sp).toLowerCase()))uniqueSpecs.push(sp)}return '<tr'+rowCls+' data-site="'+esc(a.site)+'" data-type="'+esc(a.type)+'" data-dept="'+esc(mm.dept||a.dept)+'" data-subdept="'+esc(a.subdept||'')+'" data-status="'+esc(pingState)+'" data-asset-tag="'+esc(a.tag)+'"><td class="asset-check-col"><input type="checkbox" class="asset-row-check" data-asset-tag="'+esc(a.tag)+'"'+checked+' aria-label="Select '+esc(a.name||a.tag)+'"></td><td><div class="asset-cell"><span class="device-icon">'+icon+'</span><div><div class="asset-name">'+esc(a.name)+'</div><div class="asset-id">'+esc(a.tag)+' · '+esc(a.serial)+(Array.isArray(a.networkInterfaces)&&a.networkInterfaces.length?' · '+a.networkInterfaces.map(n=>[n.name,n.ipAddress?'IP '+n.ipAddress:'',n.macAddress?'MAC '+n.macAddress:''].filter(Boolean).map(v=>esc(v)).join(' ')).join(' · '):(a.ipAddress?' · IP '+esc(a.ipAddress):'')+(a.macAddress?' · MAC '+esc(a.macAddress):''))+'</div></div></div></td><td>'+esc(categoryLabel(a))+'</td><td>'+esc(uniqueSpecs.join(' · ')||'—')+'</td><td>'+esc(dispOwner)+ipBadge+'</td><td>'+esc(deptDisp)+'</td><td>'+esc(mm.site||a.site)+'</td><td><span class="age-pill'+oldClass+'">'+old+'</span></td><td>'+esc(a.lastMaintenance||'Not recorded')+'</td><td><span class="status '+pingClass+'">'+esc(pingState)+'</span></td><td>'+esc(a.ipCheckedAt?'Ping checked '+new Date(a.ipCheckedAt).toLocaleString():(a.seen||'Not checked'))+assetOpenLink(a)+'</td></tr>'}
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function renderAssets(){const fs=document.getElementById('assetFactoryFilter');if(fs){const old=fs.value,codes=typeof factoryCodes==='function'?factoryCodes():[];fs.innerHTML='<option value="">All factories</option>'+codes.map(c=>'<option value="'+esc(c)+'">'+esc(c)+'</option>').join('');if(codes.includes(old))fs.value=old}window.populateAssetUserFilter?.();let q=(document.getElementById('assetSearch')?.value||'').toLowerCase(),type=document.getElementById('typeFilter')?.value||'',dept=document.getElementById('deptFilter')?.value||'',subdeptF=(document.getElementById('assetSubdeptFilter')?.value||'').trim(),userF=(document.getElementById('assetUserFilter')?.value||'').trim(),mappedOnly=Boolean(window.__nsAssetMappedOnly),status=document.getElementById('statusFilter')?.value||'',site=document.getElementById('globalSite').value,assetSite=document.getElementById('assetFactoryFilter')?.value||'',subF=document.getElementById('networkSubtypeFilter')?.value||'';const sdSel=document.getElementById('assetSubdeptFilter');if(sdSel){const activeSite=assetSite||(site!=='All sites'?site:'');const subVals=[...new Set([...(typeof window.subdeptsForFactoryDept==='function'?window.subdeptsForFactoryDept(activeSite,dept):[]),...assets.filter(x=>(!activeSite||(x.site||'')===activeSite)&&(!dept||(x.dept||'')===dept)).map(x=>String(x.subdept||'').trim())].filter(Boolean))].sort((a,b)=>a.localeCompare(b));sdSel.innerHTML='<option value="">All sub-departments</option>'+subVals.map(s=>'<option value="'+esc(s)+'">'+esc(s)+'</option>').join('');if(subdeptF&&subVals.some(v=>v.toLowerCase()===subdeptF.toLowerCase()))sdSel.value=subVals.find(v=>v.toLowerCase()===subdeptF.toLowerCase());else subdeptF='';}let filtered=[],onlineCnt=0,offlineCnt=0,unassignedCnt=0;const rowHtml=[];for(const a of assets){const mm=window.resolveAssetMappingMeta?window.resolveAssetMappingMeta(a):{owner:(a.owner&&a.owner!=='Unassigned'?a.owner:''),dept:a.dept||'',site:a.site||'',ips:[],ipMap:null,isMapped:Boolean((a.owner&&a.owner!=='Unassigned')||String(a.dept||'').trim())};const effDept=mm.dept||a.dept||'',effSite=mm.site||a.site||'',effSubdept=String(a.subdept||'').trim();if((assetSite&&effSite!==assetSite)||(site!=='All sites'&&effSite!==site)||(type&&a.type!==type&&!(type==='Network'&&typeof resolveNetworkSubtype==='function'&&resolveNetworkSubtype(a)))||(dept&&effDept!==dept)||(subdeptF&&effSubdept.toLowerCase()!==subdeptF.toLowerCase())||(subF&&a.subtype!==subF&&!(['Switch','Router','Access point','Firewall','Other network device'].includes(subF)&&typeof resolveNetworkSubtype==='function'&&resolveNetworkSubtype(a)===subF)))continue;if(userF==='__unassigned__'&&mm.owner)continue;if(userF&&userF!=='__unassigned__'&&!(window.assetMatchesUserFilter?window.assetMatchesUserFilter(a,mm,userF):String(mm.owner||'').toLowerCase()===userF.toLowerCase()))continue;if(mappedOnly&&!mm.isMapped)continue;const st=dcStatus(a);if(status&&st!==status)continue;if(q&&!((a.name||'')+' '+(a.tag||'')+' '+(a.owner||'')+' '+(mm.owner||'')+' '+(mm.ipMap?.name||'')+' '+(mm.ipMap?.dept||'')+' '+(mm.ipMap?.site||'')+' '+(a.ipAddress||'')+' '+(mm.ips||[]).join(' ')+' '+(a.macAddress||'')+' '+(a.serial||'')+' '+(a.specs||'')+' '+(a.model||'')+' '+(a.manufacturer||'')+' '+effDept+' '+effSubdept+' '+effSite).toLowerCase().includes(q))continue;filtered.push(a);if(st==='Online')onlineCnt++;else if(st==='Offline')offlineCnt++;if(!mm.owner)unassignedCnt++;rowHtml.push(assetRow(a,st))}window.currentFilteredAssetTags=filtered.map(a=>a.tag).filter(Boolean);document.getElementById('assetTable').innerHTML=filtered.length?rowHtml.join(''):`<tr><td colspan="12" class="empty-state">No assets match those filters.</td></tr>`;document.getElementById('assetCount').textContent=filtered.length+' shown';let kp=document.querySelectorAll('#view-assets .kpis .kpi-pill b');if(kp[0])kp[0].textContent=filtered.length;if(kp[1])kp[1].textContent=onlineCnt;if(kp[2])kp[2].textContent=offlineCnt;if(kp[3])kp[3].textContent=unassignedCnt;window.syncAssetBulkSelectionUI?.();window.updateMappedAssetBadges?.();}
 function renderRecent(){document.getElementById('recentTable').innerHTML=assets.slice(0,5).map(a=>{const state=dcStatus(a);return `<tr><td><div class="asset-cell"><span class="device-icon">${({Laptop:'▱',Desktop:'▣',Server:'▤',Printer:'▧',Network:'⌁',Mobile:'▯',Computers:'▣',Surveillance:'◉'})[a.type]||'▤'}</span><div><div class="asset-name">${esc(a.name)}</div><div class="asset-id">${esc(a.tag)}</div></div></div></td><td>${a.type}</td><td>${esc(a.owner)}</td><td>${a.site}</td><td><span class="status ${deviceStatusClass(state)}">${state}</span></td><td>${a.seen||a.lastSeen||'Not checked'}</td></tr>`}).join('')}
@@ -2745,10 +2745,10 @@ function renderUsers(){const uf=document.getElementById('userSiteFilter'),uc=typ
 function renderDepts(){document.getElementById('deptGrid').innerHTML=depts.map(d=>`<div class="panel dept-card"><div class="dept-top"><span class="dept-code">${d[2]}</span><button class="link-btn" onclick="editDepartment(this)">•••</button></div><h3>${d[0]}</h3><p>${d[1]}</p><div class="dept-stats"><div><strong>${d[3]}</strong><span>People</span></div><div><strong>${d[4]}</strong><span>Assets</span></div><div><strong>${d[5]}</strong><span>Software seats</span></div></div></div>`).join('')}
 function spark(id,values,color){let el=document.getElementById(id);if(!el)return;el.innerHTML=values.map(h=>'<i style="height:'+h+'px'+(color?';background:'+color:'')+'"></i>').join('')}
 function renderSoftware(){const q=(document.getElementById('softwareSearch')?.value||'').toLowerCase(),type=document.getElementById('softwareTypeFilter')?.value||'',state=document.getElementById('softwareStatusFilter')?.value||'',rows=software.filter(s=>(!q||Object.values(s).join(' ').toLowerCase().includes(q))&&(!type||s.type===type)&&(!state||s.state===state));document.getElementById('softwareTable').innerHTML=rows.map(s=>`<tr><td><div class="asset-cell"><span class="software-icon">${s.icon}</span><div><div class="asset-name">${s.name}</div><div class="asset-id">License key · •••• •••• 8X2P</div></div></div></td><td>${s.vendor}</td><td>${s.cat}</td><td>${s.type}</td><td>${s.seats}</td><td>${s.expiry}</td><td><span class="status ${s.state==='Active'?'healthy':'warning'}">${s.state}</span></td></tr>`).join('')}
-function renderLifecycle(){let rows=assets.slice(0,6);document.getElementById('lifecycleTable').innerHTML=rows.map(a=>'<tr><td><div class="asset-name">'+esc(a.name)+'</div><div class="asset-id">'+esc(a.tag)+'</div></td><td>'+esc(categoryLabel(a))+'</td><td>'+a.site+'</td><td><span class="age-pill'+(parseInt(ageLabel(a))>=5?' old':'')+'">'+ageLabel(a)+'</span></td><td>'+esc(a.warranty||'Not recorded')+'</td><td>'+esc(a.lastMaintenance||'Not recorded')+'</td></tr>').join('')}function maintenanceCountForAsset(a){return maintenanceRecords.filter(r=>String(r.tag||r.assetTag||'').toLowerCase()===String(a.tag||'').toLowerCase()).length}function maintenanceRisk(n){return n===0?{label:'Healthy',score:0,cls:'healthy'}:n===1?{label:'Low',score:1,cls:'healthy'}:n===2?{label:'Medium',score:2,cls:'warning'}:{label:'High',score:3,cls:'open'}}function ageYears(date){if(!date)return null;let d=new Date(date+'T00:00:00');if(Number.isNaN(d.getTime())||d>new Date())return null;return Math.floor((Date.now()-d.getTime())/(365.2425*86400000))}function renderAssetAgeing(){let body=document.getElementById('assetAgeingTable');if(!body)return;let ys=[...new Set(assets.map(a=>String(a.purchaseDate||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b.localeCompare(a)),sel=document.getElementById('ageYear'),oldYear=sel.value;sel.innerHTML='<option value="">All years</option>'+ys.map(y=>'<option>'+y+'</option>').join('');if(ys.includes(oldYear))sel.value=oldYear;let counts={Healthy:0,Low:0,Medium:0,High:0};for(const a of assets)counts[maintenanceRisk(maintenanceCountForAsset(a)).label]++;for(const [k,id] of Object.entries({Healthy:'ageHealthyCount',Low:'ageLowCount',Medium:'ageMediumCount',High:'ageHighCount'}))document.getElementById(id).textContent=counts[k];let q=document.getElementById('ageSearch').value.toLowerCase(),yr=sel.value,from=document.getElementById('ageFrom').value,to=document.getElementById('ageTo').value,risk=document.getElementById('ageRisk').value,sort=document.getElementById('ageSort').value,site=document.getElementById('globalSite')?.value||'All sites';let rows=assets.map(a=>({...a,_count:maintenanceCountForAsset(a),_risk:maintenanceRisk(maintenanceCountForAsset(a))})).filter(a=>{let d=a.purchaseDate||'',hay=[a.name,a.tag,a.owner,a.site].join(' ').toLowerCase();return(!q||hay.includes(q))&&(!yr||d.startsWith(yr))&&(!from||d>=from)&&(!to||d<=to)&&(!risk||a._risk.label===risk)&&(site==='All sites'||a.site===site)});rows.sort((a,b)=>{let x=a.purchaseDate||'',y=b.purchaseDate||'';if(!x)return 1;if(!y)return -1;return sort==='newest'?y.localeCompare(x):x.localeCompare(y)});body.innerHTML=rows.map(a=>{let n=ageYears(a.purchaseDate),age=n===null?'Not recorded':n+' year'+(n===1?'':'s');return '<tr><td><b>'+esc(a.name||'Unnamed asset')+'</b><div class="asset-id">'+esc(a.tag||'')+' · '+esc(a.owner||'Unassigned')+'</div></td><td>'+esc(a.site||'—')+'</td><td>'+esc(a.purchaseDate||'Not recorded')+'</td><td><span class="age-pill'+(n!==null&&n>=5?' old':'')+'">'+age+'</span></td><td>'+a._count+'</td><td><span class="status '+a._risk.cls+'">'+a._risk.label+' · '+a._risk.score+'</span></td></tr>'}).join('')||'<tr><td colspan="6" class="empty-state">No assets match these filters.</td></tr>'}function exportAssetAgeing(){exportCsv('asset-ageing-risk',assets.map(a=>{let n=maintenanceCountForAsset(a),r=maintenanceRisk(n);return{name:a.name,tag:a.tag,site:a.site,purchaseDate:a.purchaseDate||'',ageYears:ageYears(a.purchaseDate)??'',maintenanceCount:n,risk:r.label,riskScore:r.score}}))}function resolve(r){let a=assets.find(x=>x.tag===(r.tag||r.assetTag));return{assetType:r.assetType||a?.type||"",assetName:r.assetName||a?.name||r.tag||r.assetTag||"",factory:r.factory||r.site||a?.site||"",department:r.department||r.dept||a?.dept||"",owner:r.owner||r.user||a?.owner||"Unassigned"}}function resolved(r){return resolve(r)}function renderMaintenance(){let sum=(tag)=>assets.find(x=>x.tag===tag);document.getElementById('maintenanceDue').innerHTML=assets.slice(0,7).map(x=>'<tr><td><b>'+esc(x.name)+'</b><div class="asset-id">'+esc(x.tag)+'</div></td><td>'+x.site+'</td><td><span class="age-pill'+(parseInt(ageLabel(x))>=5?' old':'')+'">'+ageLabel(x)+'</span></td><td>'+esc(x.lastMaintenance||'Not recorded')+'</td><td>'+(x.nextDue||'Not scheduled')+'</td><td><span class="status '+(parseInt(ageLabel(x))>=5?'warning':'healthy')+'">'+(parseInt(ageLabel(x))>=5?'Refresh review':'Working')+'</span></td></tr>').join('');let q=(document.getElementById('maintSearch')?.value||'').toLowerCase();let rows=maintenanceRecords.filter(r=>Object.values(r).join(' ').toLowerCase().includes(q));window.filteredMaintenanceRows=rows.map(r=>({...r,...resolved(r),totalCost:Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)}));document.getElementById('maintenanceTable').innerHTML=rows.map(r=>{let x=sum(r.tag);return '<tr><td>'+r.date+'</td><td><b>'+esc(x?.name||r.tag)+'</b><div class="asset-id">'+esc(r.tag)+'</div></td><td><span class="status '+(r.type==='Repair'?'warning':'healthy')+'">'+esc(r.type)+'</span></td><td>'+esc(r.work)+'</td><td>'+esc(r.parts)+'</td><td>₹'+(Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)).toLocaleString('en-IN')+'</td><td>'+esc(r.technician)+'</td></tr>'}).join('')}const renderMaintenanceOriginal=renderMaintenance;renderMaintenance=function(){renderMaintenanceOriginal();renderAssetAgeing()};function openMaintenance(){if(document.body.classList.contains('viewer-mode')||!canAccessMod('maintenance',true))return showToast('Read & write access on Maintenance is required');if(!assets.length){showToast('Add an asset before logging maintenance');return}let sel=document.getElementById('maintAssetSelect');sel.innerHTML=assets.map(x=>'<option value="'+esc(x.tag)+'">'+esc(x.tag+' · '+x.name)+'</option>').join('');document.getElementById('maintenanceModal').classList.add('open')}function closeMaintenance(){document.getElementById('maintenanceModal').classList.remove('open')}
+function renderLifecycle(){const site=document.getElementById('globalSite')?.value||'All sites';const scoped=(site&&site!=='All sites')?assets.filter(a=>a.site===site):assets;let rows=scoped.slice(0,6);document.getElementById('lifecycleTable').innerHTML=rows.map(a=>{const ageTxt=ageLabel(a.purchaseDate),isOld=(ageYears(a.purchaseDate)??0)>=5;return '<tr><td><div class="asset-name">'+esc(a.name)+'</div><div class="asset-id">'+esc(a.tag)+'</div></td><td>'+esc(categoryLabel(a))+'</td><td>'+esc(a.site||'—')+'</td><td><span class="age-pill'+(isOld?' old':'')+'">'+esc(ageTxt)+'</span></td><td>'+esc(a.warranty||'Not recorded')+'</td><td>'+esc(a.lastMaintenance||'Not recorded')+'</td></tr>'}).join('')||'<tr><td colspan="6" class="empty-state">No assets recorded for this scope.</td></tr>'}function maintenanceCountForAsset(a){return maintenanceRecords.filter(r=>String(r.tag||r.assetTag||'').toLowerCase()===String(a.tag||'').toLowerCase()).length}function maintenanceRisk(n){return n===0?{label:'Healthy',score:0,cls:'healthy'}:n===1?{label:'Low',score:1,cls:'healthy'}:n===2?{label:'Medium',score:2,cls:'warning'}:{label:'High',score:3,cls:'open'}}function ageYears(date){if(!date)return null;let d=new Date(date+'T00:00:00');if(Number.isNaN(d.getTime())||d>new Date())return null;return Math.floor((Date.now()-d.getTime())/(365.2425*86400000))}function renderAssetAgeing(){let body=document.getElementById('assetAgeingTable');if(!body)return;let ys=[...new Set(assets.map(a=>String(a.purchaseDate||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b.localeCompare(a)),sel=document.getElementById('ageYear'),oldYear=sel.value;sel.innerHTML='<option value="">All years</option>'+ys.map(y=>'<option>'+y+'</option>').join('');if(ys.includes(oldYear))sel.value=oldYear;let counts={Healthy:0,Low:0,Medium:0,High:0};for(const a of assets)counts[maintenanceRisk(maintenanceCountForAsset(a)).label]++;for(const [k,id] of Object.entries({Healthy:'ageHealthyCount',Low:'ageLowCount',Medium:'ageMediumCount',High:'ageHighCount'}))document.getElementById(id).textContent=counts[k];let q=document.getElementById('ageSearch').value.toLowerCase(),yr=sel.value,from=document.getElementById('ageFrom').value,to=document.getElementById('ageTo').value,risk=document.getElementById('ageRisk').value,sort=document.getElementById('ageSort').value,site=document.getElementById('globalSite')?.value||'All sites';let rows=assets.map(a=>({...a,_count:maintenanceCountForAsset(a),_risk:maintenanceRisk(maintenanceCountForAsset(a))})).filter(a=>{let d=a.purchaseDate||'',hay=[a.name,a.tag,a.owner,a.site].join(' ').toLowerCase();return(!q||hay.includes(q))&&(!yr||d.startsWith(yr))&&(!from||d>=from)&&(!to||d<=to)&&(!risk||a._risk.label===risk)&&(site==='All sites'||a.site===site)});rows.sort((a,b)=>{let x=a.purchaseDate||'',y=b.purchaseDate||'';if(!x)return 1;if(!y)return -1;return sort==='newest'?y.localeCompare(x):x.localeCompare(y)});body.innerHTML=rows.map(a=>{let n=ageYears(a.purchaseDate),age=n===null?'Not recorded':n+' year'+(n===1?'':'s');return '<tr><td><b>'+esc(a.name||'Unnamed asset')+'</b><div class="asset-id">'+esc(a.tag||'')+' · '+esc(a.owner||'Unassigned')+'</div></td><td>'+esc(a.site||'—')+'</td><td>'+esc(a.purchaseDate||'Not recorded')+'</td><td><span class="age-pill'+(n!==null&&n>=5?' old':'')+'">'+age+'</span></td><td>'+a._count+'</td><td><span class="status '+a._risk.cls+'">'+a._risk.label+' · '+a._risk.score+'</span></td></tr>'}).join('')||'<tr><td colspan="6" class="empty-state">No assets match these filters.</td></tr>'}function exportAssetAgeing(){exportCsv('asset-ageing-risk',assets.map(a=>{let n=maintenanceCountForAsset(a),r=maintenanceRisk(n);return{name:a.name,tag:a.tag,site:a.site,purchaseDate:a.purchaseDate||'',ageYears:ageYears(a.purchaseDate)??'',maintenanceCount:n,risk:r.label,riskScore:r.score}}))}function resolve(r){let a=assets.find(x=>x.tag===(r.tag||r.assetTag));return{assetType:r.assetType||a?.type||"",assetName:r.assetName||a?.name||r.tag||r.assetTag||"",factory:r.factory||r.site||a?.site||"",department:r.department||r.dept||a?.dept||"",owner:r.owner||r.user||a?.owner||"Unassigned"}}function resolved(r){return resolve(r)}function renderMaintenance(){let sum=(tag)=>assets.find(x=>x.tag===tag);document.getElementById('maintenanceDue').innerHTML=assets.slice(0,7).map(x=>{const ageTxt=ageLabel(x.purchaseDate),isOld=(ageYears(x.purchaseDate)??0)>=5;return '<tr><td><b>'+esc(x.name)+'</b><div class="asset-id">'+esc(x.tag)+'</div></td><td>'+esc(x.site||'—')+'</td><td><span class="age-pill'+(isOld?' old':'')+'">'+esc(ageTxt)+'</span></td><td>'+esc(x.lastMaintenance||'Not recorded')+'</td><td>'+esc(x.nextDue||'Not scheduled')+'</td><td><span class="status '+(isOld?'warning':'healthy')+'">'+(isOld?'Refresh review':'Working')+'</span></td></tr>'}).join('');let q=(document.getElementById('maintSearch')?.value||'').toLowerCase();let rows=maintenanceRecords.filter(r=>Object.values(r).join(' ').toLowerCase().includes(q));window.filteredMaintenanceRows=rows.map(r=>({...r,...resolved(r),totalCost:Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)}));document.getElementById('maintenanceTable').innerHTML=rows.map(r=>{let x=sum(r.tag);return '<tr><td>'+r.date+'</td><td><b>'+esc(x?.name||r.tag)+'</b><div class="asset-id">'+esc(r.tag)+'</div></td><td><span class="status '+(r.type==='Repair'?'warning':'healthy')+'">'+esc(r.type)+'</span></td><td>'+esc(r.work)+'</td><td>'+esc(r.parts)+'</td><td>₹'+(Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)).toLocaleString('en-IN')+'</td><td>'+esc(r.technician)+'</td></tr>'}).join('')}const renderMaintenanceOriginal=renderMaintenance;renderMaintenance=function(){renderMaintenanceOriginal();renderAssetAgeing()};function openMaintenance(){if(document.body.classList.contains('viewer-mode')||!canAccessMod('maintenance',true))return showToast('Read & write access on Maintenance is required');if(!assets.length){showToast('Add an asset before logging maintenance');return}let sel=document.getElementById('maintAssetSelect');sel.innerHTML=assets.map(x=>'<option value="'+esc(x.tag)+'">'+esc(x.tag+' · '+x.name)+'</option>').join('');document.getElementById('maintenanceModal').classList.add('open')}function closeMaintenance(){document.getElementById('maintenanceModal').classList.remove('open')}
 document.getElementById('maintenanceModal').addEventListener('click',e=>{if(e.target.id==='maintenanceModal')closeMaintenance()});document.getElementById('maintenanceForm').addEventListener('submit',e=>{e.preventDefault();if(document.body.classList.contains('viewer-mode')||!canAccessMod('maintenance',true))return showToast('Read & write access on Maintenance is required');let d=Object.fromEntries(new FormData(e.target)),x=assets.find(a=>a.tag===d.assetTag);maintenanceRecords.unshift({...d,partCost:Number(d.partCost||0),laborCost:Number(d.laborCost||0)});if(x){x.lastMaintenance=d.date;x.nextDue=d.nextDue||'Not scheduled'}document.getElementById('serviceTotal').textContent=Number(document.getElementById('serviceTotal').textContent)+1;renderMaintenance();renderAssets();renderLifecycle();e.target.reset();saveAdminData();closeMaintenance();showToast('Service record saved to asset history')});
 function go(key){const __sbEl=document.querySelector('.sidebar');const __sbSavedTop=__sbEl?__sbEl.scrollTop:0;let module=permissionViewMap[key];if(serverMode&&!serverAdmin&&module&&effectiveModuleGrant(serverProfile,module)==='none'){showToast('You do not have access to this module.');return}if(serverMode&&!serverAdmin&&!module&&!['settings','messages'].includes(key)){showToast('Administrator access is required.');return}document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));let el=document.getElementById('view-'+key);if(!el)return;el.classList.add('active');document.querySelectorAll('.sidebar .nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===key));let names={dashboard:'Overview',assets:'Asset inventory',ageing:'Asset ageing & risk',users:'Users',departments:'Departments',factories:'Factories',software:'Software & licenses',firmware:'Backups & Firmware',credentials:'Credentials Vault',monitoring:'Network monitoring',snmp:'SNMP bandwidth monitoring',notifications:'Notifications',reports:'Reports',datacenter:'Data Center',surveillance:'Surveillance',settings:'Settings',messages:'Helpdesk Messages',tasks:"Task's",ad:'Active Directory',printers:'Printers & Print Servers',maintenance:'Maintenance & repairs',tickets:window.getScopedTicketsLabel?.('nav')||'IT help desk',ticketing:window.getScopedTicketsLabel?.('backendCrumb')||'Ticketing backend',backups:'Backup & restore',parts:'Parts inventory',valuation:'Valuation',billing:'Billing / Invoices'};document.getElementById('crumb').textContent=window.getModuleDisplayName?window.getModuleDisplayName(key,names[key]||key):(names[key]||key);window.syncDeskScopedLabels?.();window.applyModuleCustomLabels?.();if(key==='dashboard'){renderDashboard();if(serverMode)refreshIpStatusData()}if(key==='datacenter')renderDatacenter();if(key==='surveillance'){renderSurveillance();window.nsFlappingModule?.load?.({view:'surveillance'});}if(key==='monitoring'){window.nsFlappingModule?.load?.({view:'monitoring'});}if(key==='factories')window.renderFactoryRows?.();if(key==='departments')window.renderDepts?.();if(key==='snmp')window.loadSnmpModule?.();if(key==='settings')window.loadSoftwareUpdateStatus?.();if(key==='tasks')window.nsTasksModule?.load?.();if(key==='ad')window.nsAdModule?.load?.();if(key==='printers')window.nsPrintersModule?.load?.();applyReadOnlyControls();window.enhanceAllModuleTiles?.();window.scrollTo(0,0);if(__sbEl&&!__sbEl.dataset.nsUserWheel){__sbEl.scrollTop=__sbSavedTop;requestAnimationFrame(()=>{try{if(!__sbEl.dataset.nsUserWheel)__sbEl.scrollTop=__sbSavedTop;}catch(_){}});}}
-document.querySelector('.sidebar').addEventListener('click',e=>{const sb=e.currentTarget;const st=sb?sb.scrollTop:0;let b=e.target.closest('button[data-view]');if(b){go(b.dataset.view);if(sb&&!sb.dataset.nsUserWheel){sb.scrollTop=st;requestAnimationFrame(()=>{try{if(!sb.dataset.nsUserWheel)sb.scrollTop=st;}catch(_){}})}}});document.querySelector('.sidebar')?.addEventListener('wheel',e=>{e.currentTarget.dataset.nsUserWheel='1';clearTimeout(e.currentTarget._nsWt);e.currentTarget._nsWt=setTimeout(()=>{delete e.currentTarget.dataset.nsUserWheel;},250);},{passive:true});document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));document.getElementById('globalSite').addEventListener('change',e=>{document.querySelectorAll('.site-chip').forEach(c=>c.classList.toggle('selected',c.dataset.site===e.target.value));renderAssets();renderDashboard()});document.getElementById('siteChips').addEventListener('click',e=>{let c=e.target.closest('.site-chip');if(c){document.querySelectorAll('.site-chip').forEach(x=>x.classList.toggle('selected',x===c));document.getElementById('globalSite').value=c.dataset.site;renderAssets();renderDashboard()}});const renderAssetsDebounced=nsDebounce(renderAssets,110);const renderUsersDebounced=nsDebounce(renderUsers,110);document.getElementById('assetSearch')?.addEventListener('input',renderAssetsDebounced);['typeFilter','deptFilter','assetSubdeptFilter','assetUserFilter','statusFilter','networkSubtypeFilter','assetFactoryFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderAssets));document.getElementById('userSearch')?.addEventListener('input',renderUsersDebounced);['userDeptFilter','userSiteFilter','userEmploymentFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderUsers));document.getElementById('softwareSearch').addEventListener('input',nsDebounce(renderSoftware,110));document.getElementById('softwareTypeFilter').addEventListener('change',renderSoftware);document.getElementById('softwareStatusFilter').addEventListener('change',renderSoftware);document.getElementById('globalSearch').addEventListener('input',nsDebounce(e=>{let q=e.target.value.trim();if(!q)return;let foundUser=users.some(u=>Object.values(u).join(' ').toLowerCase().includes(q.toLowerCase()));if(foundUser){go('users');document.getElementById('userSearch').value=q;renderUsers()}else{go('assets');document.getElementById('assetSearch').value=q;renderAssets()}},140));document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.getElementById('globalSearch').focus()}if(e.key==='Escape')closeModal()});function openModal(){const typeSelect=document.querySelector('#assetForm select[name="type"]');if(typeSelect&&![...typeSelect.options].some(o=>o.value==='Surveillance'||o.textContent.trim()==='Surveillance'))typeSelect.add(new Option('Surveillance','Surveillance'));document.getElementById('assetModal').classList.add('open')}function closeModal(){document.getElementById('assetModal').classList.remove('open');try{window.getSelection?.()?.removeAllRanges?.()}catch(_){}}document.getElementById('assetModal').addEventListener('click',e=>{if(e.target.id==='assetModal')closeModal()});document.getElementById('assetForm').addEventListener('submit',async e=>{e.preventDefault();if(assetEditIndex>=0)return;const subBtn=e.target.querySelector('.modal-foot .btn.primary'),origTxt=subBtn?subBtn.textContent:'Add to inventory';if(subBtn){subBtn.disabled=true;subBtn.textContent='Saving asset…'}try{let d=Object.fromEntries(new FormData(e.target));const createdAsset={name:d.name,tag:d.tag,type:d.type,specs:d.specs||'—',owner:d.owner||'Unassigned',dept:d.dept,subdept:d.subdept||'',site:d.site,status:'Not checked',ipStatus:'Not checked',seen:'Not checked',serial:d.serial||'Not recorded',ipAddress:d.ipAddress||'',macAddress:d.macAddress||'',managementUrl:d.managementUrl||'',remoteApp:d.remoteApp||'',remoteId:d.remoteId||'',remotePassword:d.remotePassword||'',networkInterfaces:readAssetNetworkInterfaces(),subtype:d.subtype||'',manufacturer:d.manufacturer||'',model:d.model||'',osType:d.osType||'',osVersion:d.osVersion||'',storageCapacity:d.storageCapacity||'',storageUnit:d.storageUnit||'GB',assetValue:Number(d.assetValue||0),purchaseDate:d.purchaseDate||new Date().toISOString().slice(0,10),warranty:d.warranty||'',lastMaintenance:'Not recorded',photos:[],linkedInvoiceIds:[]};assets.unshift(createdAsset);window.syncFromAssetRecordToIpMappings?.(createdAsset,null);await saveAdminData();const mediaRes=await window.finalizeAssetMediaAndInvoices?.(createdAsset,false);if(mediaRes&&(mediaRes.savedMedia||mediaRes.linkedInvoices)){await saveAdminData()}renderLifecycle();document.getElementById('totalAssets').textContent=assets.length;renderAssets();window.renderCategorySettings?.();window.renderDatacenter?.();window.renderSurveillance?.();renderIpMappings();renderRecent();renderDashboard();e.target.reset();closeModal();showToast('Asset added to your inventory')}catch(err){showToast('Could not save asset: '+(err?.message||err))}finally{if(subBtn){subBtn.disabled=false;subBtn.textContent=origTxt}}});let toastTimer;function showToast(msg){let t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2700)}function filterAssetType(type,subtype='',status=''){go('assets');const tf=document.getElementById('typeFilter');if(tf){const tMatch=type?[...tf.options].find(o=>o.value.toLowerCase()===String(type).toLowerCase()):null;tf.value=tMatch?tMatch.value:(type||'');tf.dispatchEvent(new Event('change'));}const sf=document.getElementById('networkSubtypeFilter');if(sf){const sMatch=subtype?[...sf.options].find(o=>o.value.toLowerCase()===String(subtype).toLowerCase()):null;sf.value=sMatch?sMatch.value:(subtype||'');}const stf=document.getElementById('statusFilter');if(stf)stf.value=status||'';renderAssets()}window.filterAssetType=filterAssetType;async function apiFetch(url,options={}){let headers={"X-Requested-With":"NorthstarIT",...(options.headers||{})};let res;try{res=await fetch(url,{credentials:'same-origin',...options,headers})}catch(e){throw new Error('Cannot reach the Northstar API. Open the app through the Ubuntu server URL and check that its app container is running.')}let data=await res.json().catch(()=>({}));const srvClk=Date.parse(data?.serverNow||res.headers?.get?.('Date')||'');if(Number.isFinite(srvClk))window.__nsServerClockDeltaMs=srvClk-Date.now();if(!res.ok){if(res.status===401&&serverMode&&(data.error==='sign_in_required'||data.error==='session_expired_sign_in_again')){const rngVal=document.getElementById('networkRangesInput')?.value;if(rngVal)try{localStorage.setItem('northstar-network-ranges-draft',rngVal)}catch(_){}clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');const ag=document.getElementById('authGate');if(ag)ag.style.display='flex';const errEl=document.getElementById('loginError');if(errEl)errEl.textContent='Your session expired. Sign in again to continue (unsaved range drafts are preserved).';throw new Error('Session expired — please sign in again')}throw new Error(data.error||('Request failed ('+res.status+')'))}return data}async function saveAdminData(onlyKeys=null){persistLocal();if(!serverMode)return;const all={assets,ip_mappings:ipMappings,software,departments:depts,maintenance:maintenanceRecords,parts_catalog:partsCatalog,parts_inventory:partsInventory,parts_stock_entries:partsStockEntries,parts_assignments:partsAssignments,vendors:window.invoiceVendors||[]};const keyOwner={assets:'assets',ip_mappings:'assets',software:'software',departments:'departments',maintenance:'maintenance',parts_catalog:'parts',parts_inventory:'parts',parts_stock_entries:'parts',parts_assignments:'parts',vendors:'billing'};let body={};for(const [k,v] of Object.entries(all)){if(Array.isArray(onlyKeys)&&!onlyKeys.includes(k))continue;if(k==='ip_mappings'){if(!serverAdmin&&!(effectiveModuleGrant(serverProfile,'assets')==='write'||effectiveModuleGrant(serverProfile,'tickets')==='write'))continue;}else if(!serverAdmin&&effectiveModuleGrant(serverProfile,keyOwner[k])!=='write')continue;body[k]=v}if(!Object.keys(body).length)return;try{await apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}catch(e){showToast('Could not save server data: '+e.message)}}async function refreshServerTickets(){if(window.__nsTicketsFetching)return window.__nsTicketsFetching;window.__nsTicketsFetching=(async()=>{try{let r=await apiFetch('/api/tickets');tickets=r.tickets;if(Array.isArray(tickets))tickets.forEach(t=>window.nsSoundEngine?.markTicketSeen?.(t.id));renderTickets();renderTicketingBackend()}finally{window.__nsTicketsFetching=null}})();return window.__nsTicketsFetching}async function serverSubmitTicket(form){let d=new FormData(form),kind=document.querySelector('input[name="requestKind"]:checked').value,sub=document.querySelector('input[name="ticketSub"]:checked')?.value||'Other';let body=new FormData();body.append('complaintDesk',window.getActiveComplaintDeskId?.()||'it');body.append('kind',kind);body.append('primary',kind==='Material request'?'Material request':document.querySelector('input[name="primaryCategory"]:checked').value);body.append('sub',sub);body.append('description',d.get('description'));body.append('material',d.get('material')||'');for(const file of document.getElementById('ticketFiles').files)body.append('files',file);try{let r=await apiFetch('/api/tickets',{method:'POST',body});window.nsSoundEngine?.markTicketSeen?.(r.id);await refreshServerTickets();window.broadcastLiveTicketSync?.('ticket-created',{id:r.id,kind,complaintDesk:r.complaintDesk});form.reset();document.getElementById('ticketFiles').value='';document.getElementById('ticketFileNames').textContent='';renderTicketSubcats();window.refreshUserTicketNotifications?.();showToast(r.availabilityNotice?('Ticket '+r.id+' submitted · '+r.availabilityNotice):('Ticket '+r.id+' submitted successfully'))}catch(err){showToast(err.message)}}async function hydrateServer(){try{let res=await fetch('/api/profile',{credentials:'same-origin',cache:'no-store'});if(res.status===401){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';return}if(!res.ok)return;let profile=await res.json();serverMode=true;serverAdmin=profile.isAdmin;serverProfile=profile.profile;updateProfileUI(profile.profile,profile.isAdmin);let manageTickets=profile.isAdmin||profile.profile.role==='IT Ticketing'||effectiveModuleGrant(profile.profile,'tickets')==='write',ticketingButton=document.getElementById('ticketingBackendButton');if(ticketingButton)ticketingButton.style.display=manageTickets?'':'none';document.body.classList.add('ns-authenticated');document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.getElementById('localRestoreFile')?.closest('details')?.style.setProperty('display','none');setTicketProfile(profile.profile);let label=document.querySelector('.profile-name');if(label)label.textContent=profile.profile.name;let role=document.querySelector('.profile-role');if(role)role.textContent=profile.isAdmin?'IT administrator':(profile.profile.role||'Employee');applyModuleAccess(serverProfile);let [data] = await Promise.all([apiFetch('/api/data',{cache:'no-store'}), refreshServerTickets().catch(()=>{})]);if(data.settings||data.factories_config){const merged={...workspaceSettings(),...(data.factories_config||{}),...(data.settings||{})};localStorage.setItem('northstar-settings',JSON.stringify(merged));if(merged.factories)localStorage.setItem('northstar-factories',JSON.stringify(merged.factories));applyCompanyName();if(merged.loginBranding&&typeof setLoginBranding==='function')setLoginBranding(merged.loginBranding);window.initializeLoginBranding?.()}updateProfileUI(profile.profile,profile.isAdmin);assets.splice(0,assets.length,...(data.assets||[]));if(Array.isArray(data.ip_mappings)){ipMappings.splice(0,ipMappings.length,...data.ip_mappings);persistMappings();}users.splice(0,users.length,...(data.users||[]));software.splice(0,software.length,...(data.software||[]));depts.splice(0,depts.length,...(data.departments||[]));maintenanceRecords.splice(0,maintenanceRecords.length,...(data.maintenance||[]));partsCatalog.splice(0,partsCatalog.length,...(data.parts_catalog||[]));partsInventory.splice(0,partsInventory.length,...(data.parts_inventory||[]));partsStockEntries.splice(0,partsStockEntries.length,...(data.parts_stock_entries||[]));partsAssignments.splice(0,partsAssignments.length,...(data.parts_assignments||[]));window.invoiceVendors=Array.isArray(data.vendors)?data.vendors:[];if(manageTickets&&!canAccessMod('parts')){apiFetch('/api/tickets/parts-options',{cache:'no-store'}).then(tp=>{if(Array.isArray(tp.parts_inventory))partsInventory.splice(0,partsInventory.length,...tp.parts_inventory);if(Array.isArray(tp.parts_catalog))partsCatalog.splice(0,partsCatalog.length,...tp.parts_catalog)}).catch(()=>{})}window.initLiveBrowserAlerts?.();if(!window.northstarTicketPoll)window.northstarTicketPoll=setInterval(()=>{if(!document.hidden&&serverMode&&(document.getElementById('view-tickets').classList.contains('active')||document.getElementById('view-ticketing').classList.contains('active')))refreshServerTickets().catch(()=>{})},30000);if(serverMode&&!window.northstarIpStatusPoll)window.northstarIpStatusPoll=setInterval(()=>{if(!document.hidden&&serverMode&&['dashboard','assets','users','monitoring','datacenter','surveillance'].some(v=>document.getElementById('view-'+v)?.classList.contains('active')))refreshIpStatusData()},30000);window.reconcileAssetsAndIpMappings?.({persist:false});document.getElementById('totalAssets').textContent=assets.length;document.getElementById('assetCount').textContent=assets.length+' total';renderDashboard();renderRecent();renderLifecycle();applyModuleAccess(serverProfile);window.enhanceAllModuleTiles?.();const __bgRenderStages=[()=>{renderAssets();renderIpMappings();},()=>{renderUsers();renderDepts();renderSoftware();renderSettings();},()=>{renderMonitoring();renderReports();renderMaintenance();renderParts();window.renderFactoryRows?.();window.renderTickets?.();window.renderTicketingBackend?.();window.enhanceAllModuleTiles?.();}];__bgRenderStages.forEach((fn,idx)=>{setTimeout(()=>{try{fn();}catch(_){}}, 25 + idx * 35);});if(!serverAdmin)document.querySelector('#view-tickets .head-actions .btn')?.setAttribute('style','display:none');const tMapBtn=document.getElementById('ticketsMappedAssetsBtn');if(tMapBtn)tMapBtn.style.display=(serverAdmin||manageTickets||canAccessMod('assets'))?'':'none';if(!serverAdmin)document.getElementById('hdAutoIdHelpPanel')?.setAttribute('style','display:none');if(serverAdmin)setTimeout(()=>loadBackups(),180);}catch(e){document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';document.getElementById('loginError').textContent=location.protocol==='file:'?'':'Inventory server is unavailable. Contact your administrator.';if(location.protocol==='file:')document.querySelector('.login-security').innerHTML='<span>ⓘ</span> Local preview only · sign in on the installed server to use accounts.'}}function lockTicketRows(){document.querySelectorAll('#ticketTable [data-ticket]').forEach(el=>{let value=el.value,cell=el.closest('td');if(cell&&!cell.dataset.locked){cell.dataset.locked='1';el.replaceWith(document.createTextNode(value||'—'))}})}function updateProfileUI(profile={},isAdmin=false){let name=profile.name||profile.username||'Account',picture=profile.profile_picture||'';let deskRole=profile.role||'User';if(!isAdmin&&typeof window.getVisibleComplaintDesks==='function'&&typeof window.getAllowedComplaintDesks==='function'){const al=window.getAllowedComplaintDesks();if(Array.isArray(al)&&al.length>0){const vd=window.getVisibleComplaintDesks();if(vd.length===1)deskRole=vd[0].name+' · '+(profile.role||'User');else if(vd.length>1&&vd.length<(window.getComplaintDesks?.()||[]).length)deskRole=vd.map(d=>d.name).join(', ')}}else if(!isAdmin&&(profile.dept||profile.department)&&deskRole==='User'){deskRole=(profile.dept||profile.department)+' · User'}let role=isAdmin?'Administrator':deskRole;for(const id of ['topProfileName','menuProfileName']){let e=document.getElementById(id);if(e)e.textContent=name}let r=document.getElementById('menuProfileRole');if(r)r.textContent=role;let avatar=document.getElementById('topAvatar');if(avatar){avatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="">':esc(initials(name)||'U')}let sbAvatar=document.querySelector('.sidebar-account .avatar');if(sbAvatar){sbAvatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">':esc(initials(name)||'U')}let sbName=document.querySelector('.sidebar-account .profile-name');if(sbName)sbName.textContent=name;let sbRole=document.querySelector('.sidebar-account .profile-role');if(sbRole)sbRole.textContent=role}function toggleProfileMenu(){let menu=document.getElementById('profileMenu'),button=document.getElementById('profileMenuButton'),open=menu.hidden;menu.hidden=!open;button.setAttribute('aria-expanded',String(open))}function openPasswordSettings(){document.getElementById('profileMenu').hidden=true;if(!serverMode||serverAdmin||effectiveModuleGrant(serverProfile,'users')!=='none'){go('users');setTimeout(()=>{let form=document.getElementById('changePasswordForm');form?.scrollIntoView({behavior:'smooth',block:'center'});form?.querySelector('[name=current_password]')?.focus()},80);return}window.openSelfSecurityModal?.()}document.addEventListener('click',e=>{let wrap=document.querySelector('.profile-menu-wrap');if(wrap&&!wrap.contains(e.target)){document.getElementById('profileMenu').hidden=true;document.getElementById('profileMenuButton')?.setAttribute('aria-expanded','false')}});document.getElementById('profilePictureInput')?.addEventListener('change',async e=>{let file=e.target.files?.[0];if(!file)return;e.target.value='';if(!serverMode)return showToast('Profile pictures are saved on the installed server.');let body=new FormData();body.append('picture',file);try{let result=await apiFetch('/api/account/profile-picture',{method:'POST',body});serverProfile={...serverProfile,profile_picture:result.profile_picture};updateProfileUI(serverProfile,serverAdmin);showToast('Profile picture updated')}catch(err){showToast('Could not update profile picture: '+err.message)}});async function signOut(){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);try{await apiFetch('/api/logout',{method:'POST'})}catch(e){}serverAdmin=false;serverProfile=null;assets.length=0;users.length=0;software.length=0;depts.length=0;maintenanceRecords.length=0;partsInventory.length=0;partsAssignments.length=0;try{if(location.protocol!=='file:')localStorage.removeItem('northstar-local-data')}catch(e){}location.replace('/')}async function signOutAllDevices(){if(!serverMode)return showToast('Available on the installed Ubuntu server.');if(!confirm('Sign out your account from all open browsers and devices?'))return;try{await apiFetch('/api/account/logout-all',{method:'POST'})}catch(e){}await signOut()}window.addEventListener('pageshow',e=>{if((e.persisted||performance.getEntriesByType?.('navigation')?.[0]?.type==='back_forward')&&location.protocol!=='file:')hydrateServer()});async function loadBackups(){if(!serverMode||!serverAdmin)return;try{let r=await apiFetch('/api/backups'),tbody=document.getElementById('backupTable');tbody.innerHTML=r.backups.length?r.backups.map(b=>'<tr><td><b>'+esc(b.name)+'</b></td><td>'+new Date(b.created).toLocaleString()+'</td><td>'+(b.size/1048576).toFixed(2)+' MB</td><td>Database · ticket attachments · SHA-256 manifest</td><td><a class="link-btn" href="/api/backups/'+encodeURIComponent(b.name)+'">Download</a></td></tr>').join(''):'<tr><td colspan="5" class="empty-state">No backups yet. Scheduled backups will appear here.</td></tr>';if(r.backups[0])document.getElementById('lastBackupAt').textContent=new Date(r.backups[0].created).toLocaleDateString()}catch(e){document.getElementById('backupScheduleState').textContent=e.message}}async function createManualBackup(){if(!serverMode){let payload={format:'northstar-local-backup-v1',created:new Date().toISOString(),assets,users,software,depts,maintenanceRecords,partsCatalog,partsInventory,partsStockEntries,partsAssignments,tickets,settings:workspaceSettings(),factories:JSON.parse(localStorage.getItem('northstar-factories')||'[]'),ipMappings};let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));a.download='northstar-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();URL.revokeObjectURL(a.href);showToast('Local backup downloaded');return}let btn=document.getElementById('manualBackupBtn');btn.disabled=true;btn.textContent='Creating backup…';try{let r=await apiFetch('/api/backups',{method:'POST'});showToast('Backup created: '+r.name);await loadBackups()}catch(e){showToast('Backup failed: '+e.message)}finally{btn.disabled=false;btn.innerHTML='＋ &nbsp;Run backup now'}}function bindAuth(){if(location.protocol==='file:')document.getElementById('loginForm').addEventListener('submit',async e=>{e.preventDefault();let btn=e.currentTarget.querySelector('button');btn.disabled=true;document.getElementById('loginError').textContent='';try{let credentials=Object.fromEntries(new FormData(e.currentTarget));if(location.protocol==='file:'){if(!credentials.username.trim()||!credentials.password)throw new Error('Enter a username and password.');serverMode=false;serverAdmin=true;serverProfile={username:credentials.username.trim(),name:credentials.username.trim(),dept:'',site:'',ip:''};updateProfileUI(serverProfile,true);currentProfile=serverProfile;document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.querySelector('.profile-name').textContent=serverProfile.name;document.querySelector('.profile-role').textContent='Local preview administrator';setTicketProfile(serverProfile);showToast('Local preview only · live server features need Ubuntu deployment');return}await apiFetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(credentials)});await hydrateServer()}catch(err){document.getElementById('loginError').textContent=err.message}finally{btn.disabled=false}});document.querySelector('.profile-dots')?.addEventListener('click',signOut);document.getElementById('ticketForm').addEventListener('submit',e=>{if(serverMode){e.preventDefault();serverSubmitTicket(e.currentTarget)}});document.getElementById('userSearch').insertAdjacentHTML('afterend','');['ticketTable'].forEach(()=>{});hydrateServer()}
+document.querySelector('.sidebar').addEventListener('click',e=>{const sb=e.currentTarget;const st=sb?sb.scrollTop:0;let b=e.target.closest('button[data-view]');if(b){go(b.dataset.view);if(sb&&!sb.dataset.nsUserWheel){sb.scrollTop=st;requestAnimationFrame(()=>{try{if(!sb.dataset.nsUserWheel)sb.scrollTop=st;}catch(_){}})}}});document.querySelector('.sidebar')?.addEventListener('wheel',e=>{e.currentTarget.dataset.nsUserWheel='1';clearTimeout(e.currentTarget._nsWt);e.currentTarget._nsWt=setTimeout(()=>{delete e.currentTarget.dataset.nsUserWheel;},250);},{passive:true});document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));document.getElementById('globalSite').addEventListener('change',e=>{document.querySelectorAll('.site-chip').forEach(c=>c.classList.toggle('selected',c.dataset.site===e.target.value));renderAssets();renderDashboard();renderLifecycle()});document.getElementById('siteChips').addEventListener('click',e=>{let c=e.target.closest('.site-chip');if(c){document.querySelectorAll('.site-chip').forEach(x=>x.classList.toggle('selected',x===c));document.getElementById('globalSite').value=c.dataset.site;renderAssets();renderDashboard();renderLifecycle()}});const renderAssetsDebounced=nsDebounce(renderAssets,110);const renderUsersDebounced=nsDebounce(renderUsers,110);document.getElementById('assetSearch')?.addEventListener('input',renderAssetsDebounced);['typeFilter','deptFilter','assetSubdeptFilter','assetUserFilter','statusFilter','networkSubtypeFilter','assetFactoryFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderAssets));document.getElementById('userSearch')?.addEventListener('input',renderUsersDebounced);['userDeptFilter','userSiteFilter','userEmploymentFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderUsers));document.getElementById('softwareSearch').addEventListener('input',nsDebounce(renderSoftware,110));document.getElementById('softwareTypeFilter').addEventListener('change',renderSoftware);document.getElementById('softwareStatusFilter').addEventListener('change',renderSoftware);document.getElementById('globalSearch').addEventListener('input',nsDebounce(e=>{let q=e.target.value.trim();if(!q)return;let foundUser=users.some(u=>Object.values(u).join(' ').toLowerCase().includes(q.toLowerCase()));if(foundUser){go('users');document.getElementById('userSearch').value=q;renderUsers()}else{go('assets');document.getElementById('assetSearch').value=q;renderAssets()}},140));document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.getElementById('globalSearch').focus()}if(e.key==='Escape')closeModal()});function openModal(){const typeSelect=document.querySelector('#assetForm select[name="type"]');if(typeSelect&&![...typeSelect.options].some(o=>o.value==='Surveillance'||o.textContent.trim()==='Surveillance'))typeSelect.add(new Option('Surveillance','Surveillance'));document.getElementById('assetModal').classList.add('open')}function closeModal(){document.getElementById('assetModal').classList.remove('open');try{window.getSelection?.()?.removeAllRanges?.()}catch(_){}}document.getElementById('assetModal').addEventListener('click',e=>{if(e.target.id==='assetModal')closeModal()});document.getElementById('assetForm').addEventListener('submit',async e=>{e.preventDefault();if(assetEditIndex>=0)return;const subBtn=e.target.querySelector('.modal-foot .btn.primary'),origTxt=subBtn?subBtn.textContent:'Add to inventory';if(subBtn){subBtn.disabled=true;subBtn.textContent='Saving asset…'}try{let d=Object.fromEntries(new FormData(e.target));const createdAsset={name:d.name,tag:d.tag,type:d.type,specs:d.specs||'—',owner:d.owner||'Unassigned',dept:d.dept,subdept:d.subdept||'',site:d.site,status:'Not checked',ipStatus:'Not checked',seen:'Not checked',serial:d.serial||'Not recorded',ipAddress:d.ipAddress||'',macAddress:d.macAddress||'',managementUrl:d.managementUrl||'',remoteApp:d.remoteApp||'',remoteId:d.remoteId||'',remotePassword:d.remotePassword||'',networkInterfaces:readAssetNetworkInterfaces(),subtype:d.subtype||'',manufacturer:d.manufacturer||'',model:d.model||'',osType:d.osType||'',osVersion:d.osVersion||'',storageCapacity:d.storageCapacity||'',storageUnit:d.storageUnit||'GB',assetValue:Number(d.assetValue||0),purchaseDate:d.purchaseDate||new Date().toISOString().slice(0,10),warranty:d.warranty||'',lastMaintenance:'Not recorded',photos:[],linkedInvoiceIds:[]};assets.unshift(createdAsset);window.syncFromAssetRecordToIpMappings?.(createdAsset,null);await saveAdminData();const mediaRes=await window.finalizeAssetMediaAndInvoices?.(createdAsset,false);if(mediaRes&&(mediaRes.savedMedia||mediaRes.linkedInvoices)){await saveAdminData()}renderLifecycle();document.getElementById('totalAssets').textContent=assets.length;renderAssets();window.renderCategorySettings?.();window.renderDatacenter?.();window.renderSurveillance?.();renderIpMappings();renderRecent();renderDashboard();e.target.reset();closeModal();showToast('Asset added to your inventory')}catch(err){showToast('Could not save asset: '+(err?.message||err))}finally{if(subBtn){subBtn.disabled=false;subBtn.textContent=origTxt}}});let toastTimer;function showToast(msg){let t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2700)}function filterAssetType(type,subtype='',status=''){go('assets');const tf=document.getElementById('typeFilter');if(tf){const tMatch=type?[...tf.options].find(o=>o.value.toLowerCase()===String(type).toLowerCase()):null;tf.value=tMatch?tMatch.value:(type||'');tf.dispatchEvent(new Event('change'));}const sf=document.getElementById('networkSubtypeFilter');if(sf){const sMatch=subtype?[...sf.options].find(o=>o.value.toLowerCase()===String(subtype).toLowerCase()):null;sf.value=sMatch?sMatch.value:(subtype||'');}const stf=document.getElementById('statusFilter');if(stf)stf.value=status||'';renderAssets()}window.filterAssetType=filterAssetType;async function apiFetch(url,options={}){let headers={"X-Requested-With":"NorthstarIT",...(options.headers||{})};let res;try{res=await fetch(url,{credentials:'same-origin',...options,headers})}catch(e){throw new Error('Cannot reach the Northstar API. Open the app through the Ubuntu server URL and check that its app container is running.')}let data=await res.json().catch(()=>({}));const srvClk=Date.parse(data?.serverNow||res.headers?.get?.('Date')||'');if(Number.isFinite(srvClk))window.__nsServerClockDeltaMs=srvClk-Date.now();if(!res.ok){if(res.status===401&&serverMode&&(data.error==='sign_in_required'||data.error==='session_expired_sign_in_again')){const rngVal=document.getElementById('networkRangesInput')?.value;if(rngVal)try{localStorage.setItem('northstar-network-ranges-draft',rngVal)}catch(_){}clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');const ag=document.getElementById('authGate');if(ag)ag.style.display='flex';const errEl=document.getElementById('loginError');if(errEl)errEl.textContent='Your session expired. Sign in again to continue (unsaved range drafts are preserved).';throw new Error('Session expired — please sign in again')}throw new Error(data.error||('Request failed ('+res.status+')'))}return data}async function saveAdminData(onlyKeys=null){persistLocal();if(!serverMode)return;const all={assets,ip_mappings:ipMappings,software,departments:depts,maintenance:maintenanceRecords,parts_catalog:partsCatalog,parts_inventory:partsInventory,parts_stock_entries:partsStockEntries,parts_assignments:partsAssignments,vendors:window.invoiceVendors||[]};const keyOwner={assets:'assets',ip_mappings:'assets',software:'software',departments:'departments',maintenance:'maintenance',parts_catalog:'parts',parts_inventory:'parts',parts_stock_entries:'parts',parts_assignments:'parts',vendors:'billing'};let body={};for(const [k,v] of Object.entries(all)){if(Array.isArray(onlyKeys)&&!onlyKeys.includes(k))continue;if(k==='ip_mappings'){if(!serverAdmin&&!(effectiveModuleGrant(serverProfile,'assets')==='write'||effectiveModuleGrant(serverProfile,'tickets')==='write'))continue;}else if(!serverAdmin&&effectiveModuleGrant(serverProfile,keyOwner[k])!=='write')continue;body[k]=v}if(!Object.keys(body).length)return;try{await apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}catch(e){showToast('Could not save server data: '+e.message)}}async function refreshServerTickets(){if(window.__nsTicketsFetching)return window.__nsTicketsFetching;window.__nsTicketsFetching=(async()=>{try{let r=await apiFetch('/api/tickets');tickets=r.tickets;if(Array.isArray(tickets))tickets.forEach(t=>window.nsSoundEngine?.markTicketSeen?.(t.id));renderTickets();renderTicketingBackend()}finally{window.__nsTicketsFetching=null}})();return window.__nsTicketsFetching}async function serverSubmitTicket(form){let d=new FormData(form),kind=document.querySelector('input[name="requestKind"]:checked').value,sub=document.querySelector('input[name="ticketSub"]:checked')?.value||'Other';let body=new FormData();body.append('complaintDesk',window.getActiveComplaintDeskId?.()||'it');body.append('kind',kind);body.append('primary',kind==='Material request'?'Material request':document.querySelector('input[name="primaryCategory"]:checked').value);body.append('sub',sub);body.append('description',d.get('description'));body.append('material',d.get('material')||'');for(const file of document.getElementById('ticketFiles').files)body.append('files',file);try{let r=await apiFetch('/api/tickets',{method:'POST',body});window.nsSoundEngine?.markTicketSeen?.(r.id);await refreshServerTickets();window.broadcastLiveTicketSync?.('ticket-created',{id:r.id,kind,complaintDesk:r.complaintDesk});form.reset();document.getElementById('ticketFiles').value='';document.getElementById('ticketFileNames').textContent='';renderTicketSubcats();window.refreshUserTicketNotifications?.();showToast(r.availabilityNotice?('Ticket '+r.id+' submitted · '+r.availabilityNotice):('Ticket '+r.id+' submitted successfully'))}catch(err){showToast(err.message)}}async function hydrateServer(){try{let res=await fetch('/api/profile',{credentials:'same-origin',cache:'no-store'});if(res.status===401){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';return}if(!res.ok)return;let profile=await res.json();serverMode=true;serverAdmin=profile.isAdmin;serverProfile=profile.profile;updateProfileUI(profile.profile,profile.isAdmin);let manageTickets=profile.isAdmin||profile.profile.role==='IT Ticketing'||effectiveModuleGrant(profile.profile,'tickets')==='write',ticketingButton=document.getElementById('ticketingBackendButton');if(ticketingButton)ticketingButton.style.display=manageTickets?'':'none';document.body.classList.add('ns-authenticated');document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.getElementById('localRestoreFile')?.closest('details')?.style.setProperty('display','none');setTicketProfile(profile.profile);let label=document.querySelector('.profile-name');if(label)label.textContent=profile.profile.name;let role=document.querySelector('.profile-role');if(role)role.textContent=profile.isAdmin?'IT administrator':(profile.profile.role||'Employee');applyModuleAccess(serverProfile);let [data] = await Promise.all([apiFetch('/api/data',{cache:'no-store'}), refreshServerTickets().catch(()=>{})]);if(data.settings||data.factories_config){const merged={...workspaceSettings(),...(data.factories_config||{}),...(data.settings||{})};localStorage.setItem('northstar-settings',JSON.stringify(merged));if(merged.factories)localStorage.setItem('northstar-factories',JSON.stringify(merged.factories));applyCompanyName();if(merged.loginBranding&&typeof setLoginBranding==='function')setLoginBranding(merged.loginBranding);window.initializeLoginBranding?.()}updateProfileUI(profile.profile,profile.isAdmin);assets.splice(0,assets.length,...(data.assets||[]));if(Array.isArray(data.ip_mappings)){ipMappings.splice(0,ipMappings.length,...data.ip_mappings);persistMappings();}users.splice(0,users.length,...(data.users||[]));software.splice(0,software.length,...(data.software||[]));depts.splice(0,depts.length,...(data.departments||[]));maintenanceRecords.splice(0,maintenanceRecords.length,...(data.maintenance||[]));partsCatalog.splice(0,partsCatalog.length,...(data.parts_catalog||[]));partsInventory.splice(0,partsInventory.length,...(data.parts_inventory||[]));partsStockEntries.splice(0,partsStockEntries.length,...(data.parts_stock_entries||[]));partsAssignments.splice(0,partsAssignments.length,...(data.parts_assignments||[]));window.invoiceVendors=Array.isArray(data.vendors)?data.vendors:[];if(manageTickets&&!canAccessMod('parts')){apiFetch('/api/tickets/parts-options',{cache:'no-store'}).then(tp=>{if(Array.isArray(tp.parts_inventory))partsInventory.splice(0,partsInventory.length,...tp.parts_inventory);if(Array.isArray(tp.parts_catalog))partsCatalog.splice(0,partsCatalog.length,...tp.parts_catalog)}).catch(()=>{})}window.initLiveBrowserAlerts?.();if(!window.northstarTicketPoll)window.northstarTicketPoll=setInterval(()=>{if(!document.hidden&&serverMode&&(document.getElementById('view-tickets').classList.contains('active')||document.getElementById('view-ticketing').classList.contains('active')))refreshServerTickets().catch(()=>{})},30000);if(serverMode&&!window.northstarIpStatusPoll)window.northstarIpStatusPoll=setInterval(()=>{if(!document.hidden&&serverMode&&['dashboard','assets','users','monitoring','datacenter','surveillance'].some(v=>document.getElementById('view-'+v)?.classList.contains('active')))refreshIpStatusData()},30000);window.reconcileAssetsAndIpMappings?.({persist:false});document.getElementById('totalAssets').textContent=assets.length;document.getElementById('assetCount').textContent=assets.length+' total';renderDashboard();renderRecent();renderLifecycle();applyModuleAccess(serverProfile);window.enhanceAllModuleTiles?.();const __bgRenderStages=[()=>{renderAssets();renderIpMappings();},()=>{renderUsers();renderDepts();renderSoftware();renderSettings();},()=>{renderMonitoring();renderReports();renderMaintenance();renderParts();window.renderFactoryRows?.();window.renderTickets?.();window.renderTicketingBackend?.();window.enhanceAllModuleTiles?.();}];__bgRenderStages.forEach((fn,idx)=>{setTimeout(()=>{try{fn();}catch(_){}}, 25 + idx * 35);});if(!serverAdmin)document.querySelector('#view-tickets .head-actions .btn')?.setAttribute('style','display:none');const tMapBtn=document.getElementById('ticketsMappedAssetsBtn');if(tMapBtn)tMapBtn.style.display=(serverAdmin||manageTickets||canAccessMod('assets'))?'':'none';if(!serverAdmin)document.getElementById('hdAutoIdHelpPanel')?.setAttribute('style','display:none');if(serverAdmin)setTimeout(()=>loadBackups(),180);}catch(e){document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';document.getElementById('loginError').textContent=location.protocol==='file:'?'':'Inventory server is unavailable. Contact your administrator.';if(location.protocol==='file:')document.querySelector('.login-security').innerHTML='<span>ⓘ</span> Local preview only · sign in on the installed server to use accounts.'}}function lockTicketRows(){document.querySelectorAll('#ticketTable [data-ticket]').forEach(el=>{let value=el.value,cell=el.closest('td');if(cell&&!cell.dataset.locked){cell.dataset.locked='1';el.replaceWith(document.createTextNode(value||'—'))}})}function updateProfileUI(profile={},isAdmin=false){let name=profile.name||profile.username||'Account',picture=profile.profile_picture||'';let deskRole=profile.role||'User';if(!isAdmin&&typeof window.getVisibleComplaintDesks==='function'&&typeof window.getAllowedComplaintDesks==='function'){const al=window.getAllowedComplaintDesks();if(Array.isArray(al)&&al.length>0){const vd=window.getVisibleComplaintDesks();if(vd.length===1)deskRole=vd[0].name+' · '+(profile.role||'User');else if(vd.length>1&&vd.length<(window.getComplaintDesks?.()||[]).length)deskRole=vd.map(d=>d.name).join(', ')}}else if(!isAdmin&&(profile.dept||profile.department)&&deskRole==='User'){deskRole=(profile.dept||profile.department)+' · User'}let role=isAdmin?'Administrator':deskRole;for(const id of ['topProfileName','menuProfileName']){let e=document.getElementById(id);if(e)e.textContent=name}let r=document.getElementById('menuProfileRole');if(r)r.textContent=role;let avatar=document.getElementById('topAvatar');if(avatar){avatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="">':esc(initials(name)||'U')}let sbAvatar=document.querySelector('.sidebar-account .avatar');if(sbAvatar){sbAvatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">':esc(initials(name)||'U')}let sbName=document.querySelector('.sidebar-account .profile-name');if(sbName)sbName.textContent=name;let sbRole=document.querySelector('.sidebar-account .profile-role');if(sbRole)sbRole.textContent=role}function toggleProfileMenu(){let menu=document.getElementById('profileMenu'),button=document.getElementById('profileMenuButton'),open=menu.hidden;menu.hidden=!open;button.setAttribute('aria-expanded',String(open))}function openPasswordSettings(){document.getElementById('profileMenu').hidden=true;if(!serverMode||serverAdmin||effectiveModuleGrant(serverProfile,'users')!=='none'){go('users');setTimeout(()=>{let form=document.getElementById('changePasswordForm');form?.scrollIntoView({behavior:'smooth',block:'center'});form?.querySelector('[name=current_password]')?.focus()},80);return}window.openSelfSecurityModal?.()}document.addEventListener('click',e=>{let wrap=document.querySelector('.profile-menu-wrap');if(wrap&&!wrap.contains(e.target)){document.getElementById('profileMenu').hidden=true;document.getElementById('profileMenuButton')?.setAttribute('aria-expanded','false')}});document.getElementById('profilePictureInput')?.addEventListener('change',async e=>{let file=e.target.files?.[0];if(!file)return;e.target.value='';if(!serverMode)return showToast('Profile pictures are saved on the installed server.');let body=new FormData();body.append('picture',file);try{let result=await apiFetch('/api/account/profile-picture',{method:'POST',body});serverProfile={...serverProfile,profile_picture:result.profile_picture};updateProfileUI(serverProfile,serverAdmin);showToast('Profile picture updated')}catch(err){showToast('Could not update profile picture: '+err.message)}});async function signOut(){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);try{await apiFetch('/api/logout',{method:'POST'})}catch(e){}serverAdmin=false;serverProfile=null;assets.length=0;users.length=0;software.length=0;depts.length=0;maintenanceRecords.length=0;partsInventory.length=0;partsAssignments.length=0;try{if(location.protocol!=='file:')localStorage.removeItem('northstar-local-data')}catch(e){}location.replace('/')}async function signOutAllDevices(){if(!serverMode)return showToast('Available on the installed Ubuntu server.');if(!confirm('Sign out your account from all open browsers and devices?'))return;try{await apiFetch('/api/account/logout-all',{method:'POST'})}catch(e){}await signOut()}window.addEventListener('pageshow',e=>{if((e.persisted||performance.getEntriesByType?.('navigation')?.[0]?.type==='back_forward')&&location.protocol!=='file:')hydrateServer()});async function loadBackups(){if(!serverMode||!serverAdmin)return;try{let r=await apiFetch('/api/backups'),tbody=document.getElementById('backupTable');tbody.innerHTML=r.backups.length?r.backups.map(b=>'<tr><td><b>'+esc(b.name)+'</b></td><td>'+new Date(b.created).toLocaleString()+'</td><td>'+(b.size/1048576).toFixed(2)+' MB</td><td>Database · ticket attachments · SHA-256 manifest</td><td><a class="link-btn" href="/api/backups/'+encodeURIComponent(b.name)+'">Download</a></td></tr>').join(''):'<tr><td colspan="5" class="empty-state">No backups yet. Scheduled backups will appear here.</td></tr>';if(r.backups[0])document.getElementById('lastBackupAt').textContent=new Date(r.backups[0].created).toLocaleDateString()}catch(e){document.getElementById('backupScheduleState').textContent=e.message}}async function createManualBackup(){if(!serverMode){let payload={format:'northstar-local-backup-v1',created:new Date().toISOString(),assets,users,software,depts,maintenanceRecords,partsCatalog,partsInventory,partsStockEntries,partsAssignments,tickets,settings:workspaceSettings(),factories:JSON.parse(localStorage.getItem('northstar-factories')||'[]'),ipMappings};let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));a.download='northstar-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();URL.revokeObjectURL(a.href);showToast('Local backup downloaded');return}let btn=document.getElementById('manualBackupBtn');btn.disabled=true;btn.textContent='Creating backup…';try{let r=await apiFetch('/api/backups',{method:'POST'});showToast('Backup created: '+r.name);await loadBackups()}catch(e){showToast('Backup failed: '+e.message)}finally{btn.disabled=false;btn.innerHTML='＋ &nbsp;Run backup now'}}function bindAuth(){if(location.protocol==='file:')document.getElementById('loginForm').addEventListener('submit',async e=>{e.preventDefault();let btn=e.currentTarget.querySelector('button');btn.disabled=true;document.getElementById('loginError').textContent='';try{let credentials=Object.fromEntries(new FormData(e.currentTarget));if(location.protocol==='file:'){if(!credentials.username.trim()||!credentials.password)throw new Error('Enter a username and password.');serverMode=false;serverAdmin=true;serverProfile={username:credentials.username.trim(),name:credentials.username.trim(),dept:'',site:'',ip:''};updateProfileUI(serverProfile,true);currentProfile=serverProfile;document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.querySelector('.profile-name').textContent=serverProfile.name;document.querySelector('.profile-role').textContent='Local preview administrator';setTicketProfile(serverProfile);showToast('Local preview only · live server features need Ubuntu deployment');return}await apiFetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(credentials)});await hydrateServer()}catch(err){document.getElementById('loginError').textContent=err.message}finally{btn.disabled=false}});document.querySelector('.profile-dots')?.addEventListener('click',signOut);document.getElementById('ticketForm').addEventListener('submit',e=>{if(serverMode){e.preventDefault();serverSubmitTicket(e.currentTarget)}});document.getElementById('userSearch').insertAdjacentHTML('afterend','');['ticketTable'].forEach(()=>{});hydrateServer()}
 function exportCsv(name,rows){if(!rows||!rows.length){showToast('No records to export');return}let keys=[...new Set(rows.flatMap(r=>Array.isArray(r)?[]:Object.keys(r)))];let csv=[keys.join(','),...rows.map(r=>keys.map(k=>'"'+String(r[k]??'').replaceAll('"','""')+'"').join(','))].join('\r\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download=name+'.csv';a.click();URL.revokeObjectURL(a.href);showToast('CSV downloaded')}
 function persistLocal(){try{localStorage.setItem('northstar-local-data',JSON.stringify({assets,users,software,depts,maintenanceRecords,partsCatalog,partsInventory,partsStockEntries,partsAssignments,tickets,vendors:window.invoiceVendors||[]}));persistMappings();}catch(e){}renderDashboard();renderMonitoring();renderReports();window.updateMappedAssetBadges?.();}
 function addSoftware(){let name=prompt('Software / application name');if(!name)return;let vendor=prompt('Vendor','Other')||'Other';software.unshift({name,icon:name[0].toUpperCase(),vendor,cat:'Other',type:'Manual',seats:'0 / 0',expiry:'Not recorded',state:'Active'});persistLocal();saveAdminData();renderSoftware();showToast('Software added')}
@@ -39831,6 +39831,617 @@ html[data-theme="dark"] #view-printers table tbody tr:hover td{background:rgba(1
     exportCsv, openTraceModal, closeTraceModal, resetHistory, createFixTask, getFlapForAsset,
     getState: () => state,
   };
+})();
+</script>
+<!-- WAVE 19: NEXT-GEN ANDROID 17 / MATERIAL 3 EXPRESSIVE UNIVERSAL DATE & DATETIME PICKER -->
+<style id="ns-m3-datepicker-css">
+input[type="date"]:not([data-native-date="1"]),
+input[type="datetime-local"]:not([data-native-date="1"]){
+  cursor:pointer;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236d28d9' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='4'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3Ccircle cx='12' cy='15' r='1.5' fill='%236d28d9' stroke='none'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;
+  background-position:right 10px center;
+  background-size:16px 16px;
+  padding-right:32px !important;
+}
+input[type="date"]:not([data-native-date="1"])::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]:not([data-native-date="1"])::-webkit-calendar-picker-indicator{
+  opacity:0;
+  pointer-events:none;
+  width:18px;
+}
+:root[data-theme="dark"] input[type="date"]:not([data-native-date="1"]),
+:root[data-theme="dark"] input[type="datetime-local"]:not([data-native-date="1"]){
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23c4b5fd' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='4' width='18' height='18' rx='4'/%3E%3Cline x1='16' y1='2' x2='16' y2='6'/%3E%3Cline x1='8' y1='2' x2='8' y2='6'/%3E%3Cline x1='3' y1='10' x2='21' y2='10'/%3E%3Ccircle cx='12' cy='15' r='1.5' fill='%23c4b5fd' stroke='none'/%3E%3C/svg%3E");
+}
+.ns-m3dp-backdrop{
+  position:fixed;inset:0;z-index:120000;display:none;align-items:center;justify-content:center;
+  padding:14px;background:rgba(15,23,42,.46);backdrop-filter:blur(7px);-webkit-backdrop-filter:blur(7px);
+  opacity:0;transition:opacity .18s ease;
+}
+.ns-m3dp-backdrop.open{display:flex;opacity:1}
+.ns-m3dp-sheet{
+  width:min(368px,calc(100vw - 24px));max-height:92vh;overflow-y:auto;
+  border-radius:28px;background:#fefbff;color:#1c1b1f;
+  box-shadow:0 24px 60px rgba(30,20,60,.28),0 4px 16px rgba(15,23,42,.12);
+  border:1px solid rgba(124,58,237,.14);
+  transform:scale(.94) translateY(10px);
+  animation:nsM3DpPop .22s cubic-bezier(.2,.9,.2,1.04) forwards;
+  font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','DM Sans','Segoe UI',sans-serif;
+  user-select:none;
+}
+@keyframes nsM3DpPop{to{transform:scale(1) translateY(0)}}
+.ns-m3dp-head{
+  position:relative;padding:18px 22px 18px;
+  background:linear-gradient(135deg,#5b21b6 0%,#7c3aed 52%,#4f46e5 100%);
+  color:#fff;overflow:hidden;
+}
+.ns-m3dp-head::after{
+  content:"";position:absolute;right:-36px;top:-44px;width:150px;height:150px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.22),rgba(255,255,255,0) 70%);pointer-events:none;
+}
+.ns-m3dp-head-top{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px;position:relative;z-index:1}
+.ns-m3dp-overline{font-size:11px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:rgba(255,255,255,.84)}
+.ns-m3dp-year-chip{
+  border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.16);color:#fff;
+  padding:4px 11px;border-radius:999px;font-size:12px;font-weight:800;cursor:pointer;
+  display:inline-flex;align-items:center;gap:4px;transition:background .15s,transform .12s;
+}
+.ns-m3dp-year-chip:hover{background:rgba(255,255,255,.28);transform:translateY(-1px)}
+.ns-m3dp-head-main{display:flex;align-items:center;justify-content:space-between;gap:10px;position:relative;z-index:1}
+.ns-m3dp-display{font:800 28px/1.15 'Manrope',system-ui,sans-serif;letter-spacing:-.02em;color:#fff}
+.ns-m3dp-display-sub{font-size:12px;font-weight:700;color:rgba(255,255,255,.82);margin-top:4px;display:flex;align-items:center;gap:6px}
+.ns-m3dp-mode-btn{
+  width:40px;height:40px;border-radius:999px;border:1px solid rgba(255,255,255,.26);
+  background:rgba(255,255,255,.16);color:#fff;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;flex-shrink:0;transition:background .15s,transform .15s;
+}
+.ns-m3dp-mode-btn:hover{background:rgba(255,255,255,.28);transform:scale(1.06)}
+.ns-m3dp-body{padding:14px 18px 10px}
+.ns-m3dp-nav{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+.ns-m3dp-my-btn{
+  border:0;background:rgba(124,58,237,.08);color:#3b0764;border-radius:999px;
+  padding:7px 14px;font-size:13.5px;font-weight:800;cursor:pointer;
+  display:inline-flex;align-items:center;gap:6px;transition:background .14s;
+}
+.ns-m3dp-my-btn:hover{background:rgba(124,58,237,.16)}
+.ns-m3dp-nav-arrows{display:flex;align-items:center;gap:4px}
+.ns-m3dp-arrow{
+  width:36px;height:36px;border-radius:999px;border:0;background:transparent;color:#475569;
+  font-size:19px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;
+  cursor:pointer;transition:background .14s,color .14s;
+}
+.ns-m3dp-arrow:hover{background:rgba(124,58,237,.1);color:#5b21b6}
+.ns-m3dp-view-pills{display:inline-flex;gap:4px;padding:3px;border-radius:999px;background:#f3f0ff;margin-bottom:10px}
+.ns-m3dp-vpill{border:0;background:transparent;color:#5b21b6;border-radius:999px;padding:5px 12px;font-size:11.5px;font-weight:800;cursor:pointer;transition:all .14s}
+.ns-m3dp-vpill.active{background:#6d28d9;color:#fff;box-shadow:0 2px 8px rgba(109,40,217,.3)}
+.ns-m3dp-wk{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;margin-bottom:6px}
+.ns-m3dp-wk span{font-size:11.5px;font-weight:800;color:#64748b;padding:4px 0}
+.ns-m3dp-wk span:first-child,.ns-m3dp-wk span:last-child{color:#7c3aed}
+.ns-m3dp-days{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center}
+.ns-m3dp-day{
+  width:40px;height:40px;margin:auto;border-radius:999px;border:1.5px solid transparent;
+  background:transparent;color:#1e293b;font-size:13px;font-weight:700;cursor:pointer;
+  display:inline-flex;align-items:center;justify-content:center;transition:all .13s;
+}
+.ns-m3dp-day:hover:not(:disabled){background:rgba(124,58,237,.12);color:#5b21b6;transform:scale(1.06)}
+.ns-m3dp-day.muted{color:#cbd5e1;font-weight:600}
+.ns-m3dp-day.today{border-color:#6d28d9;color:#6d28d9;font-weight:900}
+.ns-m3dp-day.selected{
+  background:linear-gradient(135deg,#6d28d9,#4f46e5) !important;color:#fff !important;
+  border-color:transparent !important;box-shadow:0 6px 16px rgba(109,40,217,.38);font-weight:900;
+}
+.ns-m3dp-day:disabled{opacity:.3;cursor:not-allowed}
+.ns-m3dp-months{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;padding:6px 2px 10px}
+.ns-m3dp-pill-item{
+  height:42px;border-radius:999px;border:1.5px solid #ede9fe;background:#faf8ff;color:#334155;
+  font-size:13px;font-weight:800;cursor:pointer;transition:all .14s;
+}
+.ns-m3dp-pill-item:hover{background:#ede9fe;color:#5b21b6;border-color:#c4b5fd}
+.ns-m3dp-pill-item.cur{border-color:#7c3aed;color:#6d28d9}
+.ns-m3dp-pill-item.active{background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;border-color:transparent;box-shadow:0 5px 14px rgba(109,40,217,.32)}
+.ns-m3dp-years{
+  display:grid;grid-template-columns:repeat(3,1fr);gap:8px;
+  max-height:244px;overflow-y:auto;padding:4px 4px 8px;scroll-behavior:smooth;
+}
+.ns-m3dp-manual{padding:10px 4px 12px}
+.ns-m3dp-manual label{display:block;font-size:11.5px;font-weight:800;color:#6d28d9;margin-bottom:6px;letter-spacing:.03em}
+.ns-m3dp-manual input{
+  width:100%;height:46px;border-radius:14px;border:2px solid #7c3aed;background:#fff;color:#0f172a;
+  padding:0 14px;font-size:16px;font-weight:700;letter-spacing:.04em;outline:none;
+}
+.ns-m3dp-manual-err{margin-top:6px;font-size:11.5px;font-weight:700;color:#dc2626;min-height:16px}
+.ns-m3dp-time{
+  margin-top:10px;padding:10px 12px;border-radius:18px;background:#f5f3ff;border:1px solid #e9d5ff;
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+}
+.ns-m3dp-time-lbl{font-size:11px;font-weight:800;color:#5b21b6;text-transform:uppercase;letter-spacing:.06em}
+.ns-m3dp-time-ctrl{display:flex;align-items:center;gap:5px}
+.ns-m3dp-time-sel{
+  height:34px;border-radius:12px;border:1.5px solid #d8b4fe;background:#fff;color:#1e293b;
+  padding:0 8px;font-size:13.5px;font-weight:800;outline:none;cursor:pointer;
+}
+.ns-m3dp-ampm{display:inline-flex;border-radius:12px;overflow:hidden;border:1.5px solid #d8b4fe;background:#fff}
+.ns-m3dp-ampm button{border:0;background:transparent;color:#5b21b6;padding:6px 9px;font-size:11.5px;font-weight:800;cursor:pointer}
+.ns-m3dp-ampm button.active{background:#6d28d9;color:#fff}
+.ns-m3dp-foot{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:10px 16px 16px;border-top:1px solid #f1f5f9;
+}
+.ns-m3dp-foot-l,.ns-m3dp-foot-r{display:flex;align-items:center;gap:6px}
+.ns-m3dp-btn-text{
+  border:0;background:transparent;color:#6d28d9;padding:8px 12px;border-radius:999px;
+  font-size:12.5px;font-weight:800;letter-spacing:.03em;cursor:pointer;transition:background .14s;
+}
+.ns-m3dp-btn-text:hover{background:rgba(124,58,237,.1)}
+.ns-m3dp-btn-tonal{
+  border:0;background:#ede9fe;color:#5b21b6;padding:8px 13px;border-radius:999px;
+  font-size:12px;font-weight:800;cursor:pointer;transition:background .14s;
+}
+.ns-m3dp-btn-tonal:hover{background:#ddd6fe}
+.ns-m3dp-btn-ok{
+  border:0;background:linear-gradient(135deg,#6d28d9,#4f46e5);color:#fff;padding:9px 22px;border-radius:999px;
+  font-size:12.5px;font-weight:800;letter-spacing:.04em;cursor:pointer;
+  box-shadow:0 6px 16px rgba(109,40,217,.32);transition:transform .12s,box-shadow .14s;
+}
+.ns-m3dp-btn-ok:hover{transform:translateY(-1px);box-shadow:0 8px 20px rgba(109,40,217,.42)}
+
+:root[data-theme="dark"] .ns-m3dp-sheet{
+  background:#161524;color:#e6e1e5;border-color:rgba(167,139,250,.22);
+  box-shadow:0 28px 68px rgba(0,0,0,.62);
+}
+:root[data-theme="dark"] .ns-m3dp-head{background:linear-gradient(135deg,#3b0764 0%,#5b21b6 54%,#312e81 100%)}
+:root[data-theme="dark"] .ns-m3dp-my-btn{background:rgba(167,139,250,.14);color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-my-btn:hover{background:rgba(167,139,250,.24)}
+:root[data-theme="dark"] .ns-m3dp-arrow{color:#cbd5e1}
+:root[data-theme="dark"] .ns-m3dp-arrow:hover{background:rgba(167,139,250,.16);color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-view-pills{background:#231f38}
+:root[data-theme="dark"] .ns-m3dp-vpill{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-vpill.active{background:#7c3aed;color:#fff}
+:root[data-theme="dark"] .ns-m3dp-wk span{color:#94a3b8}
+:root[data-theme="dark"] .ns-m3dp-wk span:first-child,:root[data-theme="dark"] .ns-m3dp-wk span:last-child{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-day{color:#f1f5f9}
+:root[data-theme="dark"] .ns-m3dp-day.muted{color:#475569}
+:root[data-theme="dark"] .ns-m3dp-day.today{border-color:#a78bfa;color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-day:hover:not(:disabled){background:rgba(167,139,250,.18);color:#fff}
+:root[data-theme="dark"] .ns-m3dp-pill-item{background:#1f1d33;border-color:#312d4b;color:#e2e8f0}
+:root[data-theme="dark"] .ns-m3dp-pill-item:hover{background:#2e2854;border-color:#7c3aed;color:#fff}
+:root[data-theme="dark"] .ns-m3dp-pill-item.cur{border-color:#a78bfa;color:#ddd6fe}
+:root[data-theme="dark"] .ns-m3dp-manual label{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-manual input{background:#0f0e1b;border-color:#8b5cf6;color:#f8fafc}
+:root[data-theme="dark"] .ns-m3dp-time{background:#1f1d33;border-color:#3b3460}
+:root[data-theme="dark"] .ns-m3dp-time-lbl{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-time-sel{background:#0f0e1b;border-color:#4c3d82;color:#f1f5f9}
+:root[data-theme="dark"] .ns-m3dp-ampm{background:#0f0e1b;border-color:#4c3d82}
+:root[data-theme="dark"] .ns-m3dp-ampm button{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-foot{border-top-color:#26233d}
+:root[data-theme="dark"] .ns-m3dp-btn-text{color:#c4b5fd}
+:root[data-theme="dark"] .ns-m3dp-btn-tonal{background:#2d2550;color:#ddd6fe}
+</style>
+
+<script id="ns-m3-datepicker-js">
+(function(){
+  if(window.nsM3DatePicker) return;
+  const DAYS_SHORT = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  const MONTHS_SHORT = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  const MONTHS_FULL = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+  const pad2 = n => String(n).padStart(2, '0');
+
+  let bd = null;
+  const st = {
+    input: null,
+    isDateTime: false,
+    mode: 'calendar', // 'calendar' | 'month' | 'year' | 'manual'
+    viewYear: new Date().getFullYear(),
+    viewMonth: new Date().getMonth(),
+    selY: null, selM: null, selD: null,
+    hour12: 12, minute: 0, ampm: 'AM',
+    minStr: '', maxStr: '',
+    manualVal: '', manualErr: '',
+  };
+
+  function ensureDom(){
+    if(bd) return bd;
+    bd = document.createElement('div');
+    bd.id = 'nsM3DatePickerModal';
+    bd.className = 'ns-m3dp-backdrop';
+    bd.setAttribute('role', 'dialog');
+    bd.setAttribute('aria-modal', 'true');
+    bd.innerHTML = '<div class="ns-m3dp-sheet" id="nsM3DpSheet"></div>';
+    bd.addEventListener('mousedown', e => { if(e.target === bd) close(); });
+    document.body.appendChild(bd);
+    return bd;
+  }
+
+  function parseInput(inp){
+    const raw = String(inp?.value || '').trim();
+    const isDT = inp?.type === 'datetime-local';
+    const now = new Date();
+    let y = now.getFullYear(), m = now.getMonth(), d = now.getDate(), h24 = now.getHours(), min = now.getMinutes();
+    let hasSel = false;
+    const mDate = raw.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
+    if(mDate){
+      y = Number(mDate[1]); m = Number(mDate[2]) - 1; d = Number(mDate[3]);
+      if(mDate[4] !== undefined){ h24 = Number(mDate[4]); min = Number(mDate[5]); }
+      hasSel = true;
+    }
+    st.isDateTime = isDT;
+    st.viewYear = y; st.viewMonth = Math.max(0, Math.min(11, m));
+    st.selY = y; st.selM = st.viewMonth; st.selD = d;
+    st.ampm = h24 >= 12 ? 'PM' : 'AM';
+    st.hour12 = (h24 % 12) || 12;
+    st.minute = Math.max(0, Math.min(59, min));
+    st.minStr = String(inp?.min || '').slice(0, 10);
+    st.maxStr = String(inp?.max || '').slice(0, 10);
+    st.mode = 'calendar';
+    st.manualErr = '';
+    st.manualVal = `${pad2(st.selD)}/${pad2(st.selM + 1)}/${st.selY}`;
+    st._hadValue = hasSel;
+  }
+
+  function formatIsoDate(y, m, d){
+    return `${y}-${pad2(m + 1)}-${pad2(d)}`;
+  }
+
+  function formatFinalValue(){
+    const base = formatIsoDate(st.selY, st.selM, st.selD);
+    if(!st.isDateTime) return base;
+    let h24 = st.hour12 % 12;
+    if(st.ampm === 'PM') h24 += 12;
+    return `${base}T${pad2(h24)}:${pad2(st.minute)}`;
+  }
+
+  function headerDisplay(){
+    const dt = new Date(st.selY, st.selM, st.selD);
+    const wd = DAYS_SHORT[dt.getDay()] || 'Day';
+    const ms = MONTHS_SHORT[st.selM] || 'Jan';
+    return `${wd}, ${ms} ${st.selD}`;
+  }
+
+  function isDisabledDate(y, m, d){
+    const iso = formatIsoDate(y, m, d);
+    if(st.minStr && iso < st.minStr) return true;
+    if(st.maxStr && iso > st.maxStr) return true;
+    return false;
+  }
+
+  function render(){
+    const sheet = document.getElementById('nsM3DpSheet');
+    if(!sheet) return;
+    const now = new Date();
+    const todayY = now.getFullYear(), todayM = now.getMonth(), todayD = now.getDate();
+
+    const pencilSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>';
+    const calSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>';
+
+    let bodyHtml = '';
+    if(st.mode === 'manual'){
+      bodyHtml = `
+        <div class="ns-m3dp-manual">
+          <label for="nsM3DpManualInp">Enter Date (DD/MM/YYYY)</label>
+          <input type="text" id="nsM3DpManualInp" value="${st.manualVal}" placeholder="DD/MM/YYYY" autocomplete="off">
+          <div class="ns-m3dp-manual-err" id="nsM3DpManualErr">${st.manualErr || ''}</div>
+          <div style="font-size:11.5px;color:#64748b;margin-top:4px">Tip: Type e.g. <b>17/11/2026</b> or <b>2026-11-17</b> and press Enter or OK.</div>
+        </div>`;
+    } else {
+      const viewPills = `
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px">
+          <div class="ns-m3dp-view-pills">
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='calendar'?'active':''}" data-dp-act="mode" data-val="calendar">Date</button>
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='month'?'active':''}" data-dp-act="mode" data-val="month">Month</button>
+            <button type="button" class="ns-m3dp-vpill ${st.mode==='year'?'active':''}" data-dp-act="mode" data-val="year">Year</button>
+          </div>
+          ${st.mode === 'calendar' ? `<div class="ns-m3dp-nav-arrows">
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="prevMonth" aria-label="Previous month">‹</button>
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="nextMonth" aria-label="Next month">›</button>
+          </div>` : (st.mode === 'month' ? `<div class="ns-m3dp-nav-arrows">
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="prevYear" aria-label="Previous year">‹</button>
+            <span style="font-size:13px;font-weight:800;min-width:44px;text-align:center">${st.viewYear}</span>
+            <button type="button" class="ns-m3dp-arrow" data-dp-act="nextYear" aria-label="Next year">›</button>
+          </div>` : `<span style="font-size:11.5px;font-weight:700;opacity:.68">Pick Year (1980–2050)</span>`)}
+        </div>`;
+
+      if(st.mode === 'calendar'){
+        const firstDow = new Date(st.viewYear, st.viewMonth, 1).getDay();
+        const daysInCur = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
+        const daysInPrev = new Date(st.viewYear, st.viewMonth, 0).getDate();
+        const cells = [];
+        for(let i = firstDow - 1; i >= 0; i--){
+          const pd = daysInPrev - i;
+          const pm = st.viewMonth === 0 ? 11 : st.viewMonth - 1;
+          const py = st.viewMonth === 0 ? st.viewYear - 1 : st.viewYear;
+          cells.push({ y: py, m: pm, d: pd, muted: true });
+        }
+        for(let d = 1; d <= daysInCur; d++){
+          cells.push({ y: st.viewYear, m: st.viewMonth, d, muted: false });
+        }
+        const rem = (7 - (cells.length % 7)) % 7;
+        for(let d = 1; d <= rem; d++){
+          const nm = st.viewMonth === 11 ? 0 : st.viewMonth + 1;
+          const ny = st.viewMonth === 11 ? st.viewYear + 1 : st.viewYear;
+          cells.push({ y: ny, m: nm, d, muted: true });
+        }
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-nav" style="margin-bottom:8px">
+            <button type="button" class="ns-m3dp-my-btn" data-dp-act="mode" data-val="year">${MONTHS_FULL[st.viewMonth]} ${st.viewYear} <span style="font-size:10px">▼</span></button>
+          </div>
+          <div class="ns-m3dp-wk"><span>S</span><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span></div>
+          <div class="ns-m3dp-days">
+            ${cells.map(c => {
+              const isToday = c.y === todayY && c.m === todayM && c.d === todayD;
+              const isSel = c.y === st.selY && c.m === st.selM && c.d === st.selD;
+              const dis = isDisabledDate(c.y, c.m, c.d);
+              const cls = ['ns-m3dp-day', c.muted ? 'muted' : '', isToday ? 'today' : '', isSel ? 'selected' : ''].filter(Boolean).join(' ');
+              return `<button type="button" class="${cls}" ${dis?'disabled':''} data-dp-act="pickDay" data-y="${c.y}" data-m="${c.m}" data-d="${c.d}">${c.d}</button>`;
+            }).join('')}
+          </div>`;
+      } else if(st.mode === 'month'){
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-months">
+            ${MONTHS_SHORT.map((lbl, idx) => {
+              const isAct = st.viewYear === st.selY && idx === st.selM;
+              const isCur = st.viewYear === todayY && idx === todayM;
+              return `<button type="button" class="ns-m3dp-pill-item ${isAct?'active':''} ${isCur?'cur':''}" data-dp-act="pickMonth" data-m="${idx}">${lbl}</button>`;
+            }).join('')}
+          </div>`;
+      } else {
+        const years = [];
+        for(let y = 1980; y <= 2050; y++) years.push(y);
+        bodyHtml = `
+          ${viewPills}
+          <div class="ns-m3dp-years" id="nsM3DpYearsGrid">
+            ${years.map(y => {
+              const isAct = y === st.viewYear;
+              const isCur = y === todayY;
+              return `<button type="button" class="ns-m3dp-pill-item ${isAct?'active':''} ${isCur?'cur':''}" data-dp-act="pickYear" data-y="${y}">${y}</button>`;
+            }).join('')}
+          </div>`;
+      }
+    }
+
+    const timeHtml = st.isDateTime ? `
+      <div class="ns-m3dp-time">
+        <span class="ns-m3dp-time-lbl">⏰ Time</span>
+        <div class="ns-m3dp-time-ctrl">
+          <select class="ns-m3dp-time-sel" id="nsM3DpHourSel" aria-label="Hour">
+            ${Array.from({length:12}, (_,i) => i+1).map(h => `<option value="${h}" ${st.hour12===h?'selected':''}>${pad2(h)}</option>`).join('')}
+          </select>
+          <b style="font-size:15px">:</b>
+          <select class="ns-m3dp-time-sel" id="nsM3DpMinSel" aria-label="Minute">
+            ${Array.from({length:60}, (_,i) => i).map(m => `<option value="${m}" ${st.minute===m?'selected':''}>${pad2(m)}</option>`).join('')}
+          </select>
+          <div class="ns-m3dp-ampm">
+            <button type="button" class="${st.ampm==='AM'?'active':''}" data-dp-act="ampm" data-val="AM">AM</button>
+            <button type="button" class="${st.ampm==='PM'?'active':''}" data-dp-act="ampm" data-val="PM">PM</button>
+          </div>
+        </div>
+      </div>` : '';
+
+    sheet.innerHTML = `
+      <div class="ns-m3dp-head">
+        <div class="ns-m3dp-head-top">
+          <span class="ns-m3dp-overline">${st.isDateTime ? 'Select Date & Time' : 'Select Date'}</span>
+          <button type="button" class="ns-m3dp-year-chip" data-dp-act="mode" data-val="year">${st.selY} ▾</button>
+        </div>
+        <div class="ns-m3dp-head-main">
+          <div>
+            <div class="ns-m3dp-display">${headerDisplay()}</div>
+            ${st.isDateTime ? `<div class="ns-m3dp-display-sub">⏰ ${pad2(st.hour12)}:${pad2(st.minute)} ${st.ampm}</div>` : ''}
+          </div>
+          <button type="button" class="ns-m3dp-mode-btn" data-dp-act="toggleManual" title="${st.mode==='manual'?'Switch to calendar':'Type date manually'}">
+            ${st.mode === 'manual' ? calSvg : pencilSvg}
+          </button>
+        </div>
+      </div>
+      <div class="ns-m3dp-body">
+        ${bodyHtml}
+        ${timeHtml}
+      </div>
+      <div class="ns-m3dp-foot">
+        <div class="ns-m3dp-foot-l">
+          <button type="button" class="ns-m3dp-btn-text" data-dp-act="clear">Clear</button>
+          <button type="button" class="ns-m3dp-btn-tonal" data-dp-act="today">Today</button>
+        </div>
+        <div class="ns-m3dp-foot-r">
+          <button type="button" class="ns-m3dp-btn-text" data-dp-act="cancel">Cancel</button>
+          <button type="button" class="ns-m3dp-btn-ok" data-dp-act="ok">OK</button>
+        </div>
+      </div>`;
+
+    if(st.mode === 'year'){
+      requestAnimationFrame(() => {
+        const g = document.getElementById('nsM3DpYearsGrid');
+        const act = g?.querySelector('.ns-m3dp-pill-item.active');
+        if(act && g) g.scrollTop = Math.max(0, act.offsetTop - g.clientHeight / 2 + 22);
+      });
+    }
+    if(st.mode === 'manual'){
+      const mi = document.getElementById('nsM3DpManualInp');
+      if(mi){
+        mi.focus(); mi.select();
+        mi.addEventListener('input', () => { st.manualVal = mi.value; st.manualErr = ''; const er = document.getElementById('nsM3DpManualErr'); if(er) er.textContent = ''; });
+        mi.addEventListener('keydown', e => { if(e.key === 'Enter'){ e.preventDefault(); applyManualAndCommit(); } });
+      }
+    }
+    const hs = document.getElementById('nsM3DpHourSel');
+    if(hs) hs.addEventListener('change', () => { st.hour12 = Number(hs.value); render(); });
+    const ms = document.getElementById('nsM3DpMinSel');
+    if(ms) ms.addEventListener('change', () => { st.minute = Number(ms.value); render(); });
+  }
+
+  function applyManual(){
+    const raw = String(st.manualVal || '').trim();
+    let y, m, d;
+    let mm = raw.match(/^(\d{1,2})[\/\-.\s](\d{1,2})[\/\-.\s](\d{4})$/);
+    if(mm){ d = Number(mm[1]); m = Number(mm[2]) - 1; y = Number(mm[3]); }
+    else {
+      mm = raw.match(/^(\d{4})[\/\-.\s](\d{1,2})[\/\-.\s](\d{1,2})$/);
+      if(mm){ y = Number(mm[1]); m = Number(mm[2]) - 1; d = Number(mm[3]); }
+    }
+    if(!mm){ st.manualErr = 'Use DD/MM/YYYY format (e.g. 17/11/2026)'; render(); return false; }
+    const dt = new Date(y, m, d);
+    if(dt.getFullYear() !== y || dt.getMonth() !== m || dt.getDate() !== d || y < 1900 || y > 2100){
+      st.manualErr = 'Invalid calendar date.'; render(); return false;
+    }
+    if(isDisabledDate(y, m, d)){
+      st.manualErr = 'Date is outside allowed range.'; render(); return false;
+    }
+    st.selY = y; st.selM = m; st.selD = d;
+    st.viewYear = y; st.viewMonth = m;
+    st.manualErr = '';
+    return true;
+  }
+
+  function commitValue(val){
+    const inp = st.input;
+    close();
+    if(!inp) return;
+    inp.value = val;
+    inp.dispatchEvent(new Event('input', { bubbles: true }));
+    inp.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function applyManualAndCommit(){
+    if(applyManual()) commitValue(formatFinalValue());
+  }
+
+  function handleClick(e){
+    const btn = e.target.closest('[data-dp-act]');
+    if(!btn) return;
+    const act = btn.dataset.dpAct;
+    if(act === 'mode'){
+      st.mode = btn.dataset.val || 'calendar';
+      render();
+    } else if(act === 'toggleManual'){
+      if(st.mode === 'manual'){
+        if(st.manualVal) applyManual();
+        st.mode = 'calendar';
+      } else {
+        st.manualVal = `${pad2(st.selD)}/${pad2(st.selM + 1)}/${st.selY}`;
+        st.manualErr = '';
+        st.mode = 'manual';
+      }
+      render();
+    } else if(act === 'prevMonth'){
+      if(st.viewMonth === 0){ st.viewMonth = 11; st.viewYear--; } else st.viewMonth--;
+      render();
+    } else if(act === 'nextMonth'){
+      if(st.viewMonth === 11){ st.viewMonth = 0; st.viewYear++; } else st.viewMonth++;
+      render();
+    } else if(act === 'prevYear'){
+      st.viewYear--; render();
+    } else if(act === 'nextYear'){
+      st.viewYear++; render();
+    } else if(act === 'pickDay'){
+      st.selY = Number(btn.dataset.y); st.selM = Number(btn.dataset.m); st.selD = Number(btn.dataset.d);
+      st.viewYear = st.selY; st.viewMonth = st.selM;
+      render();
+    } else if(act === 'pickMonth'){
+      st.viewMonth = Number(btn.dataset.m);
+      const maxD = new Date(st.viewYear, st.viewMonth + 1, 0).getDate();
+      st.selY = st.viewYear; st.selM = st.viewMonth; st.selD = Math.min(st.selD, maxD);
+      st.mode = 'calendar';
+      render();
+    } else if(act === 'pickYear'){
+      st.viewYear = Number(btn.dataset.y);
+      const maxD = new Date(st.viewYear, st.selM + 1, 0).getDate();
+      st.selY = st.viewYear; st.selD = Math.min(st.selD, maxD);
+      st.mode = 'month';
+      render();
+    } else if(act === 'ampm'){
+      st.ampm = btn.dataset.val === 'PM' ? 'PM' : 'AM';
+      render();
+    } else if(act === 'today'){
+      const n = new Date();
+      st.selY = st.viewYear = n.getFullYear();
+      st.selM = st.viewMonth = n.getMonth();
+      st.selD = n.getDate();
+      if(st.isDateTime){
+        const h24 = n.getHours();
+        st.ampm = h24 >= 12 ? 'PM' : 'AM';
+        st.hour12 = (h24 % 12) || 12;
+        st.minute = n.getMinutes();
+      }
+      st.mode = 'calendar';
+      render();
+    } else if(act === 'clear'){
+      commitValue('');
+    } else if(act === 'cancel'){
+      close();
+    } else if(act === 'ok'){
+      if(st.mode === 'manual') applyManualAndCommit();
+      else commitValue(formatFinalValue());
+    }
+  }
+
+  function open(inp){
+    if(!inp || inp.disabled || inp.readOnly) return;
+    ensureDom();
+    st.input = inp;
+    parseInput(inp);
+    render();
+    bd.classList.add('open');
+  }
+
+  function close(){
+    if(bd) bd.classList.remove('open');
+    st.input = null;
+  }
+
+  function isTargetDateInput(el){
+    return !!(el && el.tagName === 'INPUT' && (el.type === 'date' || el.type === 'datetime-local') && !el.disabled && !el.readOnly && el.dataset.nativeDate !== '1');
+  }
+
+  // Intercept all clicks & taps on date/datetime-local inputs across the ENTIRE app
+  document.addEventListener('mousedown', e => {
+    const inp = e.target?.closest?.('input[type="date"],input[type="datetime-local"]');
+    if(isTargetDateInput(inp)){
+      e.preventDefault();
+      open(inp);
+    }
+  }, true);
+
+  document.addEventListener('click', e => {
+    if(bd && bd.classList.contains('open') && bd.contains(e.target)){
+      handleClick(e);
+      return;
+    }
+    const inp = e.target?.closest?.('input[type="date"],input[type="datetime-local"]');
+    if(isTargetDateInput(inp)){
+      e.preventDefault();
+      if(!bd?.classList.contains('open')) open(inp);
+    }
+  }, true);
+
+  document.addEventListener('keydown', e => {
+    if(bd && bd.classList.contains('open')){
+      if(e.key === 'Escape'){
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+      }
+      return;
+    }
+    if(isTargetDateInput(document.activeElement) && (e.key === 'Enter' || e.key === ' ' || e.key === 'ArrowDown')){
+      e.preventDefault();
+      open(document.activeElement);
+    }
+  }, true);
+
+  // Also override native showPicker() on date/datetime-local inputs
+  try{
+    const origShow = HTMLInputElement.prototype.showPicker;
+    if(typeof origShow === 'function'){
+      HTMLInputElement.prototype.showPicker = function(){
+        if(isTargetDateInput(this)){ open(this); return; }
+        return origShow.apply(this, arguments);
+      };
+    }
+  }catch(_){}
+
+  window.nsM3DatePicker = { open, close, getState: () => st };
 })();
 </script>
 </body>
