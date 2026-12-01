@@ -595,6 +595,10 @@ def enforce_module_access():
         if module_access(profile, "network", write=is_write) or module_access(profile, "surveillance", write=is_write):
             return None
         return jsonify(error=("This module is read-only for your account." if is_write and (module_access(profile, "network") or module_access(profile, "surveillance")) else "You do not have access to this module.")), 403
+    if path == "/api/software/check-expiry-alerts":
+        if module_access(profile, "software", write=False) or module_access(profile, "overview", write=False):
+            return None
+        return jsonify(error="You do not have access to this module."), 403
     if (
         path in (
             "/api/vault/unlock",
@@ -2526,6 +2530,10 @@ def get_notification_history():
                 t_users.add(ev_user)
             can_ad = is_adm or module_access(who, "ad", write=False)
             if not can_ad and not (uname_cf and uname_cf in t_users):
+                continue
+        elif ev_kind == "software_expiry":
+            can_sw = is_adm or module_access(who, "software", write=False)
+            if not can_sw:
                 continue
         elif _is_device_notif_event(ev):
             if _is_cctv_notif_event(ev):
@@ -5303,6 +5311,11 @@ def save_data():
                     settings_cur[fk] = body["factories_config"][fk]
             conn.execute("INSERT INTO app_state(key,value) VALUES('settings',%s::jsonb) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=now()", (json.dumps(settings_cur),))
             _pg_emit_notify(conn, "pulse", {"source": "settings"})
+        if "software" in body or "settings" in body:
+            try:
+                _check_software_expiry_alerts_in_conn(conn)
+            except Exception:
+                pass
     return jsonify(ok=True)
 
 
@@ -8494,6 +8507,9 @@ def _normalize_tile_node(raw, depth=0):
         "dept": str(raw.get("dept") or "")[:80],
         "keyword": str(raw.get("keyword") or "")[:80],
         "foot": str(raw.get("foot") or "")[:120],
+        "sourceModule": str(raw.get("sourceModule") or "assets")[:40],
+        "metricKey": str(raw.get("metricKey") or "")[:60],
+        "vizStyle": str(raw.get("vizStyle") or "auto")[:24],
         "visible": raw.get("visible") is not False,
         "subtiles": subtiles,
     }
@@ -8534,6 +8550,41 @@ def _normalize_overview_prefs(raw):
     }
 
 
+def _normalize_canvas_dashboards(raw):
+    out = []
+    if not isinstance(raw, list):
+        return out
+    for board in raw[:20]:
+        if not isinstance(board, dict):
+            continue
+        items = []
+        for it in (board.get("items") if isinstance(board.get("items"), list) else [])[:80]:
+            if not isinstance(it, dict):
+                continue
+            items.append({
+                "id": str(it.get("id") or f"w-{uuid.uuid4().hex[:6]}")[:60],
+                "kind": str(it.get("kind") or "module_tile")[:40],
+                "tileId": str(it.get("tileId") or "")[:80],
+                "sourceModule": str(it.get("sourceModule") or "assets")[:40],
+                "metricKey": str(it.get("metricKey") or "all")[:60],
+                "vizStyle": str(it.get("vizStyle") or "bars")[:24],
+                "title": str(it.get("title") or "Widget")[:100],
+                "icon": str(it.get("icon") or "▦")[:16],
+                "color": str(it.get("color") or "#157a54")[:40],
+                "x": max(0, min(4000, int(it.get("x") or 0))),
+                "y": max(0, min(4000, int(it.get("y") or 0))),
+                "w": max(180, min(1400, int(it.get("w") or 280))),
+                "h": max(120, min(900, int(it.get("h") or 180))),
+            })
+        out.append({
+            "id": str(board.get("id") or f"dash-{uuid.uuid4().hex[:6]}")[:60],
+            "name": str(board.get("name") or "Command Dashboard")[:80],
+            "theme": "cyber" if str(board.get("theme") or "").lower() == "cyber" else "adaptive",
+            "items": items,
+        })
+    return out
+
+
 def _normalize_tile_configs_doc(raw):
     doc = dict(raw) if isinstance(raw, dict) else {}
     out = {"rev": int(doc.get("rev") or 0), "updatedAt": str(doc.get("updatedAt") or "")}
@@ -8543,6 +8594,12 @@ def _normalize_tile_configs_doc(raw):
             out[mod] = nm
     if isinstance(doc.get("overviewPrefs"), dict):
         out["overviewPrefs"] = _normalize_overview_prefs(doc.get("overviewPrefs"))
+    if isinstance(doc.get("canvasDashboards"), list):
+        out["canvasDashboards"] = _normalize_canvas_dashboards(doc.get("canvasDashboards"))
+    if "activeCanvasId" in doc:
+        out["activeCanvasId"] = str(doc.get("activeCanvasId") or "")[:60]
+    if "overviewMode" in doc:
+        out["overviewMode"] = "canvas" if str(doc.get("overviewMode") or "") == "canvas" else "grid"
     return out
 
 
@@ -8593,6 +8650,12 @@ def save_tile_configs():
                     existing[mod] = incoming[mod]
             if "overviewPrefs" in incoming:
                 existing["overviewPrefs"] = incoming["overviewPrefs"]
+            if "canvasDashboards" in incoming:
+                existing["canvasDashboards"] = incoming["canvasDashboards"]
+            if "activeCanvasId" in incoming:
+                existing["activeCanvasId"] = incoming["activeCanvasId"]
+            if "overviewMode" in incoming:
+                existing["overviewMode"] = incoming["overviewMode"]
         existing["rev"] = int(existing.get("rev") or 0) + 1
         existing["updatedAt"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
         users_map[username_key] = existing
@@ -22845,6 +22908,102 @@ def reset_flapping_history():
             doc["clearedAllAt"] = now_iso
         _save_stability_log_doc(conn, doc)
     return jsonify(ok=True, clearedKey=target_key or "all", clearedAt=now_iso)
+
+
+# ==============================================================================
+# WAVE 20: SOFTWARE 60-DAY (2-MONTH) RENEWAL & PERPETUAL LICENSE ALERT ENGINE
+# ==============================================================================
+def _software_effective_status(rec, warning_days=60, today_date=None):
+    if not isinstance(rec, dict):
+        return ("Active", None)
+    saved = str(rec.get("state") or "").strip()
+    if saved in ("Pending", "Disabled"):
+        return (saved, None)
+    ltype = str(rec.get("type") or "").strip().lower()
+    raw_exp = str(rec.get("expiry") or rec.get("validUntil") or "").strip()
+    low_exp = raw_exp.lower()
+    if ltype in ("perpetual", "oem") or low_exp in ("perpetual", "lifetime", "never", "permanent"):
+        return ("Perpetual", None)
+    if not raw_exp or low_exp == "not recorded":
+        return ("Expired" if saved == "Expired" else "Active", None)
+    try:
+        iso_part = raw_exp[:10] if len(raw_exp) >= 10 and raw_exp[4] == "-" and raw_exp[7] == "-" else raw_exp
+        exp_dt = datetime.fromisoformat(iso_part).date()
+    except Exception:
+        return ("Expired" if saved == "Expired" else "Active", None)
+    today = today_date or datetime.now(timezone.utc).date()
+    days_left = (exp_dt - today).days
+    if days_left < 0:
+        return ("Expired", days_left)
+    if days_left <= max(1, int(warning_days or 60)):
+        return ("Expiring", days_left)
+    return ("Active", days_left)
+
+
+def _check_software_expiry_alerts_in_conn(conn):
+    s_row = conn.execute("SELECT value FROM app_state WHERE key='settings'").fetchone()
+    settings = s_row[0] if s_row and isinstance(s_row[0], dict) else {}
+    alerts_enabled = settings.get("licenseAlertsEnabled", True) is not False
+    warn_days = int(settings.get("licenseWarningDays") if settings.get("licenseWarningDays") is not None else 60)
+    if warn_days <= 0:
+        warn_days = 60
+
+    sw_row = conn.execute("SELECT value FROM app_state WHERE key='software'").fetchone()
+    sw_list = [x for x in (sw_row[0] if sw_row and isinstance(sw_row[0], list) else []) if isinstance(x, dict)]
+    today_date = datetime.now(timezone.utc).date()
+    today_iso = today_date.isoformat()
+
+    counts = {"total": len(sw_list), "active": 0, "expiring": 0, "expired": 0, "perpetual": 0}
+    emitted = []
+    for rec in sw_list:
+        st, days_left = _software_effective_status(rec, warning_days=warn_days, today_date=today_date)
+        if st == "Perpetual":
+            counts["perpetual"] += 1
+            counts["active"] += 1
+        elif st == "Active":
+            counts["active"] += 1
+        elif st == "Expiring":
+            counts["expiring"] += 1
+            counts["active"] += 1
+        elif st == "Expired":
+            counts["expired"] += 1
+
+        if not alerts_enabled or st not in ("Expiring", "Expired"):
+            continue
+        name = str(rec.get("name") or "Software License").strip()[:120]
+        vendor = str(rec.get("vendor") or "").strip()[:80]
+        exp_str = str(rec.get("expiry") or "").strip()[:40]
+        slug = re.sub(r"[^a-z0-9]+", "-", f"{name}-{vendor}".lower()).strip("-")[:60] or "sw"
+        if st == "Expired":
+            overdue_d = abs(int(days_left)) if days_left is not None else 0
+            title = f"Software License Expired: {name}"
+            body = f"{vendor + ' · ' if vendor else ''}Expired on {exp_str or 'recorded date'}" + (f" ({overdue_d}d overdue)" if overdue_d else "") + " — renew license immediately."
+            lvl = "critical"
+        else:
+            d_rem = int(days_left) if days_left is not None else 0
+            title = f"Software Expiring in {d_rem}d: {name}"
+            body = f"{vendor + ' · ' if vendor else ''}Expires on {exp_str} (within {warn_days}-day procurement window) — initiate renewal/PO now."
+            lvl = "warn"
+        ev = _record_notification_event(conn, {
+            "eventKey": f"sw-exp:{slug}:{st.lower()}:{today_iso}",
+            "kind": "software_expiry",
+            "level": lvl,
+            "title": title,
+            "body": body,
+            "targetView": "software",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+        })
+        if ev:
+            emitted.append({"name": name, "status": st, "daysLeft": days_left, "expiry": exp_str})
+    return {"ok": True, "warningDays": warn_days, "alertsEnabled": alerts_enabled, "counts": counts, "emitted": emitted}
+
+
+@app.post("/api/software/check-expiry-alerts")
+@signed_in
+def check_software_expiry_alerts():
+    with db() as conn:
+        res = _check_software_expiry_alerts_in_conn(conn)
+    return jsonify(res)
 
 
 init_db()
