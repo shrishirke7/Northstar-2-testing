@@ -1402,6 +1402,15 @@ def _nas_host_status():
                     datasets.append({"name": parts[0], "used": int(parts[1] or 0), "avail": int(parts[2] or 0), "mountpoint": parts[3], "quota": int(parts[4] or 0), "compression": parts[5]})
         except Exception:
             pass
+    smb_users = []
+    if shutil.which("pdbedit"):
+        try:
+            uout = subprocess.check_output(["pdbedit", "-L"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            for ln in uout.splitlines():
+                if ":" in ln:
+                    smb_users.append(ln.split(":", 1)[0].strip())
+        except Exception:
+            pass
     return {
         "ok": True,
         "available": True,
@@ -1413,7 +1422,32 @@ def _nas_host_status():
         "lsyncdRunning": _svc_active("lsyncd"),
         "pools": pools,
         "datasets": datasets,
+        "smbUsers": smb_users,
     }
+
+
+def _strip_shadow_for_non_zfs(smb_conf, non_zfs_share_names):
+    if not non_zfs_share_names:
+        return smb_conf
+    out = []
+    in_non_zfs = False
+    for line in smb_conf.splitlines():
+        s = line.strip()
+        if s.startswith("[") and s.endswith("]"):
+            sec = s[1:-1].strip()
+            in_non_zfs = sec in non_zfs_share_names
+            out.append(line)
+            continue
+        if in_non_zfs:
+            if s.startswith("shadow:"):
+                continue
+            if s.startswith("vfs objects"):
+                parts = [tok for tok in s.split("=", 1)[1].split() if tok != "shadow_copy2"]
+                if parts:
+                    out.append("    vfs objects = " + " ".join(parts))
+                continue
+        out.append(line)
+    return "\n".join(out) + "\n"
 
 
 def _nas_smb_apply(req):
@@ -1421,30 +1455,51 @@ def _nas_smb_apply(req):
     shares = req.get("shares") or []
     zfs_ok = bool(shutil.which("zfs"))
     created_ds = []
+    non_zfs_names = set()
+    zfs_mounts = set()
+    if zfs_ok:
+        try:
+            mout = subprocess.check_output(["zfs", "list", "-H", "-o", "mountpoint"], text=True, stderr=subprocess.DEVNULL, timeout=6)
+            zfs_mounts = {ln.strip() for ln in mout.splitlines() if ln.strip().startswith("/")}
+        except Exception:
+            pass
+
+    subprocess.run(["groupadd", "-f", "sambashare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
     for sh in shares:
         if not isinstance(sh, dict):
             continue
+        sname = str(sh.get("name") or "").strip()
         ds = str(sh.get("dataset") or "").strip()
         p = str(sh.get("path") or "").strip()
         quota = int(sh.get("quotaGb") or 0)
         comp = str(sh.get("compression") or "lz4").strip().lower()
         if comp not in ("lz4", "zstd", "gzip", "off"):
             comp = "lz4"
+        is_zfs_share = False
         if zfs_ok and ds and _SAFE_ZFS_RE.match(ds):
             try:
-                subprocess.run(["zfs", "create", "-p", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                subprocess.run(["zfs", "set", f"compression={comp}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                qval = f"{quota}G" if quota > 0 else "none"
-                subprocess.run(["zfs", "set", f"quota={qval}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                created_ds.append(ds)
+                rc = subprocess.run(["zfs", "create", "-p", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode
+                if rc == 0:
+                    subprocess.run(["zfs", "set", f"compression={comp}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                    qval = f"{quota}G" if quota > 0 else "none"
+                    subprocess.run(["zfs", "set", f"quota={qval}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                    created_ds.append(ds)
+                    is_zfs_share = True
             except Exception:
                 pass
+        if p and (p in zfs_mounts or (Path(p) / ".zfs").exists()):
+            is_zfs_share = True
+        if not is_zfs_share and sname:
+            non_zfs_names.add(sname)
         if p.startswith(("/tank/", "/srv/", "/mnt/")) and ".." not in p:
             try:
                 Path(p).mkdir(parents=True, exist_ok=True)
+                subprocess.run(["chgrp", "-R", "sambashare", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                subprocess.run(["chmod", "2775", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
             except Exception:
                 pass
 
+    smb_conf = _strip_shadow_for_non_zfs(smb_conf, non_zfs_names)
     if not shutil.which("smbd"):
         return {"ok": False, "error": "Samba (smbd) is not installed on Ubuntu host. Run: sudo apt install -y samba winbind acl zfsutils-linux", "datasets": created_ds}
 
@@ -1461,9 +1516,44 @@ def _nas_smb_apply(req):
                 tmp.unlink(missing_ok=True)
                 return {"ok": False, "error": "testparm rejected smb.conf: " + (chk.stderr or chk.stdout)[:300]}
         tmp.replace(conf_path)
+        if shutil.which("ufw"):
+            subprocess.run(["ufw", "allow", "Samba"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
         for svc in ("smbd", "nmbd", "winbind"):
+            subprocess.run(["systemctl", "enable", "--now", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
             subprocess.run(["systemctl", "reload-or-restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-        return {"ok": True, "datasets": created_ds, "message": "Applied ZFS datasets & reloaded Samba (smbd) cleanly."}
+        return {
+            "ok": True,
+            "datasets": created_ds,
+            "nonZfsFallback": sorted(non_zfs_names),
+            "message": "Applied smb.conf, verified with testparm, and restarted Samba (smbd) cleanly.",
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_smb_user_set(req):
+    username = str(req.get("username") or "").strip().lower()
+    password = str(req.get("password") or "")
+    if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", username) or len(password) < 4:
+        return {"ok": False, "error": "Invalid Samba username or password."}
+    if not shutil.which("smbpasswd"):
+        return {"ok": False, "error": "smbpasswd not installed. Run: sudo apt install -y samba"}
+    try:
+        subprocess.run(["groupadd", "-f", "sambashare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        exists = subprocess.run(["id", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+        if not exists:
+            run_cmd(["useradd", "-M", "-s", "/sbin/nologin", "-G", "sambashare", username], timeout=15)
+        else:
+            subprocess.run(["usermod", "-aG", "sambashare", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        proc = subprocess.run(
+            ["smbpasswd", "-a", "-s", username],
+            input=(password + "\n" + password + "\n").encode("utf-8"),
+            capture_output=True, timeout=20,
+        )
+        if proc.returncode != 0:
+            return {"ok": False, "error": (proc.stderr or proc.stdout).decode("utf-8", errors="replace")[:300]}
+        subprocess.run(["smbpasswd", "-e", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        return {"ok": True, "username": username, "message": f"Samba user '{username}' created/updated and enabled for Windows SMB access."}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -1750,6 +1840,8 @@ def handle_conn(conn):
             resp = _nas_host_status()
         elif action == "nas_smb_apply":
             resp = _nas_smb_apply(req)
+        elif action == "nas_smb_user_set":
+            resp = _nas_smb_user_set(req)
         elif action == "nas_ad_join":
             resp = _nas_ad_join(req)
         elif action == "nas_snapshot_op":

@@ -293,10 +293,12 @@
       const url = fileId
         ? '/api/docs/onlyoffice/config?fileId=' + encodeURIComponent(fileId)
         : '/api/docs/onlyoffice/config?nasShare=' + encodeURIComponent(nasShare) + '&path=' + encodeURIComponent(nasPath);
+      let resolvedOoUrl = '/onlyoffice';
       try {
         const res = await api(url);
         currentFile = res.file;
         currentConfig = res.config;
+        resolvedOoUrl = res.onlyofficeUrl || '/onlyoffice';
         document.title = res.file.name + ' — Northstar Cloud Office';
         document.getElementById('docTitle').textContent = res.file.name;
         document.getElementById('btnDownload').href = res.file.downloadUrl;
@@ -315,12 +317,12 @@
         if (!res.onlyofficeOnline) {
           showFallback(
             'ONLYOFFICE Document Server Not Running Yet',
-            'Your document "' + res.file.name + '" is ready & JWT-signed, but the official ONLYOFFICE Docker container on port 8086 is currently stopped. Click below to start it on your Ubuntu server, or download the file directly.',
-            res.onlyofficeUrl
+            'Your document "' + res.file.name + '" is ready & JWT-signed, but the official ONLYOFFICE Docker container is currently stopped. Click below to start it on your Ubuntu server, or download the file directly.',
+            resolvedOoUrl
           );
           return;
         }
-        const apiJsUrl = res.onlyofficeUrl.replace(/\/+$/, '') + '/web-apps/apps/api/documents/api.js';
+        const apiJsUrl = resolvedOoUrl.replace(/\/+$/, '') + '/web-apps/apps/api/documents/api.js';
         await loadScript(apiJsUrl);
         if (!window.DocsAPI || !window.DocsAPI.DocEditor) {
           throw new Error('DocsAPI did not initialize from ' + apiJsUrl);
@@ -330,7 +332,7 @@
         window._ooEditor = new window.DocsAPI.DocEditor('ooEditorHost', res.config);
       } catch (e) {
         if (String(e.message) === 'PIN required') return;
-        showFallback('Unable to Load ONLYOFFICE Editor', e.message, '');
+        showFallback('Unable to Load ONLYOFFICE Editor', e.message, resolvedOoUrl);
       }
     }
 

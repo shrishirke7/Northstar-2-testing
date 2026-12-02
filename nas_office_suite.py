@@ -367,7 +367,7 @@ def _default_nas_doc() -> dict:
                 "deleteVetoFiles": True,
                 "ransomwareShield": False,
                 "auditEnabled": True,
-                "auditOperations": "connect disconnect mkdir rmdir open write unlink rename",
+                "auditOperations": "connect disconnect mkdirat unlinkat renameat pwrite",
                 "acls": [
                     {"principal": "Domain Admins", "principalType": "ad_group", "level": "full"},
                     {"principal": "Domain Users", "principalType": "ad_group", "level": "write_recycle"},
@@ -464,14 +464,37 @@ def _default_docs_doc() -> dict:
     }
 
 
-def render_share_smb_conf(share: dict) -> str:
-    """Render an authentic Ubuntu Samba smb.conf stanza matching enterprise ZFS + VFS standards."""
+_SAMBA419_AUDIT_MAP = {
+    "mkdir": "mkdirat",
+    "rmdir": "unlinkat",
+    "unlink": "unlinkat",
+    "open": "openat",
+    "write": "pwrite",
+    "rename": "renameat",
+}
+
+
+def _sanitize_full_audit_ops(raw_ops: str) -> str:
+    """Translate legacy Samba 4.11 vfs_full_audit names to Samba 4.15-4.20 (Ubuntu 22.04/24.04) names.
+    Invalid legacy names like 'mkdir'/'unlink' crash Samba 4.19 shares with Windows 'An extended error has occurred.'
+    """
+    toks = []
+    for t in str(raw_ops or "connect disconnect mkdirat unlinkat renameat pwrite").split():
+        mapped = _SAMBA419_AUDIT_MAP.get(t.strip().lower(), t.strip().lower())
+        if mapped and mapped not in toks:
+            toks.append(mapped)
+    return " ".join(toks) or "connect disconnect mkdirat unlinkat renameat pwrite"
+
+
+def render_share_smb_conf(share: dict, ad_joined: bool = False, zfs_backed: bool = True) -> str:
+    """Render an authentic Ubuntu Samba 4.19+ smb.conf stanza matching enterprise ZFS + VFS standards."""
     name = str(share.get("name") or "Share").strip()
     path = str(share.get("path") or f"/tank/{_safe_slug(name)}").strip()
+    use_shadow = bool(share.get("shadowCopyEnabled", True)) and bool(zfs_backed)
     vfs = []
     if share.get("recycleEnabled", True):
         vfs.append("recycle")
-    if share.get("shadowCopyEnabled", True):
+    if use_shadow:
         vfs.append("shadow_copy2")
     if share.get("aclXattr", True):
         vfs.append("acl_xattr")
@@ -486,6 +509,9 @@ def render_share_smb_conf(share: dict) -> str:
         f"    access based share enum = {'yes' if share.get('accessBasedShareEnum', True) else 'no'}",
         f"    hide unreadable = {'yes' if share.get('hideUnreadable', True) else 'no'}",
         f"    hide dot files = {'yes' if share.get('hideDotFiles', True) else 'no'}",
+        "    force group = sambashare",
+        "    create mask = 0664",
+        "    directory mask = 2775",
     ]
     if vfs:
         lines.append(f"    vfs objects = {' '.join(vfs)}")
@@ -503,6 +529,9 @@ def render_share_smb_conf(share: dict) -> str:
         if not p:
             continue
         ptype = str(a.get("principalType") or "ad_user").lower()
+        # In Standalone mode (not AD-joined), skip AD-only domain groups so local Samba users are not locked out
+        if not ad_joined and (ptype == "ad_group" or p.lower() in ("domain admins", "domain users")):
+            continue
         fmt = f'@"{p}"' if ("group" in ptype or ptype == "department") else f'"{p}"'
         lvl = str(a.get("level") or "read").lower()
         valid_users.append(fmt)
@@ -521,7 +550,6 @@ def render_share_smb_conf(share: dict) -> str:
         lines.append(f"    read list = {' '.join(dict.fromkeys(read_list))}")
     if has_no_delete:
         lines.append("    # Enforce No-Delete for write_no_delete principals (sticky bit + inherit permissions)")
-        lines.append("    create mask = 0664")
         lines.append("    directory mask = 1775")
         lines.append("    delete readonly = no")
 
@@ -536,7 +564,7 @@ def render_share_smb_conf(share: dict) -> str:
             f"    recycle:exclude = {share.get('recycleExclude') or '*.tmp *.temp ~$*'}",
         ])
 
-    if share.get("shadowCopyEnabled", True):
+    if use_shadow:
         lines.extend([
             "",
             f"    shadow:format = {share.get('shadowFormat') or 'snap-%Y-%m-%d_%H-%M'}",
@@ -557,12 +585,12 @@ def render_share_smb_conf(share: dict) -> str:
         ])
 
     if share.get("auditEnabled", True):
-        ops = str(share.get("auditOperations") or "connect disconnect mkdir rmdir open write unlink rename").strip()
+        ops = _sanitize_full_audit_ops(share.get("auditOperations") or "")
         lines.extend([
             "",
             "    full_audit:prefix = %u|%I|%m|%S",
             f"    full_audit:success = {ops}",
-            "    full_audit:failure = connect open unlink rmdir",
+            "    full_audit:failure = connect openat unlinkat",
             "    full_audit:facility = LOCAL7",
             "    full_audit:priority = NOTICE",
         ])
@@ -575,6 +603,9 @@ def render_full_smb_conf(nas_doc: dict) -> str:
     ad_joined = bool(cfg.get("adJoined") and cfg.get("adRealm"))
     realm = str(cfg.get("adRealm") or "").upper()
     wg = str(cfg.get("workgroup") or "WORKGROUP").upper()
+    min_proto = str(cfg.get("minSmbProtocol") or "SMB2_10").strip()
+    if min_proto == "SMB2":
+        min_proto = "SMB2_10"
     lines = [
         "# Generated automatically by Northstar Enterprise ZFS + Samba NAS",
         f"# Updated: {_now_iso()}",
@@ -582,13 +613,17 @@ def render_full_smb_conf(nas_doc: dict) -> str:
         f"    workgroup = {wg}",
         f"    netbios name = {str(cfg.get('serverName') or 'NORTHSTAR-NAS').upper()[:15]}",
         f"    server string = {cfg.get('serverString') or 'Northstar Enterprise ZFS NAS (%h)'}",
-        f"    server min protocol = {cfg.get('minSmbProtocol') or 'SMB2'}",
+        f"    server min protocol = {min_proto}",
+        "    server max protocol = SMB3",
+        "    server multi channel support = no",
+        "    smb3 unix extensions = no",
+        "    usershare max shares = 0",
+        "    ntlm auth = ntlmv2-only",
         "    dns proxy = no",
         "    log file = /var/log/samba/log.%m",
         "    max log size = 2000",
         "    logging = file",
         "    map to guest = never",
-        "    vfs objects = acl_xattr",
         "    map acl inherit = yes",
         "    store dos attributes = yes",
     ]
@@ -609,7 +644,7 @@ def render_full_smb_conf(nas_doc: dict) -> str:
     lines.append("")
     for sh in (nas_doc.get("shares") or []):
         if sh.get("enabled", True):
-            lines.append(render_share_smb_conf(sh))
+            lines.append(render_share_smb_conf(sh, ad_joined=ad_joined, zfs_backed=True))
     return "\n".join(lines)
 
 
@@ -1049,7 +1084,7 @@ def register_nas_office_routes(app, deps: dict):
                 "deleteVetoFiles": bool(body.get("deleteVetoFiles", (existing or {}).get("deleteVetoFiles", True))),
                 "ransomwareShield": ransomware_shield,
                 "auditEnabled": bool(body.get("auditEnabled", (existing or {}).get("auditEnabled", True))),
-                "auditOperations": str(body.get("auditOperations") or (existing or {}).get("auditOperations") or "connect disconnect mkdir rmdir open write unlink rename").strip(),
+                "auditOperations": _sanitize_full_audit_ops(body.get("auditOperations") or (existing or {}).get("auditOperations") or "connect disconnect mkdirat unlinkat renameat pwrite"),
                 "acls": clean_acls,
                 "enabled": bool(body.get("enabled", (existing or {}).get("enabled", True))),
                 "createdAt": (existing or {}).get("createdAt") or _now_iso(),
@@ -1075,7 +1110,45 @@ def register_nas_office_routes(app, deps: dict):
         except Exception as exc:
             host_apply = {"ok": False, "error": str(exc)}
 
-        return jsonify(ok=True, share=rec, smbConf=render_share_smb_conf(rec), hostApply=host_apply), 201
+        return jsonify(ok=True, share=rec, smbConf=render_share_smb_conf(rec, ad_joined=bool((doc.get("config") or {}).get("adJoined"))), hostApply=host_apply), 201
+
+    @app.post("/api/nas/apply-host")
+    @admin_only
+    def nas_apply_host():
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+        smb_conf = render_full_smb_conf(doc)
+        try:
+            res = updater_ipc({"action": "nas_smb_apply", "smbConf": smb_conf, "shares": doc.get("shares") or []}, timeout=45)
+        except Exception as exc:
+            res = {"ok": False, "error": str(exc)}
+        return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), hostApply=res, smbConfPreview=smb_conf)
+
+    @app.post("/api/nas/smb-users")
+    @admin_only
+    def nas_set_smb_user():
+        body = request.get_json(silent=True) or {}
+        username = str(body.get("username") or "").strip().lower()
+        password = str(body.get("password") or "")
+        if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", username):
+            return jsonify(error="Username must start with a lowercase letter (2–32 chars, letters/digits/._-)."), 400
+        if len(password) < 4:
+            return jsonify(error="SMB password must be at least 4 characters."), 400
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            try:
+                res = updater_ipc({"action": "nas_smb_user_set", "username": username, "password": password}, timeout=30)
+            except Exception as exc:
+                res = {"ok": False, "error": str(exc)}
+            _add_nas_audit(doc, "smb_user_saved", detail=f"Local Samba user '{username}' ({'applied' if res.get('ok') else 'pending host'})")
+            save_state_doc(conn, "infra_nas", doc)
+        return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), username=username, result=res)
 
     @app.delete("/api/nas/shares/<share_id>")
     @admin_only
@@ -2003,10 +2076,9 @@ def register_nas_office_routes(app, deps: dict):
         pub = str(oo_cfg.get("publicUrl") or "").strip().rstrip("/")
         if pub:
             return pub
-        scheme = request.headers.get("X-Forwarded-Proto") or request.scheme or "http"
-        host_only = (request.host or "localhost").split(":")[0]
-        port = int(oo_cfg.get("port") or 8086)
-        return f"{scheme}://{host_only}:{port}"
+        # Default to same-origin Nginx reverse-proxy subpath '/onlyoffice' so HTTPS & HTTP both work
+        # with zero SSL port mismatch and zero Mixed Content blocking!
+        return "/onlyoffice"
 
     def _check_onlyoffice_health(oo_cfg: dict) -> dict:
         urls = []
@@ -2209,6 +2281,8 @@ def register_nas_office_routes(app, deps: dict):
                     return jsonify(error="Read-only permission on NAS share."), 403
                 rel = f"{nas_subpath}/{clean_name}" if nas_subpath else clean_name
                 dest = _resolve_under(_share_local_dir(sh), rel)
+                if dest.exists():
+                    return jsonify(error=f"A file or folder named '{clean_name}' already exists in this NAS folder."), 409
                 if kind == "folder":
                     dest.mkdir(parents=True, exist_ok=True)
                 else:
@@ -2218,37 +2292,49 @@ def register_nas_office_routes(app, deps: dict):
                 save_state_doc(conn, "infra_nas", nas_doc)
             return jsonify(ok=True, location="nas", nasShareId=nas_share_id, nasPath=rel, name=clean_name, editorUrl=f"/office-editor?nasShare={urllib.parse.quote(nas_share_id)}&path={urllib.parse.quote(rel)}"), 201
 
-        # Option 2: Create inside Cloud Drive
-        fid = ("fld-" if kind == "folder" else "doc-") + uuid.uuid4().hex[:10]
-        rec = {
-            "id": fid,
-            "name": clean_name,
-            "itemType": "folder" if kind == "folder" else "file",
-            "docType": "" if kind == "folder" else _office_doc_type(clean_name),
-            "ext": "" if kind == "folder" else kind,
-            "parentId": parent_id,
-            "owner": _cur_user(),
-            "ownerName": _cur_display(),
-            "size": len(content_bytes),
-            "docKey": uuid.uuid4().hex[:16],
-            "starred": False,
-            "trashed": False,
-            "sharedWith": [],
-            "officeEditable": kind != "folder",
-            "createdAt": _now_iso(),
-            "updatedAt": _now_iso(),
-        }
-        if kind != "folder":
-            disk_path = docs_storage_root / f"{fid}.{kind}"
-            disk_path.write_bytes(content_bytes)
-            rec["diskFile"] = disk_path.name
-
+        # Option 2: Create inside Cloud Drive (reject duplicate same-name items in the same folder!)
         with db_fn() as conn:
             guard = _pin_guard(conn, "docs")
             if guard:
                 return guard
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
             items = list(doc.get("items") or [])
+            dup = next(
+                (
+                    x for x in items
+                    if not x.get("trashed")
+                    and str(x.get("parentId") or "") == parent_id
+                    and str(x.get("name") or "").casefold() == clean_name.casefold()
+                    and _can_access_drive_item(x)
+                ),
+                None,
+            )
+            if dup:
+                return jsonify(error=f"A file or folder named '{clean_name}' already exists in this folder. Please choose a different name."), 409
+
+            fid = ("fld-" if kind == "folder" else "doc-") + uuid.uuid4().hex[:10]
+            rec = {
+                "id": fid,
+                "name": clean_name,
+                "itemType": "folder" if kind == "folder" else "file",
+                "docType": "" if kind == "folder" else _office_doc_type(clean_name),
+                "ext": "" if kind == "folder" else kind,
+                "parentId": parent_id,
+                "owner": _cur_user(),
+                "ownerName": _cur_display(),
+                "size": len(content_bytes),
+                "docKey": uuid.uuid4().hex[:16],
+                "starred": False,
+                "trashed": False,
+                "sharedWith": [],
+                "officeEditable": kind != "folder",
+                "createdAt": _now_iso(),
+                "updatedAt": _now_iso(),
+            }
+            if kind != "folder":
+                disk_path = docs_storage_root / f"{fid}.{kind}"
+                disk_path.write_bytes(content_bytes)
+                rec["diskFile"] = disk_path.name
             items.insert(0, rec)
             doc["items"] = items
             save_state_doc(conn, "infra_docs", doc)
@@ -2266,6 +2352,22 @@ def register_nas_office_routes(app, deps: dict):
             items = list(doc.get("items") or [])
             created = []
 
+            def _unique_upload_name(base_name: str, pid: str) -> str:
+                existing_low = {
+                    str(x.get("name") or "").casefold()
+                    for x in items
+                    if not x.get("trashed") and str(x.get("parentId") or "") == pid
+                }
+                if base_name.casefold() not in existing_low:
+                    return base_name
+                p = Path(base_name)
+                stem, suf = p.stem, p.suffix
+                for n in range(2, 500):
+                    cand = f"{stem} ({n}){suf}"
+                    if cand.casefold() not in existing_low:
+                        return cand
+                return f"{stem}_{uuid.uuid4().hex[:4]}{suf}"
+
             if request.files:
                 parent_id = str(request.form.get("parentId") or "").strip()
                 files_list = request.files.getlist("file") or list(request.files.values())
@@ -2274,6 +2376,7 @@ def register_nas_office_routes(app, deps: dict):
                     fname = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", raw).strip()
                     if not fname:
                         continue
+                    fname = _unique_upload_name(fname, parent_id)
                     ext = Path(fname).suffix.lower().lstrip(".") or "bin"
                     fid = "doc-" + uuid.uuid4().hex[:10]
                     disk_path = docs_storage_root / f"{fid}.{ext}"
@@ -2400,6 +2503,18 @@ def register_nas_office_routes(app, deps: dict):
             item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
             if not item or not _can_access_drive_item(item, need_edit=True):
                 return jsonify(error="Item not found or permission denied."), 404
+            dup = next(
+                (
+                    x for x in (doc.get("items") or [])
+                    if x.get("id") != file_id
+                    and not x.get("trashed")
+                    and str(x.get("parentId") or "") == str(item.get("parentId") or "")
+                    and str(x.get("name") or "").casefold() == new_name.casefold()
+                ),
+                None,
+            )
+            if dup:
+                return jsonify(error=f"An item named '{new_name}' already exists in this folder."), 409
             item["name"] = new_name
             item["updatedAt"] = _now_iso()
             save_state_doc(conn, "infra_docs", doc)
@@ -2771,6 +2886,8 @@ def register_nas_office_routes(app, deps: dict):
         "nas_ad_join": nas_ad_join,
         "nas_upsert_share": nas_upsert_share,
         "nas_delete_share": nas_delete_share,
+        "nas_apply_host": nas_apply_host,
+        "nas_set_smb_user": nas_set_smb_user,
         "nas_share_smbconf": nas_share_smbconf,
         "nas_share_map_script": nas_share_map_script,
         "nas_browse_share": nas_browse_share,

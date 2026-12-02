@@ -44504,15 +44504,21 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
 
   function renderNasSharesTab(d) {
     const shares = d.shares || [];
-    const pools = (d.hostStatus && d.hostStatus.pools) || [];
+    const hs = d.hostStatus || {};
+    const pools = hs.pools || [];
+    const smbUsers = hs.smbUsers || [];
     return `
+      ${!hs.available ? `<div class="ns-w24-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e;font-size:12.5px">
+        <b>⚠️ Ubuntu Host Updater Daemon Offline:</b> Shares created here are saved in Northstar DB, but to auto-write <code>/etc/samba/smb.conf</code> &amp; start <code>smbd</code> on Ubuntu, run <code>sudo bash update.sh</code> once on the Ubuntu host (so <code>northstar-updater</code> connects).
+      </div>` : ''}
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
             <div class="ns-w24-card-title">Samba &amp; ZFS Shared Folders</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Changes automatically generate Ubuntu ZFS datasets, quotas, ACLs, and reload <code>/etc/samba/smb.conf</code> in real time.</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Changes automatically generate Ubuntu ZFS datasets, quotas, ACLs, and reload <code>/etc/samba/smb.conf</code> in real time (Samba 4.19 / Windows 11 compatible).</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" onclick="window.nsNasDocsModule.applyNasHostNow()">⚡ Apply &amp; Reload Samba</button>
             <button type="button" class="btn" onclick="window.nsNasDocsModule.showFullSmbConf()">📄 View Full smb.conf</button>
             <button type="button" class="btn primary" onclick="window.nsNasDocsModule.openShareModal()">＋ Create Shared Folder</button>
           </div>
@@ -44559,6 +44565,21 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
               `).join('') || '<tr><td colspan="6" class="empty-state">No NAS shared folders yet. Click "+ Create Shared Folder" to add one.</td></tr>'}
             </tbody>
           </table>
+        </div>
+      </div>
+
+      <div class="ns-w24-card">
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">👤 Local Samba SMB Users (Windows <code>\\${esc(location.hostname || 'server')}</code> Login)</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">For Standalone mode (before AD join) or non-domain Windows PCs, create a Samba user password here so Windows Explorer logs in smoothly without extended errors.</div>
+          </div>
+          ${smbUsers.length ? `<span class="ns-w24-badge">${smbUsers.length} Host SMB User(s): ${esc(smbUsers.join(', '))}</span>` : '<span class="ns-w24-badge warn">No local SMB user created yet</span>'}
+        </div>
+        <div class="ns-w24-form-grid" style="align-items:end">
+          <div class="field"><label>Samba Username (lowercase)</label><input id="nsSmbUserInp" class="filter-input" placeholder="e.g. nasadmin or shree" /></div>
+          <div class="field"><label>Samba Password</label><input id="nsSmbPassInp" type="password" class="filter-input" placeholder="Min 4 characters" /></div>
+          <div><button type="button" class="btn primary" onclick="window.nsNasDocsModule.createSmbUser()">🔑 Create / Set SMB Password</button></div>
         </div>
       </div>
     `;
@@ -45618,22 +45639,25 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
   }
 
   async function createDriveItem(kind) {
+    if (st.creatingItem) return;
     const labels = { docx: 'Word Document (.docx)', xlsx: 'Excel Spreadsheet (.xlsx)', pptx: 'PowerPoint Presentation (.pptx)', folder: 'Folder' };
     const name = prompt(`Create new ${labels[kind] || kind}:`);
-    if (!name) return;
-    const payload = { kind, name };
+    if (!name || !name.trim()) return;
+    const payload = { kind, name: name.trim() };
     if (st.docsView === 'nas' && st.docsNasShareId) {
       payload.nasShareId = st.docsNasShareId;
       payload.nasSubPath = st.docsNasPath;
     } else {
       payload.parentId = st.docsParentId;
     }
+    st.creatingItem = true;
     try {
       const r = await req('/api/docs/create', { method: 'POST', body: JSON.stringify(payload) });
       toast('Created ' + (r.item ? r.item.name : r.name));
       await loadDocs(true);
       if (r.editorUrl) window.open(r.editorUrl, '_blank', 'noopener');
     } catch (e) { if (!e.pinLocked) toast(e.message); }
+    finally { st.creatingItem = false; }
   }
 
   async function uploadDriveFilesList(fileList) {
@@ -45750,7 +45774,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       </div>
       <p style="font-size:12.5px;color:var(--muted,#64748b)">Runs the strictly unmodified official <code>onlyoffice/documentserver:latest</code> Docker image (profile <code>onlyoffice</code>) with HS256 JWT authentication and auto-updates via Northstar Updater.</p>
       <div class="ns-w24-form-grid">
-        <div class="field"><label>Public URL (blank = auto host:port)</label><input id="ooPubUrl" class="filter-input" value="${esc(oo.publicUrl || '')}" placeholder="http://192.168.130.31:8086" /></div>
+        <div class="field"><label>Public URL (leave blank = Auto /onlyoffice HTTPS/HTTP proxy)</label><input id="ooPubUrl" class="filter-input" value="${esc(oo.publicUrl || '')}" placeholder="/onlyoffice (Recommended)" /></div>
         <div class="field"><label>ONLYOFFICE Port</label><input id="ooPort" type="number" class="filter-input" value="${oo.port || 8086}" /></div>
         <div class="field"><label>Internal Container URL</label><input id="ooIntUrl" class="filter-input" value="${esc(oo.internalUrl || 'http://onlyoffice:80')}" /></div>
         <div class="field"><label>Northstar Callback Base URL</label><input id="ooCbUrl" class="filter-input" value="${esc(oo.callbackBaseUrl || 'http://app:8000')}" /></div>
@@ -45796,8 +45820,29 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     } catch (e) { toast(e.message); }
   }
 
+  async function applyNasHostNow() {
+    toast('Applying smb.conf & reloading Samba on Ubuntu host…');
+    try {
+      const r = await req('/api/nas/apply-host', { method: 'POST', body: '{}' });
+      toast(r.ok ? (r.hostApply?.message || 'Samba reloaded cleanly!') : (r.hostApply?.error || 'Host daemon offline — run sudo bash update.sh once on Ubuntu host.'));
+      await loadNas(true);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function createSmbUser() {
+    const username = document.getElementById('nsSmbUserInp')?.value.trim();
+    const password = document.getElementById('nsSmbPassInp')?.value || '';
+    if (!username || password.length < 4) return toast('Enter lowercase username and password (min 4 chars).');
+    try {
+      const r = await req('/api/nas/smb-users', { method: 'POST', body: JSON.stringify({ username, password }) });
+      toast(r.ok ? (r.result?.message || ('Samba user ' + username + ' ready!')) : (r.result?.error || 'Saved audit; run sudo bash update.sh on host to apply smbpasswd.'));
+      if (document.getElementById('nsSmbPassInp')) document.getElementById('nsSmbPassInp').value = '';
+      await loadNas(true);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
   window.nsNasDocsModule = {
-    loadNas, setNasTab, openShareModal, saveShareFromModal, deleteShare, showFullSmbConf, openMapDriveModal,
+    loadNas, setNasTab, openShareModal, saveShareFromModal, deleteShare, applyNasHostNow, createSmbUser, showFullSmbConf, openMapDriveModal,
     openShareBrowser, browseGo, toggleBrowseHidden, nasMkdir, nasNewOfficeDoc, triggerNasUpload, nasDeleteItem,
     loadNasRecycle, restoreRecycle, purgeRecycle, quickSnapshot, rollbackSnap, deleteSnap, addCronRow, saveCronJobs,
     toggleImmutable, lockImmutableFromBar, saveNasGlobalConfig, joinNasAd, addReplicaPeerRow, saveClusterReplication,
