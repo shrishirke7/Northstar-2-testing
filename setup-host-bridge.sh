@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Northstar IT — Ubuntu Host Bridge + QEMU-KVM + Enterprise Samba NAS One-Shot Setup
-# Connects the Northstar Docker app to native Ubuntu libvirt/KVM, Samba SMB, ZFS, and ONLYOFFICE.
+# Northstar IT — Complete Ubuntu Host Bridge + KVM + Samba NAS + ONLYOFFICE + Wazuh Prep Script
+# Safe & idempotent: run anytime with `sudo bash setup-host-bridge.sh`
 set -euo pipefail
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -17,26 +17,29 @@ else
   INSTALL_DIR="$SCRIPT_DIR"
 fi
 
+SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || echo '127.0.0.1')"
+
 echo "======================================================================"
-echo "  Northstar IT — Ubuntu Host Bridge, QEMU-KVM & Samba NAS Setup"
+echo "  Northstar IT — Complete Ubuntu Host Bridge & Infrastructure Setup"
 echo "  Install Directory : $INSTALL_DIR"
+echo "  Server LAN IP     : $SERVER_IP"
 echo "======================================================================"
 
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
-echo "==> [1/5] Installing native Ubuntu KVM & Samba NAS packages (non-interactive)..."
+echo "==> [1/6] Installing native Ubuntu KVM & Samba NAS packages (non-interactive)..."
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -y >/dev/null 2>&1 || true
-  # Core KVM + Samba + ACL + rsync (no interactive krb5-user prompts!)
   apt-get install -y --no-install-recommends \
-    python3 qemu-kvm libvirt-daemon-system libvirt-clients virtinst bridge-utils qemu-utils \
+    python3 git curl qemu-kvm libvirt-daemon-system libvirt-clients virtinst bridge-utils qemu-utils \
     samba smbclient acl rsync lsyncd || true
-  # Optional ZFS utilities (non-fatal if kernel headers differ)
   apt-get install -y zfsutils-linux >/dev/null 2>&1 || true
 fi
 
-echo "==> [2/5] Preparing KVM libvirt storage, default network & ISO directories..."
+echo "==> [2/6] Configuring kernel sysctl for Wazuh (vm.max_map_count=262144) & KVM storage..."
+sysctl -w vm.max_map_count=262144 >/dev/null 2>&1 || true
+echo "vm.max_map_count=262144" > /etc/sysctl.d/99-wazuh.conf 2>/dev/null || true
 mkdir -p /var/lib/libvirt/images /var/lib/libvirt/isos /var/lib/libvirt/boot
 chmod 755 /var/lib/libvirt/images /var/lib/libvirt/isos /var/lib/libvirt/boot 2>/dev/null || true
 if command -v systemctl >/dev/null 2>&1; then
@@ -47,10 +50,18 @@ if command -v virsh >/dev/null 2>&1; then
   virsh net-autostart default >/dev/null 2>&1 || true
 fi
 
-echo "==> [3/5] Preparing unified NAS shared storage & Samba group permissions..."
+echo "==> [3/6] Preparing unified NAS shared storage, KVM ISOs & PXE config..."
 groupadd -f sambashare 2>/dev/null || true
-mkdir -p "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images"
-# Keep .env & secrets strict (600/700), allow smbd & libvirt-qemu to traverse uploads/
+mkdir -p "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" "$INSTALL_DIR/pxe-config" "$INSTALL_DIR/rustdesk-data"
+if [[ ! -f "$INSTALL_DIR/pxe-config/dnsmasq.conf" ]]; then
+  cat > "$INSTALL_DIR/pxe-config/dnsmasq.conf" <<EOF
+# Managed by Northstar PXE Module
+port=0
+enable-tftp
+tftp-root=/tftpboot
+dhcp-range=$SERVER_IP,proxy
+EOF
+fi
 chmod 755 "$INSTALL_DIR/uploads" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" 2>/dev/null || true
 chgrp -R sambashare "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
 chmod -R 2775 "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
@@ -58,23 +69,21 @@ if command -v setfacl >/dev/null 2>&1; then
   setfacl -R -m g:sambashare:rwx -m d:g:sambashare:rwx -m u:10001:rwx -m d:u:10001:rwx "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
 fi
 
-echo "==> [4/5] Opening UFW firewall ports for Samba (139/445) & ONLYOFFICE (8086)..."
+echo "==> [4/6] Opening UFW firewall ports (Samba, ONLYOFFICE, Wazuh, RustDesk, Guacamole)..."
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
-  ufw allow 137/udp >/dev/null 2>&1 || true
-  ufw allow 138/udp >/dev/null 2>&1 || true
-  ufw allow 139/tcp >/dev/null 2>&1 || true
-  ufw allow 445/tcp >/dev/null 2>&1 || true
-  ufw allow 8086/tcp >/dev/null 2>&1 || true
+  for rule in 137/udp 138/udp 139/tcp 445/tcp 8086/tcp 8443/tcp 55000/tcp 1514/tcp 1515/tcp 8085/tcp 21115/tcp 21116/tcp 21116/udp 21117/tcp 21118/tcp 21119/tcp; do
+    ufw allow "$rule" >/dev/null 2>&1 || true
+  done
 fi
 
-echo "==> [5/5] Installing & starting Northstar Host Bridge daemon (northstar-updater.service)..."
+echo "==> [5/6] Installing & starting Northstar Host Bridge daemon (northstar-updater.service)..."
 mkdir -p /run/northstar-updater
 chmod 755 /run/northstar-updater
 chmod +x "$INSTALL_DIR/northstar-updater.py" 2>/dev/null || true
 
 cat > /etc/systemd/system/northstar-updater.service <<EOF
 [Unit]
-Description=Northstar IT Host Bridge & Auto-Updater (KVM, Samba NAS, Docker, SSL)
+Description=Northstar IT Host Bridge & Auto-Updater (KVM, Samba NAS, Wazuh, Docker, SSL)
 After=network-online.target docker.service libvirtd.service
 Wants=network-online.target docker.service
 
@@ -95,39 +104,47 @@ systemctl daemon-reload
 systemctl enable northstar-updater.service >/dev/null 2>&1 || true
 systemctl restart northstar-updater.service
 
-# Wait up to 6 seconds for Unix socket to come up and verify live IPC response
-sleep 1
-python3 - <<'PYCHK'
-import json, socket, sys, time
-sock_path = "/run/northstar-updater/updater.sock"
-for _ in range(10):
-    try:
-        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        s.settimeout(4)
-        s.connect(sock_path)
-        s.sendall(b'{"action":"kvm_info"}\n')
-        raw = s.recv(65536).decode("utf-8", errors="ignore").strip()
-        s.close()
-        data = json.loads(raw or "{}")
-        if data.get("ok"):
-            print(f"  [OK] Host Bridge ONLINE -> {sock_path}")
-            print(f"       KVM/libvirt available : {data.get('available')} (HW accel: {data.get('kvmHardwareAccel')}, {data.get('cpuCores')} vCPU)")
-            sys.exit(0)
-    except Exception:
-        time.sleep(0.5)
-print("  [WARN] Host Bridge socket did not respond yet. Check: journalctl -u northstar-updater -n 40")
-sys.exit(1)
-PYCHK
-
-# Restart Northstar app container if running so it picks up any freshly created /run/northstar-updater mount
+echo "==> [6/6] Recreating Northstar web (Nginx) & app containers for ONLYOFFICE iframe & Host Bridge..."
 if [[ -f "$INSTALL_DIR/compose.yaml" ]] && command -v docker >/dev/null 2>&1; then
-  (cd "$INSTALL_DIR" && docker compose up -d app >/dev/null 2>&1 || true)
+  (cd "$INSTALL_DIR" && docker compose up -d app && docker compose up -d --force-recreate web) || true
 fi
 
+sleep 1
 echo
 echo "======================================================================"
-echo "  SUCCESS: Ubuntu Host Bridge is LIVE!"
-echo "  - Refresh QEMU-KVM in Northstar -> shows 'Connected (libvirt)'"
-echo "  - In NAS & File Server -> click 'Apply & Reload Samba' and create"
-echo "    a Local SMB User so Windows \\\\$(hostname -I | awk '{print $1}') connects cleanly!"
+echo "  LIVE UBUNTU SERVER HEALTH REPORT"
+echo "======================================================================"
+python3 - <<'PYCHK'
+import json, shutil, socket, subprocess, sys, time
+sock_path = "/run/northstar-updater/updater.sock"
+def ipc(payload):
+    for _ in range(8):
+        try:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            s.settimeout(6)
+            s.connect(sock_path)
+            s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+            raw = s.recv(65536).decode("utf-8", errors="ignore").strip()
+            s.close()
+            return json.loads(raw or "{}")
+        except Exception:
+            time.sleep(0.5)
+    return {"ok": False}
+
+kvm = ipc({"action": "kvm_info"})
+nas = ipc({"action": "nas_smb_diagnose"})
+oo = ipc({"action": "onlyoffice_manage", "op": "status"})
+wz = ipc({"action": "wazuh_manage", "op": "status"})
+rd = ipc({"action": "remotedesk_manage", "op": "status"})
+
+print(f"  1. Host Bridge Socket : {'ONLINE' if kvm.get('ok') else 'OFFLINE'} ({sock_path})")
+print(f"  2. QEMU-KVM / libvirt : {'READY' if kvm.get('available') else 'NOT INSTALLED'} (vCPU={kvm.get('cpuCores',0)}, KVM Accel={kvm.get('kvmHardwareAccel')})")
+print(f"  3. Samba SMB Server   : smbd={'RUNNING' if nas.get('sambaRunning') else 'STOPPED'} | Port 445={'OPEN' if nas.get('port445Open') else 'CLOSED'} | SMB Users={nas.get('smbUsers') or 'NONE (create in Northstar NAS!)'}")
+print(f"  4. ONLYOFFICE Docker  : {'RUNNING' if oo.get('running') else 'STOPPED (start in Cloud Drive or: docker compose --profile onlyoffice up -d)'}")
+print(f"  5. Wazuh SIEM (:8443) : {'RUNNING' if wz.get('running') else 'STANDBY (click Deploy Official Wazuh Docker in Endpoint module)'}")
+print(f"  6. RustDesk/Guacamole : rustdesk={'RUNNING' if rd.get('rustdeskRunning') else 'STANDBY'} | guacamole={'RUNNING' if rd.get('guacamoleRunning') else 'STANDBY'}")
+if not kvm.get("ok"):
+    print("  [WARN] Check: journalctl -u northstar-updater -n 40")
+    sys.exit(1)
+PYCHK
 echo "======================================================================"

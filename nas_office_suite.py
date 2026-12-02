@@ -2212,7 +2212,7 @@ def register_nas_office_routes(app, deps: dict):
                 with urllib.request.urlopen(ureq, timeout=45) as uresp:
                     raw = uresp.read()
                     resp = Response(raw, status=uresp.status)
-                    skip = {"connection", "keep-alive", "transfer-encoding", "te", "trailers", "upgrade", "content-length", "x-frame-options"}
+                    skip = {"connection", "keep-alive", "transfer-encoding", "te", "trailers", "upgrade", "content-length", "x-frame-options", "content-security-policy"}
                     for k, v in uresp.getheaders():
                         if k.lower() not in skip:
                             resp.headers[k] = v
@@ -2802,6 +2802,8 @@ def register_nas_office_routes(app, deps: dict):
             }
 
         editor_config = {
+            "width": "100%",
+            "height": "100%",
             "documentType": _office_doc_type(fname),
             "document": {
                 "fileType": ext,

@@ -43408,7 +43408,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
   async function rdHostOp(op) {
     try {
       const r = await req('/api/remotedesk/host-action', { method: 'POST', body: JSON.stringify({ op }) });
-      toast(r.ok ? `Remote Desk stack ${op} completed!` : (r.error || 'Action failed'));
+      toast(r.ok ? (r.message || `Remote Desk stack ${op} completed!`) : (r.error || r.result?.error || 'Host Bridge offline — run sudo bash setup-host-bridge.sh'));
       await loadRemoteDesk(true);
     } catch (e) { toast(e.message); }
   }
@@ -43429,13 +43429,37 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     if (!d || !root) return;
     const cfg = d.config || {}; const sum = d.summary || {}; const tab = state.tabs.endpoint;
     const hs = d.hostService || {};
+    const job = hs.job || {};
+    const wzBanner = !hs.available ? `
+      <div class="ns-inf-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12.5px;line-height:1.5">
+            <b>⚠️ Ubuntu Host Bridge Offline:</b> Run <code>sudo bash setup-host-bridge.sh</code> once on your Ubuntu server, then click <b>🐳 Deploy / Start Official Wazuh Docker</b> below to launch Wazuh Dashboard on <code>${escH(cfg.dashboardUrl||'https://server:8443')}</code>.
+          </div>
+          <button type="button" class="btn primary" onclick="window.nsInfraSuite.copyHostCmd('sudo bash setup-host-bridge.sh')">📋 Copy Setup Command</button>
+        </div>
+      </div>` : hs.installing ? `
+      <div class="ns-inf-card" style="border-left:4px solid #2563eb;background:#eff6ff;color:#1e40af;font-size:12.5px">
+        <b>⏳ Official Wazuh Docker Deployment In Progress:</b> ${escH(job.step || 'Pulling Wazuh Manager, Indexer & Dashboard images (~2–4 min)...')} — Click <b>↻ Refresh</b> in a minute to check status!
+      </div>` : !hs.running ? `
+      <div class="ns-inf-card" style="border-left:4px solid #7c3aed;background:#f5f3ff;color:#4c1d95">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12.5px;line-height:1.5">
+            <b>🐳 Official Wazuh Stack Not Started Yet (Port 8443):</b> Click the button to automatically clone official <code>wazuh/wazuh-docker</code> (v4.9.2), configure <code>vm.max_map_count=262144</code>, generate TLS certs, and launch Wazuh Dashboard on <b>${escH(cfg.dashboardUrl||'https://server:8443')}</b> (default login: <code>admin</code> / <code>SecretPassword</code>).
+            ${job.error ? `<div style="color:#b91c1c;margin-top:4px"><b>Last error:</b> ${escH(job.error)}</div>` : ''}
+          </div>
+          <button type="button" class="btn primary" onclick="window.nsInfraSuite.epHostOp('install_start')">🐳 Deploy / Start Official Wazuh Docker</button>
+        </div>
+      </div>` : '';
+
     root.innerHTML = `
       <div class="ns-inf-kpis">
         <div class="ns-inf-kpi" style="--acc:#7c3aed"><div class="ns-inf-kpi-top"><span>Managed Endpoints</span><span>🛡️</span></div><div class="ns-inf-kpi-val">${sum.totalAgents||0}</div><div class="ns-inf-kpi-sub">${sum.mappedToAssets||0} correlated with Assets</div></div>
         <div class="ns-inf-kpi" style="--acc:#10b981"><div class="ns-inf-kpi-top"><span>Active Wazuh Agents</span><span>✅</span></div><div class="ns-inf-kpi-val">${sum.activeAgents||0}</div><div class="ns-inf-kpi-sub">${sum.disconnectedAgents||0} disconnected</div></div>
         <div class="ns-inf-kpi" style="--acc:#ef4444"><div class="ns-inf-kpi-top"><span>Critical Alerts (Lv 10+)</span><span>🚨</span></div><div class="ns-inf-kpi-val">${sum.criticalAlerts||0}</div><div class="ns-inf-kpi-sub">SIEM / FIM / Malware</div></div>
-        <div class="ns-inf-kpi" style="--acc:#0284c7"><div class="ns-inf-kpi-top"><span>Official Wazuh Stack</span><span>🐳</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${hs.running?'Running':'Standby'}</div><div class="ns-inf-kpi-sub"><a class="link-btn" href="${escH(cfg.dashboardUrl||'#')}" target="_blank" rel="noopener">Open Wazuh Dashboard ↗</a></div></div>
+        <div class="ns-inf-kpi" style="--acc:#0284c7"><div class="ns-inf-kpi-top"><span>Official Wazuh Stack</span><span>🐳</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${hs.running?'Running (:8443)':(hs.installing?'Deploying…':'Standby')}</div><div class="ns-inf-kpi-sub"><a class="link-btn" href="${escH(cfg.dashboardUrl||'#')}" target="_blank" rel="noopener">Open Wazuh Dashboard ↗</a></div></div>
       </div>
+      ${wzBanner}
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
         <div class="ns-inf-tabs">
           <button class="ns-inf-tab ${tab==='agents'?'active':''}" onclick="window.nsInfraSuite.setTab('endpoint','agents')">🖥️ Endpoints &amp; Device Control (${(d.agents||[]).length})</button>
@@ -43455,7 +43479,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
             ${(d.agents||[]).length ? d.agents.map(ag => `<tr>
               <td><b>${escH(ag.name)}</b><div class="asset-id">ID: ${escH(ag.id)} · v${escH(ag.version||'—')}</div></td>
               <td>${ag.assetTag ? `<b>${escH(ag.assetTag)}</b><div class="asset-id">${escH(ag.assetOwner||'Unassigned')} · ${escH(ag.assetDept||'')}</div>` : '<span style="color:#94a3b8">Not matched yet</span>'}</td>
-              <td>${escH(ag.ip||'—')}<div class="asset-id">${escH(ag.os||'—')}</div></td>
+              <td>${escH(ag.ip||'—')}<div class="asset-id">${escH(ag.osName||ag.os||'—')}</div></td>
               <td><span class="ns-inf-pill ${String(ag.status).toLowerCase()==='active'?'ok':'err'}">${escH(ag.status||'unknown')}</span></td>
               <td class="row-actions">
                 <button class="btn" onclick="window.nsInfraSuite.epAction('${escH(ag.id)}','syscheck')">🔍 Scan</button>
@@ -43463,7 +43487,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
                 <button class="btn" onclick="window.nsInfraSuite.epAction('${escH(ag.id)}','usb-allow')">✅ Allow USB</button>
                 <button class="btn" onclick="window.nsInfraSuite.epAction('${escH(ag.id)}','restart')">↻ Restart</button>
               </td>
-            </tr>`).join('') : '<tr><td colspan="5" class="empty-state">No Wazuh agents synced yet. Configure your Wazuh Manager API (or click Install Official Wazuh Stack) in the Config tab, then click <b>Sync Agents</b>.</td></tr>'}
+            </tr>`).join('') : '<tr><td colspan="5" class="empty-state">No Wazuh agents synced yet. Click <b>🐳 Deploy / Start Official Wazuh Docker</b> above (or configure your existing Wazuh Manager API in the Config tab), then click <b>Sync Agents</b>.</td></tr>'}
           </tbody></table></div>
         </div>
       ` : tab==='installers' ? `
@@ -43512,7 +43536,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     toast('Wazuh config saved!'); await loadEndpoint(true);
   }
   async function epSync() {
-    try { const r = await req('/api/endpoint/sync', { method: 'POST', body: '{}' }); toast(`Synced ${r.synced||0} Wazuh agents!`); await loadEndpoint(true); }
+    try { const r = await req('/api/endpoint/sync', { method: 'POST', body: '{}' }); toast(`Synced ${r.count || r.synced || 0} Wazuh agents!`); await loadEndpoint(true); }
     catch (e) { toast(e.message); }
   }
   async function epAction(agentId, action) {
@@ -43520,8 +43544,11 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     catch (e) { toast(e.message); }
   }
   async function epHostOp(op) {
-    try { const r = await req('/api/endpoint/host-action', { method: 'POST', body: JSON.stringify({ op }) }); toast(r.ok ? 'Wazuh host action done!' : (r.error || 'Failed')); await loadEndpoint(true); }
-    catch (e) { toast(e.message); }
+    try {
+      const r = await req('/api/endpoint/host-action', { method: 'POST', body: JSON.stringify({ op }) });
+      toast(r.ok ? (r.message || r.result?.message || 'Wazuh host action started!') : (r.error || r.result?.error || 'Host Bridge offline — run sudo bash setup-host-bridge.sh'));
+      await loadEndpoint(true);
+    } catch (e) { toast(e.message); }
   }
 
   /* ---- 4. QEMU-KVM NATIVE UBUNTU VIRTUALIZATION ---- */
@@ -44852,6 +44879,11 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
           <div class="field"><label>Samba Username (lowercase)</label><input id="nsSmbUserInp" class="filter-input" placeholder="e.g. nasadmin or shree" /></div>
           <div class="field"><label>Samba Password</label><input id="nsSmbPassInp" type="password" class="filter-input" placeholder="Min 4 characters" /></div>
           <div><button type="button" class="btn primary" onclick="window.nsNasDocsModule.createSmbUser()">🔑 Create / Set SMB Password</button></div>
+        </div>
+        <div style="margin-top:10px;padding:9px 12px;border-radius:9px;background:rgba(15,118,110,.06);font-size:12px;line-height:1.55">
+          <b>🪟 Windows 11 Quick-Connect Tip (Fixes "An extended error has occurred."):</b>
+          First create a Samba user above &amp; click <b>⚡ Apply &amp; Reload Samba</b>. On Windows Command Prompt / PowerShell, clear any old cached failed session and map directly:
+          <div style="margin-top:4px;font-family:monospace;font-size:11.5px"><code>net use \\\\${esc(location.hostname || 'server')} /delete /y &amp;&amp; net use Z: \\\\${esc(location.hostname || 'server')}\\${esc((shares[0]&&shares[0].name)||'DataServer')} /user:${esc(smbUsers[0]||'nasadmin')} * /persistent:yes</code></div>
         </div>
       </div>
     `;

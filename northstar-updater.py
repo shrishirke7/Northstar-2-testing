@@ -745,14 +745,14 @@ def _configure_host_nginx(tokens, mdns_hosts, short_names, http_port):
         "    listen 80;\n"
         f"{ssl_block}"
         f"    server_name {server_line};\n\n"
-        "    client_max_body_size 1g;\n"
+        "    client_max_body_size 8g;\n"
         "    client_body_timeout 3600s;\n\n"
         "    location ~ ^/api/((public/)?live-stream|ssh/sessions/[^/]+/stream)$ {\n"
         f"        proxy_pass http://127.0.0.1:{http_port};\n"
         "        proxy_http_version 1.1;\n"
         "        proxy_buffering off;\n"
         "        proxy_cache off;\n"
-        "        chunked_transfer_encoding off;\n"
+        "        gzip off;\n"
         '        proxy_set_header Connection "";\n'
         "        proxy_set_header Host $http_host;\n"
         "        proxy_set_header X-Forwarded-Host $http_host;\n"
@@ -966,7 +966,7 @@ def _pxe_apply(cfg):
     enabled = bool(cfg.get("enabled"))
     lan_ip = str(cfg.get("serverIp") or _detect_server_lan_ip()).strip()
     iface = re.sub(r"[^A-Za-z0-9._-]", "", str(cfg.get("interface") or ""))
-    mode = "full" if cfg.get("mode") == "full" else "proxy"
+    mode = "full" if str(cfg.get("mode") or "").lower() in ("full", "full_dhcp") else "proxy"
     pxe_conf_dir = INSTALL_DIR / "pxe-config"
     pxe_conf_dir.mkdir(parents=True, exist_ok=True)
     conf_lines = [
@@ -980,10 +980,12 @@ def _pxe_apply(cfg):
     if mode == "proxy":
         conf_lines.append(f"dhcp-range={lan_ip},proxy")
     else:
-        r_start = str(cfg.get("dhcpRangeStart") or "").strip()
-        r_end = str(cfg.get("dhcpRangeEnd") or "").strip()
+        r_start = str(cfg.get("dhcpStart") or cfg.get("dhcpRangeStart") or "").strip()
+        r_end = str(cfg.get("dhcpEnd") or cfg.get("dhcpRangeEnd") or "").strip()
         if r_start and r_end:
             conf_lines.append(f"dhcp-range={r_start},{r_end},255.255.255.0,12h")
+        else:
+            conf_lines.append(f"dhcp-range={lan_ip},proxy")
     conf_lines.extend([
         "dhcp-match=set:ipxe,175",
         "dhcp-match=set:efi-x86_64,option:client-arch,7",
@@ -1043,42 +1045,115 @@ def _remotedesk_manage(op, cfg):
     }
 
 
+_WAZUH_LOCK = threading.Lock()
+_WAZUH_JOB = {"state": "idle", "step": "", "error": "", "startedAt": ""}
+
+
+def _write_wazuh_port_override(wz_dir):
+    """Map official wazuh.dashboard to port 8443:5601 so it never clashes with port 443 and matches Northstar's :8443 portal URL."""
+    override_yml = (
+        "# Managed by Northstar IT — maps official Wazuh Dashboard cleanly to HTTPS port 8443\n"
+        "services:\n"
+        "  wazuh.dashboard:\n"
+        "    ports: !override\n"
+        '      - "8443:5601"\n'
+    )
+    (wz_dir / "docker-compose.override.yml").write_text(override_yml, encoding="utf-8")
+
+
+def _wazuh_deploy_worker(wz_dir):
+    try:
+        with _WAZUH_LOCK:
+            _WAZUH_JOB.update({"state": "installing", "step": "Setting vm.max_map_count=262144 for OpenSearch indexer…", "error": "", "startedAt": now_iso()})
+        subprocess.run(["sysctl", "-w", "vm.max_map_count=262144"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        try:
+            Path("/etc/sysctl.d/99-wazuh.conf").write_text("vm.max_map_count=262144\n", encoding="utf-8")
+        except Exception:
+            pass
+        if not wz_dir.is_dir():
+            with _WAZUH_LOCK:
+                _WAZUH_JOB["step"] = "Cloning official unmodified wazuh/wazuh-docker (v4.9.2)…"
+            run_cmd(["git", "clone", "--depth", "1", "-b", "v4.9.2", "https://github.com/wazuh/wazuh-docker.git", str(INSTALL_DIR / "wazuh-docker")], timeout=240)
+        _write_wazuh_port_override(wz_dir)
+        cert_dir = wz_dir / "config" / "wazuh_indexer_ssl_certs"
+        if not cert_dir.is_dir() or not any(cert_dir.glob("*.pem")):
+            with _WAZUH_LOCK:
+                _WAZUH_JOB["step"] = "Generating Wazuh TLS indexer certificates…"
+            run_cmd(["docker", "compose", "-f", "generate-indexer-certs.yml", "run", "--rm", "generator"], cwd=wz_dir, timeout=300)
+        with _WAZUH_LOCK:
+            _WAZUH_JOB["step"] = "Pulling & starting official Wazuh Manager, Indexer & Dashboard on :8443 (2–4 min)…"
+        run_cmd(["docker", "compose", "up", "-d"], cwd=wz_dir, timeout=600)
+        for rule in ("1514/tcp", "1515/tcp", "55000/tcp", "8443/tcp"):
+            try:
+                run_cmd(["ufw", "allow", rule], timeout=10)
+            except Exception:
+                pass
+        with _WAZUH_LOCK:
+            _WAZUH_JOB.update({"state": "running", "step": "Official Wazuh stack is running on HTTPS port 8443 (default login: admin / SecretPassword).", "error": ""})
+    except Exception as exc:
+        with _WAZUH_LOCK:
+            _WAZUH_JOB.update({"state": "error", "step": "Wazuh deployment failed", "error": str(exc)[:400]})
+
+
 def _wazuh_manage(op, cfg):
     wz_dir = INSTALL_DIR / "wazuh-docker" / "single-node"
-    if op == "install_start":
-        if not wz_dir.is_dir():
+    op = str(op or "status").strip().lower()
+    if op in ("install_start", "start"):
+        with _WAZUH_LOCK:
+            if _WAZUH_JOB.get("state") == "installing":
+                return {"ok": True, "available": True, "installing": True, "job": dict(_WAZUH_JOB), "message": _WAZUH_JOB.get("step") or "Wazuh deployment already in progress…"}
+        # If already installed & certs exist, start synchronously if fast, else deploy asynchronously so UI never times out
+        if wz_dir.is_dir() and (wz_dir / "config" / "wazuh_indexer_ssl_certs").is_dir():
             try:
-                run_cmd(["git", "clone", "--depth", "1", "-b", "v4.9.2", "https://github.com/wazuh/wazuh-docker.git", str(INSTALL_DIR / "wazuh-docker")], timeout=180)
-                run_cmd(["docker", "compose", "-f", "generate-indexer-certs.yml", "run", "--rm", "generator"], cwd=wz_dir, timeout=180)
+                _write_wazuh_port_override(wz_dir)
+                subprocess.run(["sysctl", "-w", "vm.max_map_count=262144"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                run_cmd(["docker", "compose", "up", "-d"], cwd=wz_dir, timeout=180)
+                for rule in ("1514/tcp", "1515/tcp", "55000/tcp", "8443/tcp"):
+                    subprocess.run(["ufw", "allow", rule], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+                with _WAZUH_LOCK:
+                    _WAZUH_JOB.update({"state": "running", "step": "Wazuh stack started on :8443", "error": ""})
             except Exception as exc:
-                return {"ok": False, "error": f"Official Wazuh setup failed: {exc}"}
-        try:
-            run_cmd(["docker", "compose", "up", "-d"], cwd=wz_dir, timeout=300)
-            for rule in ("1514/tcp", "1515/tcp", "55000/tcp", "8443/tcp"):
-                try:
-                    run_cmd(["ufw", "allow", rule], timeout=10)
-                except Exception:
-                    pass
-        except Exception as exc:
-            return {"ok": False, "error": f"Wazuh start failed: {exc}"}
+                return {"ok": False, "error": f"Wazuh start failed: {exc}"}
+        else:
+            threading.Thread(target=_wazuh_deploy_worker, args=(wz_dir,), daemon=True).start()
+            return {
+                "ok": True,
+                "available": True,
+                "installing": True,
+                "installed": False,
+                "running": False,
+                "job": dict(_WAZUH_JOB),
+                "lanIp": _detect_server_lan_ip(),
+                "message": "Official Wazuh Docker deployment started in background (~2–4 min). Refresh after a minute to open https://<server>:8443 (login: admin / SecretPassword).",
+            }
     elif op == "stop" and wz_dir.is_dir():
         try:
             run_cmd(["docker", "compose", "stop"], cwd=wz_dir, timeout=120)
+            with _WAZUH_LOCK:
+                _WAZUH_JOB.update({"state": "stopped", "step": "Wazuh stopped", "error": ""})
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
     elif op == "restart" and wz_dir.is_dir():
         try:
+            _write_wazuh_port_override(wz_dir)
+            run_cmd(["docker", "compose", "up", "-d", "--force-recreate", "wazuh.dashboard"], cwd=wz_dir, timeout=180)
             run_cmd(["docker", "compose", "restart"], cwd=wz_dir, timeout=180)
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
     c_list = _docker_container_running("wazuh")
+    with _WAZUH_LOCK:
+        job_snap = dict(_WAZUH_JOB)
     return {
         "ok": True,
         "available": True,
         "installed": wz_dir.is_dir() or bool(c_list),
         "running": len(c_list) > 0,
+        "installing": job_snap.get("state") == "installing",
+        "job": job_snap,
         "containers": c_list,
+        "dashboardPort": 8443,
         "lanIp": _detect_server_lan_ip(),
+        "message": job_snap.get("step") or ("Wazuh running on :8443" if c_list else "Wazuh standby"),
     }
 
 
@@ -1498,15 +1573,17 @@ def _kvm_console_token(vm_name):
 
 
 def _cluster_setup_vip(cfg):
-    vip = str((cfg or {}).get("floatingVip") or "").strip()
+    cfg = cfg or {}
+    vip = str(cfg.get("floatingVip") or cfg.get("vipAddress") or "").strip()
     if not vip:
         return {"ok": False, "error": "Floating VIP is empty."}
     if not shutil.which("keepalived"):
         return {"ok": False, "error": "keepalived not installed on host. Run: sudo apt install -y keepalived"}
-    role = str((cfg or {}).get("role") or "primary").upper()
+    role = str(cfg.get("role") or "primary").upper()
     state = "MASTER" if role == "PRIMARY" else "BACKUP"
     prio = 120 if state == "MASTER" else 90
-    iface = str((cfg or {}).get("vipInterface") or "eth0").strip()
+    iface = str(cfg.get("vipInterface") or cfg.get("interface") or "eth0").strip()
+    vrid = max(1, min(255, int(cfg.get("vrid") or 58)))
     if not re.match(r"^[A-Za-z0-9._-]+$", iface):
         iface = "eth0"
     conf = (
@@ -1514,7 +1591,7 @@ def _cluster_setup_vip(cfg):
         "vrrp_instance NORTHSTAR_HA {\n"
         f"    state {state}\n"
         f"    interface {iface}\n"
-        "    virtual_router_id 58\n"
+        f"    virtual_router_id {vrid}\n"
         f"    priority {prio}\n"
         "    advert_int 1\n"
         "    authentication {\n"
@@ -1735,8 +1812,27 @@ def _nas_host_status():
     }
 
 
-def _adapt_smb_conf_for_host(smb_conf, non_zfs_share_names, share_path_overrides, samba_ver_tuple):
-    """Adapt generated smb.conf cleanly to the real Ubuntu host (non-ZFS path unification, Samba 4.11-4.20 compatibility)."""
+def _dir_supports_xattr(dir_path):
+    """Test whether target directory supports user.* extended attributes (required by Samba vfs acl_xattr)."""
+    if not hasattr(os, "setxattr"):
+        return True
+    probe = Path(dir_path) / ".northstar_xattr_probe"
+    try:
+        probe.write_bytes(b"")
+        os.setxattr(str(probe), b"user.northstar_probe", b"1")
+        return True
+    except OSError:
+        return False
+    finally:
+        try:
+            probe.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _adapt_smb_conf_for_host(smb_conf, non_zfs_share_names, share_path_overrides, samba_ver_tuple, no_xattr_shares=None):
+    """Adapt generated smb.conf cleanly to the real Ubuntu host (non-ZFS path unification, xattr guard, Samba 4.11-4.20 compatibility)."""
+    no_xattr = set(no_xattr_shares or ())
     is_ads = "security = ADS" in smb_conf
     # Pre-scan which share sections define explicit valid users
     sec_has_valid_users = set()
@@ -1771,14 +1867,19 @@ def _adapt_smb_conf_for_host(smb_conf, non_zfs_share_names, share_path_overrides
             if (not is_ads) and (cur_sec not in sec_has_valid_users) and s.lower().startswith("access based share enum"):
                 out.append("    access based share enum = no")
                 continue
-            if is_non_zfs:
-                if s.startswith("shadow:"):
-                    continue
-                if s.startswith("vfs objects"):
-                    parts = [tok for tok in s.split("=", 1)[1].split() if tok != "shadow_copy2"]
-                    if parts:
-                        out.append("    vfs objects = " + " ".join(parts))
-                    continue
+            if cur_sec in no_xattr and (s.startswith("map acl inherit") or s.startswith("store dos attributes")):
+                continue
+            if s.startswith("vfs objects"):
+                parts = s.split("=", 1)[1].split()
+                if is_non_zfs:
+                    parts = [tok for tok in parts if tok != "shadow_copy2"]
+                if cur_sec in no_xattr:
+                    parts = [tok for tok in parts if tok != "acl_xattr"]
+                if parts:
+                    out.append("    vfs objects = " + " ".join(parts))
+                continue
+            if is_non_zfs and s.startswith("shadow:"):
+                continue
             if is_old_samba and s.startswith("full_audit:"):
                 line = (
                     line.replace("mkdirat", "mkdir")
@@ -1875,8 +1976,13 @@ def _nas_smb_apply(req):
         if sname:
             applied_paths[sname] = real_path
 
+    no_xattr_shares = set()
+    for sname, rpath in applied_paths.items():
+        if rpath and Path(rpath).is_dir() and not _dir_supports_xattr(rpath):
+            no_xattr_shares.add(sname)
+
     smb_ver_str, smb_ver_tuple = _detect_samba_version()
-    smb_conf = _adapt_smb_conf_for_host(smb_conf, non_zfs_names, share_path_overrides, smb_ver_tuple)
+    smb_conf = _adapt_smb_conf_for_host(smb_conf, non_zfs_names, share_path_overrides, smb_ver_tuple, no_xattr_shares=no_xattr_shares)
     if not shutil.which("smbd"):
         return {"ok": False, "error": "Samba (smbd) is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh", "datasets": created_ds}
 
@@ -2283,7 +2389,7 @@ def handle_conn(conn):
         elif action == "kvm_console_token":
             resp = _kvm_console_token(req.get("vm") or req.get("name"))
         elif action == "cluster_setup_vip":
-            resp = _cluster_setup_vip(req.get("config") or {})
+            resp = _cluster_setup_vip(req.get("config") or req)
         elif action == "cluster_sync_infra":
             resp = _cluster_sync_infra(req)
         elif action == "infra_check_updates":

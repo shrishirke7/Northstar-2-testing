@@ -1599,7 +1599,12 @@ def register_infra_routes(app, deps):
                 doc = _get_state_doc(conn, "infra_remotedesk", _default_remotedesk_doc())
                 doc["config"]["publicKey"] = str(res["publicKey"]).strip()[:200]
                 _save_state_doc(conn, "infra_remotedesk", doc)
-        return jsonify(ok=bool(res.get("ok", False)), result=res)
+        return jsonify(
+            ok=bool(res.get("ok", False)),
+            error="" if res.get("ok") else str(res.get("error") or "Host Bridge offline — run sudo bash setup-host-bridge.sh on Ubuntu server."),
+            message=str(res.get("message") or ""),
+            result=res,
+        )
 
     @app.post("/api/remotedesk/peers")
     @signed_in
@@ -2100,14 +2105,19 @@ echo "Done: registered $(hostname) ($IP_ADDR) with Northstar Remote Desk."
     def endpoint_host_action():
         body = request.get_json(silent=True) or {}
         op = str(body.get("op") or "status").lower()
-        if op not in ("status", "start", "stop", "restart"):
+        if op not in ("status", "start", "install_start", "stop", "restart"):
             return jsonify(error="Unsupported Wazuh host action."), 400
         with db_fn() as conn:
             guard = _require_pin_unlocked(conn, "endpoint")
             if guard:
                 return guard
         res = updater_ipc({"action": "wazuh_manage", "op": op}, timeout=120)
-        return jsonify(ok=bool(res.get("ok", False)), result=res)
+        return jsonify(
+            ok=bool(res.get("ok", False)),
+            error="" if res.get("ok") else str(res.get("error") or "Host Bridge offline — run sudo bash setup-host-bridge.sh on Ubuntu server."),
+            message=str(res.get("message") or ""),
+            result=res,
+        )
 
     @app.get("/api/endpoint/installer/<os_type>")
     @signed_in

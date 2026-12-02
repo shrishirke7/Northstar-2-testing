@@ -338,7 +338,21 @@
         }
         document.getElementById('fallbackBox').style.display = 'none';
         document.getElementById('ooEditorHost').style.display = 'block';
-        window._ooEditor = new window.DocsAPI.DocEditor('ooEditorHost', res.config);
+        const cfg = Object.assign({}, res.config, {
+          width: '100%',
+          height: '100%',
+          events: {
+            onError: (ev) => {
+              const detail = (ev && ev.data) ? (ev.data.errorDescription || JSON.stringify(ev.data)) : 'Editor error';
+              toast('ONLYOFFICE error: ' + detail);
+            },
+            onWarning: (ev) => {
+              const detail = (ev && ev.data) ? (ev.data.warningDescription || JSON.stringify(ev.data)) : '';
+              if (detail) toast('ONLYOFFICE notice: ' + detail);
+            }
+          }
+        });
+        window._ooEditor = new window.DocsAPI.DocEditor('ooEditorHost', cfg);
       } catch (e) {
         if (String(e.message) === 'PIN required') return;
         showFallback('Unable to Load ONLYOFFICE Editor', e.message, resolvedOoUrl);
