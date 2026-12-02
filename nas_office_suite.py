@@ -628,6 +628,7 @@ def render_full_smb_conf(nas_doc: dict) -> str:
         "    max log size = 2000",
         "    logging = file",
         "    map to guest = never",
+        "    restrict anonymous = 2",
         "    map acl inherit = yes",
         "    store dos attributes = yes",
     ]

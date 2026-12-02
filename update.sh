@@ -15,6 +15,7 @@ if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
 fi
 if [[ -d "$SOURCE_DIR/.git" ]]; then
   echo "$SOURCE_DIR" > "$INSTALL_DIR/.source-repo"
+  git -C "$SOURCE_DIR" config core.fileMode false 2>/dev/null || true
   git config --system --add safe.directory "$SOURCE_DIR" 2>/dev/null || git config --global --add safe.directory "$SOURCE_DIR" 2>/dev/null || true
 fi
 mkdir -p /run/northstar-updater "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images"

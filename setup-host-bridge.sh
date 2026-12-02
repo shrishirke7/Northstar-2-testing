@@ -9,6 +9,9 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+if [[ -d "$SCRIPT_DIR/.git" ]]; then
+  git -C "$SCRIPT_DIR" config core.fileMode false 2>/dev/null || true
+fi
 if [[ -f "$SCRIPT_DIR/.env" && -f "$SCRIPT_DIR/northstar-updater.py" ]]; then
   INSTALL_DIR="$SCRIPT_DIR"
 elif [[ -f "/opt/northstar-it/.env" && -f "/opt/northstar-it/northstar-updater.py" ]]; then

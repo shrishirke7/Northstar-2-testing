@@ -2380,9 +2380,9 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 <section class="view" id="view-ssh">
   <div class="page-head">
     <div>
-      <div class="eyebrow">Cross-Platform PTY · SFTP · Saved 1-Click Connections</div>
+      <div class="eyebrow">Cross-Platform PTY · SFTP · SSH Connections</div>
       <h1>Web SSH Console</h1>
-      <p>Connect in a full-screen browser tab to Ubuntu/Linux servers, Windows OpenSSH hosts, managed switches, and firewalls — with AES-256 encrypted saved profiles &amp; SFTP browser.</p>
+      <p>Connect in a full-screen browser tab to Ubuntu/Linux servers, Windows OpenSSH hosts, managed switches, and firewalls — with AES-256 encrypted SSH connections &amp; SFTP browser.</p>
     </div>
     <div class="head-actions">
       <button type="button" class="btn" onclick="window.nsInfraSuite?.openPinChange?.()">🔢 Change 4-Digit PIN</button>
@@ -43940,17 +43940,17 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     const profs = d.profiles || []; const logs = d.auditLogs || [];
     root.innerHTML = `
       <div class="ns-inf-kpis">
-        <div class="ns-inf-kpi" style="--acc:#059669"><div class="ns-inf-kpi-top"><span>Saved 1-Click Profiles</span><span>🔑</span></div><div class="ns-inf-kpi-val">${profs.length}</div><div class="ns-inf-kpi-sub">AES-256 encrypted credentials</div></div>
+        <div class="ns-inf-kpi" style="--acc:#059669"><div class="ns-inf-kpi-top"><span>SSH Connections</span><span>🔑</span></div><div class="ns-inf-kpi-val">${profs.length}</div><div class="ns-inf-kpi-sub">AES-256 encrypted credentials</div></div>
         <div class="ns-inf-kpi" style="--acc:#2563eb"><div class="ns-inf-kpi-top"><span>Active Live PTY Sessions</span><span>⚡</span></div><div class="ns-inf-kpi-val">${(d.activeSessions||[]).length}</div><div class="ns-inf-kpi-sub">Real-time SSE streaming + SFTP</div></div>
         <div class="ns-inf-kpi" style="--acc:#7c3aed"><div class="ns-inf-kpi-top"><span>Cross-Platform Support</span><span>🌐</span></div><div class="ns-inf-kpi-val" style="font-size:17px">Linux · Win · Net</div><div class="ns-inf-kpi-sub">Ubuntu, Windows SSH, Switches, Firewalls</div></div>
         <div class="ns-inf-kpi" style="--acc:#0f766e"><div class="ns-inf-kpi-top"><span>SSH Engine</span><span>🛠️</span></div><div class="ns-inf-kpi-val" style="font-size:17px">${d.paramikoAvailable?'Paramiko Ready':'Docker Built-in'}</div><div class="ns-inf-kpi-sub">Full PTY + SFTP file browser</div></div>
       </div>
       <div class="ns-inf-grid2">
         <div class="ns-inf-card">
-          <h3>＋ Save 1-Click SSH Profile</h3>
+          <h3>＋ New SSH Connection</h3>
           <div class="ns-inf-sub">Save server, switch, firewall, or Windows OpenSSH credentials encrypted once — then launch directly in a new tab anytime.</div>
           <div class="ns-inf-form-grid">
-            <div class="ns-inf-field"><label>Profile Label *</label><input id="sshName" placeholder="e.g. Core Aruba Switch / Ubuntu ERP" /></div>
+            <div class="ns-inf-field"><label>Connection Name *</label><input id="sshName" placeholder="e.g. Core Aruba Switch / Ubuntu ERP" /></div>
             <div class="ns-inf-field"><label>Host / IP *</label><input id="sshHost" placeholder="192.168.1.10" /></div>
             <div class="ns-inf-field"><label>Port</label><input id="sshPort" type="number" value="22" /></div>
             <div class="ns-inf-field"><label>Username *</label><input id="sshUser" placeholder="root / admin" /></div>
@@ -43959,13 +43959,13 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
             <div class="ns-inf-field"><label>SSH Password</label><input id="sshPass" type="password" placeholder="Encrypted with AES-256" /></div>
           </div>
           <div style="margin-top:10px;display:flex;gap:8px">
-            <button type="button" class="btn primary" onclick="window.nsInfraSuite.sshSaveProfile()">💾 Save 1-Click Profile</button>
+            <button type="button" class="btn primary" onclick="window.nsInfraSuite.sshSaveProfile()">💾 Save Connection</button>
             <a class="btn" style="text-decoration:none" href="/ssh-terminal" target="_blank" rel="noopener">&gt;_ Open Ad-Hoc Terminal ↗</a>
           </div>
         </div>
         <div class="ns-inf-card">
-          <h3>Saved 1-Click SSH Connections</h3>
-          <div class="table-wrap"><table><thead><tr><th>PROFILE</th><th>TARGET</th><th>OS</th><th>ACTIONS</th></tr></thead><tbody>
+          <h3>SSH Connections</h3>
+          <div class="table-wrap"><table><thead><tr><th>CONNECTION</th><th>TARGET</th><th>OS</th><th>ACTIONS</th></tr></thead><tbody>
             ${profs.length ? profs.map(p=>`<tr>
               <td><b>${escH(p.name)}</b><div class="asset-id">${escH(p.assetTag||'Unlinked')}</div></td>
               <td><code>${escH(p.username)}@${escH(p.host)}:${p.port||22}</code></td>
@@ -43974,7 +43974,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
                 <a class="btn primary" style="text-decoration:none;font-family:monospace" href="/ssh-terminal?profile=${encodeURIComponent(p.id)}" target="_blank" rel="noopener">&gt;_ Connect ↗</a>
                 <button class="btn" style="color:#b91c1c" onclick="window.nsInfraSuite.sshDelProfile('${escH(p.id)}')">Delete</button>
               </td>
-            </tr>`).join('') : '<tr><td colspan="4" class="empty-state">No saved SSH profiles yet. Save one on the left or click <b>&gt;_ SSH</b> next to any Asset!</td></tr>'}
+            </tr>`).join('') : '<tr><td colspan="4" class="empty-state">No SSH connections saved yet. Add one on the left or click <b>&gt;_ SSH</b> next to any Asset!</td></tr>'}
           </tbody></table></div>
         </div>
       </div>
