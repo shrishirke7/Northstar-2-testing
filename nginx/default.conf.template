@@ -58,7 +58,7 @@ server {
         proxy_http_version 1.1;
         proxy_buffering off;
         proxy_cache off;
-        chunked_transfer_encoding off;
+        gzip off;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Host $http_host;
@@ -69,7 +69,7 @@ server {
         proxy_send_timeout 3600s;
     }
 
-    location = /api/pxe/images/upload {
+    location ~ ^/api/(pxe/images/upload|nas/shares/[^/]+/upload|docs/upload)$ {
         client_max_body_size 8g;
         proxy_request_buffering off;
         proxy_pass http://app:8000;
@@ -152,7 +152,7 @@ server {
         proxy_http_version 1.1;
         proxy_buffering off;
         proxy_cache off;
-        chunked_transfer_encoding off;
+        gzip off;
         proxy_set_header Connection "";
         proxy_set_header Host $http_host;
         proxy_set_header X-Forwarded-Host $http_host;
@@ -163,7 +163,7 @@ server {
         proxy_send_timeout 3600s;
     }
 
-    location = /api/pxe/images/upload {
+    location ~ ^/api/(pxe/images/upload|nas/shares/[^/]+/upload|docs/upload)$ {
         client_max_body_size 8g;
         proxy_request_buffering off;
         proxy_pass http://app:8000;

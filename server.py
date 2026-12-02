@@ -106,7 +106,7 @@ app.config.update(
 
 @app.before_request
 def pause_api_during_restore():
-    if request.path == "/api/pxe/images/upload":
+    if request.path == "/api/pxe/images/upload" or request.path == "/api/docs/upload" or (request.path.startswith("/api/nas/shares/") and request.path.endswith("/upload")):
         request.max_content_length = 8 * 1024 * 1024 * 1024
     elif request.path == "/api/backups/restore":
         request.max_content_length = 1024 * 1024 * 1024
@@ -130,7 +130,7 @@ MODULE_IDS = (
     "visitors", "gatepass",
     "maintenance", "ageing", "parts", "users", "departments", "factories",
     "software", "firmware", "credentials", "network", "snmp", "notifications", "reports", "valuation", "billing",
-    "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster",
+    "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster", "nas", "docs",
 )
 MODULE_DATA_KEYS = {
     "overview": ("assets", "software", "departments", "maintenance", "parts_catalog", "parts_inventory", "parts_stock_entries", "parts_assignments", "invoices"),
@@ -164,6 +164,8 @@ MODULE_DATA_KEYS = {
     "kvm": ("assets",),
     "ssh": ("assets", "departments"),
     "cluster": ("settings",),
+    "nas": ("departments", "manual_users"),
+    "docs": ("departments", "manual_users"),
 }
 MODULE_API_PATHS = {
     "/api/invoices": "billing", "/api/tickets": "tickets", "/api/tasks": "tasks", "/api/ad": "ad",
@@ -185,6 +187,8 @@ MODULE_API_PATHS = {
     "/api/ssh": "ssh",
     "/api/cluster": "cluster",
     "/api/infra/updates": "cluster",
+    "/api/nas": "nas",
+    "/api/docs": "docs",
 }
 
 _VAULT_LOCK = threading.Lock()
@@ -567,6 +571,7 @@ def check_api_origin():
         "/api/cluster/heartbeat",
         "/api/cluster/sync/export",
         "/api/cluster/sync/apply",
+        "/api/docs/onlyoffice-callback",
     ):
         return None
     if request.path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
@@ -584,12 +589,13 @@ def enforce_module_access():
         return None
     path = request.path
     method = request.method
-    if path.startswith(("/api/internal/", "/api/public/", "/api/infra/pin/")) or path in (
+    if path.startswith(("/api/internal/", "/api/public/", "/api/infra/pin/", "/api/docs/onlyoffice-file/")) or path in (
         "/api/login", "/api/logout", "/api/profile", "/api/profile/preferences",
         "/api/tile-configs", "/api/infra/overview-metrics",
         "/api/remotedesk/register", "/api/setup/join-cluster",
         "/api/cluster/accept-join", "/api/cluster/heartbeat",
         "/api/cluster/sync/export", "/api/cluster/sync/apply",
+        "/api/docs/onlyoffice-callback",
         "/api/account/password", "/api/account/profile-picture", "/api/account/recovery-answers",
         "/api/account/logout-all", "/api/data", "/api/live-alerts-feed", "/api/live-pulse",
         "/api/live-stream",
@@ -663,7 +669,7 @@ def enforce_global_pin_lock():
     path = request.path
     if not profile or not path.startswith("/api/"):
         return None
-    if path.startswith(("/api/infra/pin/", "/api/internal/", "/api/public/", "/api/recovery/", "/api/setup/")) or path in (
+    if path.startswith(("/api/infra/pin/", "/api/internal/", "/api/public/", "/api/recovery/", "/api/setup/", "/api/docs/onlyoffice-file/")) or path in (
         "/api/login", "/api/logout", "/api/profile", "/api/profile/preferences",
         "/api/data", "/api/tile-configs", "/api/infra/overview-metrics",
         "/api/live-alerts-feed", "/api/live-pulse", "/api/live-stream",
@@ -671,6 +677,7 @@ def enforce_global_pin_lock():
         "/api/notifications/sounds", "/api/software/check-expiry-alerts",
         "/api/remotedesk/register", "/api/cluster/accept-join", "/api/cluster/heartbeat",
         "/api/cluster/sync/export", "/api/cluster/sync/apply",
+        "/api/docs/onlyoffice-callback",
     ):
         return None
     helpers = getattr(app, "infra_helpers", None)
@@ -696,9 +703,9 @@ def enforce_global_pin_lock():
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.path == "/remote-desk" else "DENY")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.path in ("/remote-desk", "/office-editor") else "DENY")
     is_sse = request.path in ("/api/live-stream", "/api/public/live-stream") or (request.path.startswith("/api/ssh/sessions/") and request.path.endswith("/stream"))
-    if request.path in ("/", "/setup", "/portal", "/ssh-terminal", "/remote-desk") or (request.path.startswith("/api/") and not is_sse):
+    if request.path in ("/", "/setup", "/portal", "/ssh-terminal", "/remote-desk", "/office-editor") or (request.path.startswith("/api/") and not is_sse):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     try:
@@ -761,6 +768,11 @@ def pwa_static_icon(filename):
     clean = secure_filename(filename)
     mime = "image/svg+xml" if clean.endswith(".svg") else "image/png"
     return send_from_directory(ROOT / "static" / "icons", clean, mimetype=mime)
+
+
+@app.get("/static/vt100-term.js")
+def static_vt100_term_js():
+    return send_from_directory(ROOT / "static", "vt100-term.js", mimetype="application/javascript")
 
 
 def _extract_der_cert_from_pem(pem_bytes):
@@ -23091,7 +23103,12 @@ def check_software_expiry_alerts():
 import sys as _sys
 if str(ROOT) not in _sys.path:
     _sys.path.insert(0, str(ROOT))
-from infra_suite import register_infra_routes as _register_infra_routes
+from infra_suite import (
+    register_infra_routes as _register_infra_routes,
+    _get_state_doc as _infra_get_state_doc,
+    _save_state_doc as _infra_save_state_doc,
+)
+from nas_office_suite import register_nas_office_routes as _register_nas_office_routes
 
 _register_infra_routes(app, {
     "db": lambda: db(),
@@ -23104,6 +23121,21 @@ _register_infra_routes(app, {
     "app_dir": ROOT,
     "setup_complete": lambda: setup_complete(),
     "module_permissions_for": module_permissions_for,
+})
+
+_register_nas_office_routes(app, {
+    "db": lambda: db(),
+    "signed_in": signed_in,
+    "admin_only": administrator,
+    "updater_ipc": lambda payload, timeout=180: _updater_ipc(payload, timeout=timeout),
+    "app_secret": APP_SECRET,
+    "base_dir": ROOT,
+    "uploads_dir": UPLOAD_DIR,
+    "get_state_doc": _infra_get_state_doc,
+    "save_state_doc": _infra_save_state_doc,
+    "check_module_pin": lambda _conn, mod: app.infra_helpers["check_global_module_pin"](
+        mod, write=request.method in ("POST", "PUT", "PATCH", "DELETE")
+    ),
 })
 
 init_db()

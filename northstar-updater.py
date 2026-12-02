@@ -1297,6 +1297,7 @@ def _infra_check_updates():
         ("guacamole", "Apache Guacamole Browser Gateway", "guacamole/guacamole:1.5.5", 2),
         ("pxe", "PXE Boot Server (dnsmasq)", "alpine:3.21", 1),
         ("wazuh", "Wazuh Endpoint Security Stack", "wazuh/wazuh-manager:4.9.2", 5),
+        ("onlyoffice", "ONLYOFFICE Document Server (Official)", "onlyoffice/documentserver:latest", 4),
     ):
         local_id = ""
         try:
@@ -1358,7 +1359,318 @@ def _infra_apply_update(module_id):
             return {"ok": True, "message": "Ubuntu QEMU-KVM packages checked & upgraded."}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+    if mid == "onlyoffice":
+        try:
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "pull"], cwd=INSTALL_DIR, timeout=480)
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "up", "-d"], cwd=INSTALL_DIR, timeout=240)
+            return {"ok": True, "message": "Official ONLYOFFICE Document Server updated cleanly."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
     return {"ok": False, "error": f"Unknown update module: {mid}"}
+
+
+_SAFE_ZFS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,120}$")
+_SAFE_SNAP_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+
+
+def _svc_active(name):
+    try:
+        r = subprocess.run(["systemctl", "is-active", "--quiet", name], timeout=4)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _nas_host_status():
+    zfs_ok = bool(shutil.which("zfs") and shutil.which("zpool"))
+    pools = []
+    datasets = []
+    if zfs_ok:
+        try:
+            out = subprocess.check_output(["zpool", "list", "-H", "-p", "-o", "name,size,alloc,free,health"], text=True, stderr=subprocess.DEVNULL, timeout=6)
+            for ln in out.splitlines():
+                parts = ln.split("\t")
+                if len(parts) >= 5:
+                    pools.append({"name": parts[0], "size": int(parts[1] or 0), "alloc": int(parts[2] or 0), "free": int(parts[3] or 0), "health": parts[4]})
+        except Exception:
+            pass
+        try:
+            out = subprocess.check_output(["zfs", "list", "-H", "-p", "-o", "name,used,avail,mountpoint,quota,compression"], text=True, stderr=subprocess.DEVNULL, timeout=6)
+            for ln in out.splitlines():
+                parts = ln.split("\t")
+                if len(parts) >= 6:
+                    datasets.append({"name": parts[0], "used": int(parts[1] or 0), "avail": int(parts[2] or 0), "mountpoint": parts[3], "quota": int(parts[4] or 0), "compression": parts[5]})
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "available": True,
+        "zfsInstalled": zfs_ok,
+        "sambaInstalled": bool(shutil.which("smbd")),
+        "sambaRunning": _svc_active("smbd"),
+        "winbindRunning": _svc_active("winbind"),
+        "lsyncdInstalled": bool(shutil.which("lsyncd")),
+        "lsyncdRunning": _svc_active("lsyncd"),
+        "pools": pools,
+        "datasets": datasets,
+    }
+
+
+def _nas_smb_apply(req):
+    smb_conf = str(req.get("smbConf") or "")
+    shares = req.get("shares") or []
+    zfs_ok = bool(shutil.which("zfs"))
+    created_ds = []
+    for sh in shares:
+        if not isinstance(sh, dict):
+            continue
+        ds = str(sh.get("dataset") or "").strip()
+        p = str(sh.get("path") or "").strip()
+        quota = int(sh.get("quotaGb") or 0)
+        comp = str(sh.get("compression") or "lz4").strip().lower()
+        if comp not in ("lz4", "zstd", "gzip", "off"):
+            comp = "lz4"
+        if zfs_ok and ds and _SAFE_ZFS_RE.match(ds):
+            try:
+                subprocess.run(["zfs", "create", "-p", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                subprocess.run(["zfs", "set", f"compression={comp}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                qval = f"{quota}G" if quota > 0 else "none"
+                subprocess.run(["zfs", "set", f"quota={qval}", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                created_ds.append(ds)
+            except Exception:
+                pass
+        if p.startswith(("/tank/", "/srv/", "/mnt/")) and ".." not in p:
+            try:
+                Path(p).mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
+
+    if not shutil.which("smbd"):
+        return {"ok": False, "error": "Samba (smbd) is not installed on Ubuntu host. Run: sudo apt install -y samba winbind acl zfsutils-linux", "datasets": created_ds}
+
+    conf_path = Path("/etc/samba/smb.conf")
+    backup_path = Path("/etc/samba/smb.conf.northstar.bak")
+    try:
+        if conf_path.exists() and not backup_path.exists():
+            shutil.copy2(conf_path, backup_path)
+        tmp = Path("/etc/samba/smb.conf.northstar.tmp")
+        tmp.write_text(smb_conf, encoding="utf-8")
+        if shutil.which("testparm"):
+            chk = subprocess.run(["testparm", "-s", str(tmp)], capture_output=True, text=True, timeout=15)
+            if chk.returncode != 0:
+                tmp.unlink(missing_ok=True)
+                return {"ok": False, "error": "testparm rejected smb.conf: " + (chk.stderr or chk.stdout)[:300]}
+        tmp.replace(conf_path)
+        for svc in ("smbd", "nmbd", "winbind"):
+            subprocess.run(["systemctl", "reload-or-restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        return {"ok": True, "datasets": created_ds, "message": "Applied ZFS datasets & reloaded Samba (smbd) cleanly."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_ad_join(req):
+    realm = str(req.get("realm") or "").strip().upper()
+    admin_user = str(req.get("adminUser") or "Administrator").strip()
+    admin_pass = str(req.get("adminPassword") or "")
+    if not realm or not re.match(r"^[A-Z0-9.-]{2,120}$", realm):
+        return {"ok": False, "error": "Invalid AD realm."}
+    if shutil.which("realm"):
+        try:
+            proc = subprocess.run(
+                ["realm", "join", "--user", admin_user, realm],
+                input=(admin_pass + "\n").encode("utf-8"),
+                capture_output=True, timeout=60,
+            )
+            if proc.returncode == 0:
+                return {"ok": True, "method": "realm", "message": f"Joined AD realm {realm} cleanly."}
+            return {"ok": False, "error": (proc.stderr or proc.stdout).decode("utf-8", errors="replace")[:300]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if shutil.which("net"):
+        try:
+            proc = subprocess.run(
+                ["net", "ads", "join", "-U", f"{admin_user}%{admin_pass}"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if proc.returncode == 0:
+                subprocess.run(["systemctl", "restart", "winbind", "smbd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                return {"ok": True, "method": "net_ads", "message": f"Joined AD realm {realm} via net ads."}
+            return {"ok": False, "error": (proc.stderr or proc.stdout)[:300]}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    return {"ok": False, "error": "Neither realmd nor samba-common-bin (net) installed. Run: sudo apt install -y realmd sssd samba winbind krb5-user"}
+
+
+def _nas_snapshot_op(req):
+    if not shutil.which("zfs"):
+        return {"ok": False, "error": "zfsutils-linux not installed on host."}
+    op = str(req.get("op") or "create").strip().lower()
+    ds = str(req.get("dataset") or "").strip()
+    sn = str(req.get("snapName") or "").strip()
+    if not _SAFE_ZFS_RE.match(ds) or not _SAFE_SNAP_RE.match(sn):
+        return {"ok": False, "error": "Invalid ZFS dataset or snapshot name."}
+    full = f"{ds}@{sn}"
+    try:
+        if op == "create":
+            run_cmd(["zfs", "snapshot", full], timeout=30)
+        elif op == "rollback":
+            run_cmd(["zfs", "rollback", "-r", full], timeout=60)
+        elif op == "destroy":
+            run_cmd(["zfs", "destroy", full], timeout=30)
+        else:
+            return {"ok": False, "error": "Unsupported snapshot op."}
+        return {"ok": True, "snapshot": full, "op": op}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_cron_apply(req):
+    jobs = req.get("cronJobs") or []
+    lines = ["# Managed by Northstar Enterprise ZFS NAS", "SHELL=/bin/bash", "PATH=/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin", ""]
+    for j in jobs:
+        if not isinstance(j, dict) or not j.get("enabled", True):
+            continue
+        sched = str(j.get("schedule") or "").strip()
+        if len(sched.split()) != 5 or any(c in sched for c in ";|&$`\n"):
+            continue
+        jtype = str(j.get("jobType") or "zfs_snapshot")
+        tgt = str(j.get("target") or "").strip()
+        ret = max(1, min(365, int(j.get("retentionCount") or 14)))
+        if jtype == "zfs_snapshot" and _SAFE_ZFS_RE.match(tgt):
+            lines.append(f"{sched} root /sbin/zfs snapshot {tgt}@snap-$(date +\\%Y-\\%m-\\%d_\\%H-\\%M) 2>/dev/null || true")
+        elif jtype == "recycle_purge" and tgt.startswith(("/tank", "/srv", "/mnt")) and ".." not in tgt:
+            lines.append(f"{sched} root /usr/bin/find {tgt} -path '*/.recycle/*' -type f -mtime +{ret} -delete 2>/dev/null || true")
+    try:
+        cron_f = Path("/etc/cron.d/northstar-nas")
+        cron_f.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        os.chmod(cron_f, 0o644)
+        return {"ok": True, "count": len(lines) - 4}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_immutable_op(req):
+    p = str(req.get("path") or "").strip()
+    locked = bool(req.get("locked", True))
+    if not p.startswith(("/tank/", "/srv/", "/mnt/")) or ".." in p:
+        return {"ok": False, "error": "Host path must be under /tank/, /srv/, or /mnt/."}
+    if not shutil.which("chattr"):
+        return {"ok": False, "error": "chattr not installed."}
+    flag = "+i" if locked else "-i"
+    try:
+        if Path(p).is_dir():
+            run_cmd(["chattr", "-R", flag, p], timeout=30)
+        elif Path(p).exists():
+            run_cmd(["chattr", flag, p], timeout=15)
+        else:
+            return {"ok": False, "error": f"Path not found on host: {p}"}
+        return {"ok": True, "path": p, "locked": locked}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_smb_sessions():
+    if not shutil.which("smbstatus"):
+        return {"ok": False, "sessions": [], "locks": [], "error": "smbstatus not installed."}
+    try:
+        out = subprocess.check_output(["smbstatus", "-j"], text=True, stderr=subprocess.DEVNULL, timeout=10)
+        data = json.loads(out)
+        sess = list((data.get("sessions") or {}).values()) if isinstance(data.get("sessions"), dict) else []
+        locks = list((data.get("open_files") or {}).values()) if isinstance(data.get("open_files"), dict) else []
+        return {"ok": True, "sessions": sess[:100], "locks": locks[:150]}
+    except Exception as exc:
+        return {"ok": False, "sessions": [], "locks": [], "error": str(exc)}
+
+
+def _nas_smb_disconnect(pid):
+    pid = int(pid or 0)
+    if pid <= 1:
+        return {"ok": False, "error": "Invalid PID."}
+    try:
+        comm = Path(f"/proc/{pid}/comm").read_text(encoding="utf-8").strip()
+        if "smbd" not in comm:
+            return {"ok": False, "error": "Refused: PID is not an smbd worker process."}
+        os.kill(pid, 15)
+        return {"ok": True, "pid": pid}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_audit_tail(lines=80):
+    n = max(10, min(300, int(lines or 80)))
+    hits = []
+    for logp in (Path("/var/log/syslog"), Path("/var/log/samba/audit.log")):
+        if logp.is_file():
+            try:
+                raw = logp.read_text(encoding="utf-8", errors="ignore").splitlines()[-1500:]
+                for ln in raw:
+                    if "smbd_audit" in ln or "full_audit" in ln:
+                        hits.append(ln)
+            except Exception:
+                pass
+    return {"ok": True, "lines": hits[-n:]}
+
+
+def _nas_cluster_sync(req):
+    engine = str(req.get("engine") or "lsyncd").lower()
+    mode = str(req.get("mode") or "configure").lower()
+    lua = str(req.get("lsyncdLua") or "")
+    peers = req.get("peers") or []
+    shares = req.get("shares") or []
+    if engine == "lsyncd" and lua:
+        try:
+            Path("/etc/lsyncd").mkdir(parents=True, exist_ok=True)
+            Path("/etc/lsyncd/lsyncd.conf.lua").write_text(lua, encoding="utf-8")
+            if shutil.which("lsyncd"):
+                subprocess.run(["systemctl", "enable", "--now", "lsyncd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                subprocess.run(["systemctl", "restart", "lsyncd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        except Exception as exc:
+            if mode == "configure":
+                return {"ok": False, "error": str(exc)}
+    if mode == "sync_now" and shutil.which("rsync"):
+        synced = []
+        for peer in peers:
+            host = str(peer.get("host") or "").strip()
+            user = str(peer.get("sshUser") or "root").strip()
+            port = int(peer.get("sshPort") or 22)
+            tbase = str(peer.get("targetPath") or "/tank").rstrip("/")
+            if not re.match(r"^[A-Za-z0-9._-]+$", host) or not re.match(r"^[A-Za-z0-9._-]+$", user):
+                continue
+            for sh in shares:
+                src = str(sh.get("path") or "").rstrip("/") + "/"
+                if not Path(src.rstrip("/")).exists():
+                    continue
+                dst = f"{user}@{host}:{tbase}/{Path(src.rstrip('/')).name}/"
+                try:
+                    run_cmd(["rsync", "-azAX", "--delete", "-e", f"ssh -p {port} -o StrictHostKeyChecking=accept-new -o BatchMode=yes", src, dst], timeout=300)
+                    synced.append(f"{src} -> {dst}")
+                except Exception:
+                    pass
+        return {"ok": True, "synced": synced}
+    return {"ok": True, "engine": engine, "mode": mode}
+
+
+def _onlyoffice_manage(op):
+    op = str(op or "status").lower()
+    if op == "status":
+        try:
+            out = subprocess.check_output(["docker", "ps", "--filter", "name=onlyoffice", "--format", "{{.Names}}|{{.Status}}"], text=True, stderr=subprocess.DEVNULL, timeout=6).strip()
+            return {"ok": True, "running": bool(out), "status": out or "stopped"}
+        except Exception as exc:
+            return {"ok": False, "running": False, "error": str(exc)}
+    try:
+        if op == "start":
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "up", "-d"], cwd=INSTALL_DIR, timeout=300)
+        elif op == "stop":
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "stop", "onlyoffice"], cwd=INSTALL_DIR, timeout=60)
+        elif op == "restart":
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "restart", "onlyoffice"], cwd=INSTALL_DIR, timeout=90)
+        elif op == "update":
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "pull", "onlyoffice"], cwd=INSTALL_DIR, timeout=480)
+            run_cmd(["docker", "compose", "--profile", "onlyoffice", "up", "-d", "onlyoffice"], cwd=INSTALL_DIR, timeout=240)
+        return {"ok": True, "op": op, "message": f"Official ONLYOFFICE container '{op}' completed."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def handle_conn(conn):
@@ -1434,6 +1746,28 @@ def handle_conn(conn):
             resp = _infra_check_updates()
         elif action == "infra_apply_update":
             resp = _infra_apply_update(req.get("moduleId") or req.get("module"))
+        elif action == "nas_host_status":
+            resp = _nas_host_status()
+        elif action == "nas_smb_apply":
+            resp = _nas_smb_apply(req)
+        elif action == "nas_ad_join":
+            resp = _nas_ad_join(req)
+        elif action == "nas_snapshot_op":
+            resp = _nas_snapshot_op(req)
+        elif action == "nas_cron_apply":
+            resp = _nas_cron_apply(req)
+        elif action == "nas_immutable_op":
+            resp = _nas_immutable_op(req)
+        elif action == "nas_smb_sessions":
+            resp = _nas_smb_sessions()
+        elif action == "nas_smb_disconnect":
+            resp = _nas_smb_disconnect(req.get("pid"))
+        elif action == "nas_audit_tail":
+            resp = _nas_audit_tail(req.get("lines"))
+        elif action == "nas_cluster_sync":
+            resp = _nas_cluster_sync(req)
+        elif action == "onlyoffice_manage":
+            resp = _onlyoffice_manage(req.get("op"))
         else:
             resp = {"ok": False, "error": "Unsupported updater action."}
     except Exception as exc:

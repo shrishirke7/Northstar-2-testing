@@ -51,7 +51,7 @@ INFRA_MODULE_IDS = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
 PIN_PROTECTED_MODULES = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
 ALL_LOCKABLE_MODULES = (
     "overview", "assets", "data_center", "surveillance", "tickets", "messages", "tasks",
-    "ad", "printers", "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster",
+    "ad", "printers", "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster", "nas", "docs",
     "visitors", "gatepass", "maintenance", "ageing", "parts", "users", "departments",
     "factories", "software", "firmware", "credentials", "network", "networkmap",
     "snmp", "notifications", "reports", "valuation", "billing", "backups", "settings",
@@ -2842,7 +2842,7 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         body = request.get_json(silent=True) or {}
         raw_t = str(body.get("moduleId") or body.get("module") or "all").strip().lower()
         target = "northstar_core" if raw_t == "northstar" else raw_t
-        if target not in ("all", "northstar_core", "pxe", "rustdesk", "guacamole", "wazuh", "kvm"):
+        if target not in ("all", "northstar_core", "pxe", "rustdesk", "guacamole", "wazuh", "kvm", "onlyoffice"):
             return jsonify(error="Unsupported module update target."), 400
         with db_fn() as conn:
             guard = _require_pin_unlocked(conn, "cluster")
@@ -3021,8 +3021,14 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             else:
                 connect_kwargs["password"] = pwd
             client.connect(**connect_kwargs)
+            transport = client.get_transport()
+            if transport is not None:
+                try:
+                    transport.set_keepalive(25)
+                except Exception:
+                    pass
             chan = client.invoke_shell(term="xterm-256color", width=cols, height=rows)
-            chan.setblocking(False)
+            chan.settimeout(0.04)
         except Exception as exc:
             try:
                 client.close()
@@ -3031,11 +3037,14 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             return jsonify(error=f"SSH connection to {uname}@{host}:{port} failed: {exc}"), 502
 
         sess_id = "ssh-" + uuid.uuid4().hex[:10]
-        out_q = queue.Queue(maxsize=400)
+        out_q = queue.Queue(maxsize=1200)
         owner = _current_user_key()
         sess_obj = {
             "id": sess_id,
             "owner": owner,
+            "flaskSid": str(session.get("sid") or ""),
+            "authVerifiedAt": time.time(),
+            "sendLock": threading.Lock(),
             "host": host,
             "port": port,
             "username": uname,
@@ -3051,19 +3060,24 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         def _reader():
             try:
                 while sess_obj["alive"] and not chan.closed:
-                    if chan.recv_ready():
-                        chunk = chan.recv(4096)
+                    try:
+                        chunk = chan.recv(65536)
                         if not chunk:
                             break
                         sess_obj["lastActivity"] = time.time()
+                        text = chunk.decode("utf-8", errors="replace")
                         try:
-                            out_q.put_nowait(chunk.decode("utf-8", errors="replace"))
+                            out_q.put_nowait(text)
                         except queue.Full:
-                            pass
-                    else:
-                        if chan.exit_status_ready():
+                            try:
+                                out_q.get_nowait()
+                                out_q.put_nowait(text)
+                            except Exception:
+                                pass
+                    except socket.timeout:
+                        if chan.exit_status_ready() and not chan.recv_ready():
                             break
-                        time.sleep(0.03)
+                        continue
             except Exception:
                 pass
             finally:
@@ -3085,7 +3099,8 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         startup_cmd = str((profile or {}).get("startupCmd") or "").strip()
         if startup_cmd:
             try:
-                chan.send(startup_cmd + "\n")
+                with sess_obj["sendLock"]:
+                    chan.sendall((startup_cmd + "\r").encode("utf-8"))
             except Exception:
                 pass
 
@@ -3121,7 +3136,22 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
                     if item is None:
                         yield f"data: {json.dumps({'type': 'closed'})}\n\n"
                         break
-                    yield f"data: {json.dumps({'type': 'data', 'text': item})}\n\n"
+                    # Coalesce any immediately buffered output chunks into one zero-lag SSE frame
+                    chunks = [item]
+                    closed_after = False
+                    for _ in range(32):
+                        try:
+                            nxt = s["queue"].get_nowait()
+                        except queue.Empty:
+                            break
+                        if nxt is None:
+                            closed_after = True
+                            break
+                        chunks.append(nxt)
+                    yield f"data: {json.dumps({'type': 'data', 'text': ''.join(chunks)})}\n\n"
+                    if closed_after:
+                        yield f"data: {json.dumps({'type': 'closed'})}\n\n"
+                        break
                 except queue.Empty:
                     if not s.get("alive"):
                         yield f"data: {json.dumps({'type': 'closed'})}\n\n"
@@ -3131,17 +3161,37 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         return Response(stream_with_context(_gen()), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     @app.post("/api/ssh/sessions/<sess_id>/input")
-    @signed_in
     def ssh_send_input(sess_id):
+        # Fast-path verified session check: avoids hitting Postgres on every keystroke
+        # while strictly validating the signed Flask cookie & re-verifying against DB every 15s.
+        profile = session.get("profile")
+        cur_sid = str(session.get("sid") or "").strip()
+        if not profile or not cur_sid:
+            return jsonify(error="sign_in_required"), 401
         s = _get_owned_ssh(sess_id)
         if not s or not s.get("alive"):
             return jsonify(error="SSH session is closed."), 404
+        now_ts = time.time()
+        if s.get("flaskSid") != cur_sid or (now_ts - float(s.get("authVerifiedAt") or 0)) > 15.0:
+            # Re-verify active session against DB
+            with db_fn() as conn:
+                row = conn.execute("SELECT username FROM user_sessions WHERE sid=%s", (cur_sid,)).fetchone()
+                if not row or str(row[0]).casefold() != str(profile.get("username", "")).casefold():
+                    return jsonify(error="session_expired_sign_in_again"), 401
+            s["flaskSid"] = cur_sid
+            s["authVerifiedAt"] = now_ts
         body = request.get_json(silent=True) or {}
         data = str(body.get("data") or "")
         if data:
             try:
-                s["channel"].send(data)
-                s["lastActivity"] = time.time()
+                raw = data.encode("utf-8")
+                lock = s.get("sendLock")
+                if lock:
+                    with lock:
+                        s["channel"].sendall(raw)
+                else:
+                    s["channel"].sendall(raw)
+                s["lastActivity"] = now_ts
             except Exception as exc:
                 return jsonify(error=str(exc)), 500
         return jsonify(ok=True)
@@ -3210,6 +3260,8 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             kvm_doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
             ssh_doc = _get_state_doc(conn, "infra_ssh", _default_ssh_doc())
             cl_doc = _get_state_doc(conn, "infra_cluster", _default_cluster_doc(app_secret))
+            nas_doc = _get_state_doc(conn, "infra_nas", {})
+            docs_doc = _get_state_doc(conn, "infra_docs", {})
         pxe_imgs = pxe_doc.get("images") or []
         rd_peers = rd_doc.get("peers") or []
         wz_agents = wz_doc.get("agents") or []
@@ -3217,6 +3269,9 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         kvm_vms = kvm_doc.get("vms") or []
         ssh_profs = ssh_doc.get("profiles") or []
         cl_peers = cl_doc.get("peers") or []
+        nas_shares = nas_doc.get("shares") or []
+        nas_snaps = nas_doc.get("snapshots") or []
+        docs_items = [x for x in (docs_doc.get("items") or []) if not x.get("trashed")]
         au_mods = (cl_doc.get("autoUpdate") or {}).get("modules") or {}
         upd_list = list(au_mods.values()) if isinstance(au_mods, dict) else (au_mods if isinstance(au_mods, list) else [])
         return jsonify(
@@ -3227,6 +3282,8 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             kvm={"vms": len(kvm_vms), "running": sum(1 for v in kvm_vms if str(v.get("state") or "").lower() == "running"), "haReplicas": sum(1 for v in (kvm_doc.get("replicaMap") or {}).values() if isinstance(v, dict) and v.get("enabled"))},
             ssh={"profiles": len(ssh_profs), "activeSessions": len(_SSH_SESSIONS)},
             cluster={"role": cl_doc.get("role") or "standalone", "peers": len(cl_peers), "onlinePeers": sum(1 for p in cl_peers if p.get("status") == "online"), "updatesPending": sum(1 for m in upd_list if isinstance(m, dict) and m.get("updateAvailable"))},
+            nas={"shares": len(nas_shares), "snapshots": len(nas_snaps), "replicaPeers": len((nas_doc.get("replication") or {}).get("peers") or [])},
+            docs={"files": sum(1 for x in docs_items if x.get("itemType") == "file"), "folders": sum(1 for x in docs_items if x.get("itemType") == "folder")},
         )
 
     # Expose helper functions for unit/backend tests
@@ -3269,4 +3326,5 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         "ssh_overview": ssh_overview,
         "ssh_upsert_profile": ssh_upsert_profile,
         "ssh_delete_profile": ssh_delete_profile,
+        "ssh_send_input": ssh_send_input,
     }

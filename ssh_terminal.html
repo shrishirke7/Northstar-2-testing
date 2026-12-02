@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Northstar SSH Terminal &amp; SFTP Console</title>
+  <script src="/static/vt100-term.js"></script>
   <style>
     :root {
       --bg: #0b1117; --panel: #111923; --panel-2: #16212e; --border: #223041;
@@ -87,13 +88,35 @@
     .terminal-wrap {
       flex: 1; position: relative; background: #070b10; display: flex; flex-direction: column; min-height: 0;
     }
-    .term-screen {
-      flex: 1; padding: 12px 14px; font-family: var(--mono); font-size: 13px; line-height: 1.45;
-      color: #d7e3f0; overflow-y: auto; white-space: pre-wrap; word-break: break-all; outline: none;
-      user-select: text;
+    /* Real 2D VT100 Terminal Mount */
+    .term-stage {
+      flex: 1; position: relative; min-height: 0; background: #070b10; overflow: hidden;
+    }
+    .vt-root {
+      position: absolute; inset: 0; display: none; flex-direction: column; background: #070b10;
+    }
+    .vt-root.active { display: flex; }
+    .vt-viewport {
+      flex: 1; overflow-y: auto; overflow-x: hidden; padding: 10px 14px;
+      font-family: var(--mono); font-size: 13.5px; line-height: 1.42; color: #d7e3f0;
+      cursor: text; user-select: text;
+    }
+    .vt-line { white-space: pre; min-height: 1.42em; }
+    .vt-cur {
+      display: inline-block; background: #10b981; color: #052e16; font-weight: 700;
+      border-radius: 1px; animation: vtBlink 1.05s steps(1, end) infinite;
+    }
+    @keyframes vtBlink { 0%, 55% { opacity: 1; } 56%, 100% { opacity: .28; } }
+    .vt-ime {
+      position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; pointer-events: none;
+    }
+    .term-status-strip {
+      display: none; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 4px 12px; background: #0c141d; border-top: 1px solid #1b2836;
+      font-size: 11px; color: var(--muted); font-family: var(--mono); flex-shrink: 0;
     }
     .term-input-bar {
-      display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: #0e1620;
+      display: flex; align-items: center; gap: 8px; padding: 7px 12px; background: #0e1620;
       border-top: 1px solid var(--border); flex-shrink: 0;
     }
     .term-input-bar input {
@@ -123,7 +146,7 @@
     }
     .pin-overlay.open { display: flex; }
     .pin-card {
-      width: 100%; max-width: 360px; background: #111923; border: 1px solid #25364a;
+      width: 100%; max-width: 390px; background: #111923; border: 1px solid #25364a;
       border-radius: 18px; padding: 24px; text-align: center; box-shadow: 0 24px 64px rgba(0,0,0,.6);
     }
     .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 18px 0; }
@@ -138,9 +161,6 @@
     }
     .pin-key:hover { background: #1f2f42; border-color: #10b981; }
     .pin-err { color: #f87171; font-size: 12px; min-height: 18px; margin-top: 10px; }
-    .ansi-30 { color: #475569; } .ansi-31 { color: #f87171; } .ansi-32 { color: #34d399; }
-    .ansi-33 { color: #fbbf24; } .ansi-34 { color: #60a5fa; } .ansi-35 { color: #c084fc; }
-    .ansi-36 { color: #22d3ee; } .ansi-37 { color: #e2e8f0; } .ansi-bold { font-weight: 700; }
     .toast {
       position: fixed; bottom: 16px; right: 16px; z-index: 10000; padding: 10px 14px;
       border-radius: 10px; background: #16212e; border: 1px solid #10b981; color: #e6edf3;
@@ -155,12 +175,13 @@
         <span class="brand-badge">&gt;_</span>
         <div>
           <div>Northstar Cross-Platform Web SSH</div>
-          <div style="font-size:11px;color:var(--muted);font-weight:500;" id="sshSubtitle">Ubuntu · Windows OpenSSH · Switches · Firewalls · Live PTY + SFTP</div>
+          <div style="font-size:11px;color:var(--muted);font-weight:500;" id="sshSubtitle">VT100 / xterm-256color Live PTY · Zero-Lag Input · Ubuntu · Windows · Switches · SFTP</div>
         </div>
       </div>
       <div class="topbar-actions">
         <button class="btn" id="btnToggleSide" onclick="toggleSidebar()">☰ Profiles &amp; SFTP</button>
         <button class="btn" onclick="openQuickConnect()">⚡ Quick Connect</button>
+        <button class="btn" id="btnReconnect" style="display:none;" onclick="reconnectActiveSession()">↻ Reconnect</button>
         <button class="btn" onclick="sendCtrlC()">Ctrl+C</button>
         <button class="btn" onclick="clearActiveScreen()">Clear</button>
         <button class="btn btn-danger" onclick="lockPinNow()">🔒 Lock PIN</button>
@@ -219,13 +240,14 @@
 
         <div class="side-body" id="stab-snippets" style="display:none;">
           <div style="font-size:11px;color:var(--muted);margin-bottom:8px;">Click any command to send directly to the active terminal:</div>
-          <button class="snippet-btn" onclick="sendSnippet('uname -a && uptime && free -h && df -h\n')">Ubuntu System Health<span class="snippet-cmd">uname -a &amp;&amp; uptime &amp;&amp; free -h &amp;&amp; df -h</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('ip -br addr\n')">Linux Network Interfaces<span class="snippet-cmd">ip -br addr</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"\n')">Docker Containers Status<span class="snippet-cmd">docker ps --format table</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('sudo systemctl status libvirtd --no-pager\n')">Check QEMU-KVM (libvirtd)<span class="snippet-cmd">sudo systemctl status libvirtd</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('systeminfo | findstr /B /C:\"OS Name\" /C:\"System Up Time\"\n')">Windows OpenSSH Info<span class="snippet-cmd">systeminfo | findstr OS/Uptime</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('show ip interface brief\n')">Switch Interface Brief<span class="snippet-cmd">show ip interface brief</span></button>
-          <button class="snippet-btn" onclick="sendSnippet('show running-config\n')">Switch Running Config<span class="snippet-cmd">show running-config</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('uname -a && uptime && free -h && df -h\r')">Ubuntu System Health<span class="snippet-cmd">uname -a &amp;&amp; uptime &amp;&amp; free -h &amp;&amp; df -h</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('zpool status && zfs list\r')">ZFS Storage Pools &amp; Datasets<span class="snippet-cmd">zpool status &amp;&amp; zfs list</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('sudo smbstatus -b\r')">Samba Active Connections<span class="snippet-cmd">sudo smbstatus -b</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('ip -br addr\r')">Linux Network Interfaces<span class="snippet-cmd">ip -br addr</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('docker ps --format \"table {{.Names}}\\t{{.Status}}\\t{{.Ports}}\"\r')">Docker Containers Status<span class="snippet-cmd">docker ps --format table</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('sudo systemctl status libvirtd --no-pager\r')">Check QEMU-KVM (libvirtd)<span class="snippet-cmd">sudo systemctl status libvirtd</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('systeminfo | findstr /B /C:\"OS Name\" /C:\"System Up Time\"\r')">Windows OpenSSH Info<span class="snippet-cmd">systeminfo | findstr OS/Uptime</span></button>
+          <button class="snippet-btn" onclick="sendSnippet('show ip interface brief\r')">Switch Interface Brief<span class="snippet-cmd">show ip interface brief</span></button>
         </div>
 
         <div class="side-body" id="stab-sftp" style="display:none;">
@@ -241,19 +263,23 @@
         <div class="term-tabs" id="termTabs"></div>
         <div class="terminal-wrap">
           <div id="emptyState" class="empty-state">
-            <h2 style="margin:0 0 8px;font-size:18px;">Cross-Platform Live SSH Terminal</h2>
+            <h2 style="margin:0 0 8px;font-size:18px;">Cross-Platform Live VT100 SSH Terminal</h2>
             <p style="margin:0 0 14px;font-size:13px;color:var(--muted);line-height:1.5;">
-              Connect from any browser directly to Ubuntu servers, Windows OpenSSH hosts, managed switches, or firewalls — with live PTY streaming, saved encrypted 1-click profiles, and SFTP browsing.
+              Connect directly to Ubuntu servers, Windows OpenSSH hosts, managed switches, or firewalls — powered by our self-hosted VT100 / xterm-256color engine with instant Backspace, Enter, Arrows, Tab-completion, <code>vim</code>/<code>nano</code>/<code>htop</code>, and SFTP.
             </p>
             <div style="display:flex;gap:10px;flex-wrap:wrap;">
               <button class="btn btn-primary" onclick="switchSideTab('connect')">⚡ New SSH Connection</button>
               <button class="btn" onclick="switchSideTab('profiles')">🔑 Saved Profiles</button>
             </div>
           </div>
-          <div id="termScreen" class="term-screen" tabindex="0" style="display:none;"></div>
+          <div id="termStage" class="term-stage" style="display:none;"></div>
+          <div class="term-status-strip" id="termStatusStrip">
+            <span id="termStatusText">PTY Ready · Click terminal to type directly (Enter, Backspace, Tab, Ctrl+C, vim, nano)</span>
+            <span id="termDims">110 × 32</span>
+          </div>
           <div class="term-input-bar" id="termInputBar" style="display:none;">
             <span style="font-family:var(--mono);color:#10b981;font-weight:700;">$</span>
-            <input id="cmdLine" placeholder="Type command & press Enter (or click inside terminal above for live interactive keys like vim / htop / Tab)…" onkeydown="handleCmdLineKey(event)" />
+            <input id="cmdLine" placeholder="Optional quick command bar (press Enter to run) — or click directly inside terminal above for live typing…" onkeydown="handleCmdLineKey(event)" />
             <button class="btn btn-primary" onclick="sendCmdLine()">Send ↵</button>
           </div>
         </div>
@@ -263,7 +289,7 @@
 
   <!-- Strictly 4-Digit Numeric App-Lock PIN Gate (with Anti-Hijack Activation Code) -->
   <div class="pin-overlay" id="pinOverlay">
-    <div class="pin-card" style="max-width:390px">
+    <div class="pin-card">
       <div style="font-size:28px;margin-bottom:6px;" id="pinIcon">🔐</div>
       <div style="font-size:17px;font-weight:700;" id="pinTitle">Enter 4-Digit PIN</div>
       <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="pinSub">Your personal 4-digit numeric PIN protects SSH &amp; infrastructure consoles.</div>
@@ -295,11 +321,10 @@
   <div class="toast" id="toastBox"></div>
 
   <script>
-    const HDRS = { 'Content-Type': 'application/json', 'X-Requested-With': 'NorthstarIT' };
     let profiles = [];
     let sessions = {};
     let activeSid = null;
-    let pinMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'temp_verify' | 'change_new1' | 'change_new2'
+    let pinMode = 'unlock';
     let pinBuffer = '';
     let pinFirstEntry = '';
     let pinTempCurrent = '';
@@ -455,7 +480,10 @@
       }
     });
 
-    function toggleSidebar() { document.getElementById('sshSidebar').classList.toggle('collapsed'); }
+    function toggleSidebar() {
+      document.getElementById('sshSidebar').classList.toggle('collapsed');
+      setTimeout(fitActiveTerminal, 40);
+    }
     function switchSideTab(tab) {
       document.querySelectorAll('.side-tab').forEach(b => b.classList.toggle('active', b.dataset.stab === tab));
       ['profiles', 'connect', 'snippets', 'sftp'].forEach(t => {
@@ -475,29 +503,14 @@
 
     function escHtml(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
-    function ansiToHtml(chunk) {
-      let out = '';
-      let cls = [];
-      const parts = String(chunk || '').split(/(\x1b\[[0-9;?]*[A-Za-z])/g);
-      for (const p of parts) {
-        const m = /^\x1b\[([0-9;?]*)([A-Za-z])$/.exec(p);
-        if (m) {
-          if (m[2] === 'm') {
-            const codes = (m[1] || '0').split(';').map(Number);
-            for (const c of codes) {
-              if (c === 0) cls = [];
-              else if (c === 1) { if (!cls.includes('ansi-bold')) cls.push('ansi-bold'); }
-              else if (c >= 30 && c <= 37) cls = cls.filter(x => !x.startsWith('ansi-3')).concat('ansi-' + c);
-              else if (c >= 90 && c <= 97) cls = cls.filter(x => !x.startsWith('ansi-3')).concat('ansi-' + (c - 60));
-            }
-          }
-          continue;
-        }
-        const clean = p.replace(/\x1b\][^\x07]*\x07/g, '').replace(/\r/g, '');
-        if (!clean) continue;
-        out += cls.length ? `<span class="${cls.join(' ')}">${escHtml(clean)}</span>` : escHtml(clean);
-      }
-      return out;
+    function estimateTermDims() {
+      const stage = document.getElementById('termStage');
+      const w = Math.max(480, stage.clientWidth || (window.innerWidth - 320));
+      const h = Math.max(240, stage.clientHeight || (window.innerHeight - 160));
+      return {
+        cols: Math.max(60, Math.min(220, Math.floor((w - 36) / 8.2))),
+        rows: Math.max(18, Math.min(80, Math.floor((h - 24) / 19.2)))
+      };
     }
 
     function renderProfiles() {
@@ -509,7 +522,7 @@
       box.innerHTML = profiles.map(p => `
         <div class="profile-card" onclick="connectSavedProfile('${escHtml(p.id)}')">
           <div class="profile-title">
-            <span>${escHtml(p.name)}</span>
+            <span>${escHtml(p.name || p.label)}</span>
             <span class="pill ${p.osType === 'windows' ? 'pill-warn' : 'pill-green'}">${escHtml(p.osType || 'linux')}</span>
           </div>
           <div class="profile-meta">${escHtml(p.username)}@${escHtml(p.host)}:${p.port || 22}${p.assetTag ? ' · ' + escHtml(p.assetTag) : ''}</div>
@@ -541,11 +554,12 @@
       if (!p) return;
       toast('Connecting to ' + (p.name || p.label) + '…');
       try {
-        const res = await api('/api/ssh/sessions', 'POST', { profileId: pid, cols: 120, rows: 34 });
+        const dims = estimateTermDims();
+        const res = await api('/api/ssh/sessions', 'POST', { profileId: pid, cols: dims.cols, rows: dims.rows });
         if (!res.sessionId) throw new Error(res.error || 'SSH session did not start.');
         const lbl = res.label || p.name || p.label || `${p.username}@${p.host}`;
         const meta = `${res.username || p.username}@${res.host || p.host}:${res.port || p.port || 22}`;
-        attachSession(res.sessionId, lbl, meta);
+        attachSession(res.sessionId, lbl, meta, { profileId: pid });
       } catch (e) {
         toast('SSH Error: ' + e.message);
       }
@@ -572,58 +586,151 @@
           await loadProfiles();
           toast('Saved profile "' + label + '"');
         }
+        const dims = estimateTermDims();
         const payload = profileId
-          ? { profileId, cols: 120, rows: 34 }
-          : { label, host, port, username, assetTag, authType, password, privateKey, cols: 120, rows: 34 };
+          ? { profileId, cols: dims.cols, rows: dims.rows }
+          : { label, host, port, username, assetTag, authType, password, privateKey, cols: dims.cols, rows: dims.rows };
         const res = await api('/api/ssh/sessions', 'POST', payload);
-        attachSession(res.sessionId, res.label, `${res.username}@${res.host}:${res.port}`);
+        attachSession(res.sessionId, res.label, `${res.username}@${res.host}:${res.port}`, profileId ? { profileId } : { label, host, port, username, assetTag, authType, password, privateKey });
       } catch (e) {
         toast('SSH Connection Failed: ' + e.message);
       }
     }
 
-    function attachSession(sid, label, meta) {
-      const sess = { id: sid, label, meta, html: `<span class="ansi-32">Connected to ${escHtml(label)} (${escHtml(meta)})</span>\n`, alive: true, es: null };
+    // Ordered sequential zero-drop input queue per session (batches ultra-fast typing in 8ms, immediate flush on Enter/Backspace/Ctrl)
+    function enqueueInput(sid, str) {
+      const s = sessions[sid];
+      if (!s || !s.alive || !str) return;
+      s.txBuf += str;
+      const immediate = /[\r\n\x03\x04\x1b\x7f\t]/.test(str);
+      if (s.txInFlight) return;
+      if (immediate) {
+        clearTimeout(s.txTimer);
+        s.txTimer = null;
+        flushTx(sid);
+      } else if (!s.txTimer) {
+        s.txTimer = setTimeout(() => { s.txTimer = null; flushTx(sid); }, 8);
+      }
+    }
+
+    async function flushTx(sid) {
+      const s = sessions[sid];
+      if (!s || !s.alive || s.txInFlight || !s.txBuf) return;
+      s.txInFlight = true;
+      while (s.alive && s.txBuf) {
+        const chunk = s.txBuf;
+        s.txBuf = '';
+        try {
+          await api('/api/ssh/sessions/' + encodeURIComponent(sid) + '/input', 'POST', { data: chunk });
+        } catch (e) {
+          if (String(e.message || '').includes('closed') || String(e.message || '').includes('404')) {
+            s.alive = false;
+            s.term.write('\r\n\x1b[31m[Connection lost — click Reconnect]\x1b[0m\r\n');
+            renderTabs();
+          }
+          break;
+        }
+      }
+      s.txInFlight = false;
+    }
+
+    function sendResize(sid, cols, rows) {
+      const s = sessions[sid];
+      if (!s || !s.alive) return;
+      document.getElementById('termDims').textContent = `${cols} × ${rows}`;
+      api('/api/ssh/sessions/' + encodeURIComponent(sid) + '/resize', 'POST', { cols, rows }).catch(() => {});
+    }
+
+    function attachSession(sid, label, meta, reconnectMeta) {
+      const stage = document.getElementById('termStage');
+      const mountEl = document.createElement('div');
+      mountEl.id = 'vt-mount-' + sid;
+      stage.appendChild(mountEl);
+
+      const dims = estimateTermDims();
+      const term = new window.VT100Terminal({
+        cols: dims.cols,
+        rows: dims.rows,
+        onData: (chunk) => enqueueInput(sid, chunk),
+        onResize: (c, r) => sendResize(sid, c, r),
+        onTitle: (t) => {
+          if (sessions[sid] && t) {
+            document.getElementById('termStatusText').textContent = `${meta} — ${t}`;
+          }
+        }
+      });
+
+      const sess = {
+        id: sid, label, meta, reconnectMeta: reconnectMeta || null,
+        alive: true, es: null, term, mountEl, txBuf: '', txInFlight: false, txTimer: null
+      };
       sessions[sid] = sess;
+      activeSid = sid;
+      renderTabs();
+      term.mount(mountEl);
+      term.write(`\x1b[32mConnected to ${label} (${meta})\x1b[0m\r\n`);
+
       const es = new EventSource('/api/ssh/sessions/' + encodeURIComponent(sid) + '/stream');
       sess.es = es;
       es.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'data') {
-            if (msg.text && msg.text.includes('\x1b[2J')) sess.html = '';
-            sess.html += ansiToHtml(msg.text);
-            if (sess.html.length > 250000) sess.html = sess.html.slice(-180000);
-            if (activeSid === sid) paintActiveScreen();
+          if (msg.type === 'data' && msg.text) {
+            sess.term.write(msg.text);
           } else if (msg.type === 'closed') {
             sess.alive = false;
-            sess.html += '\n<span class="ansi-31">[SSH session closed]</span>\n';
+            sess.term.write('\r\n\x1b[31m[SSH session closed]\x1b[0m\r\n');
             es.close();
             renderTabs();
-            if (activeSid === sid) paintActiveScreen();
           }
         } catch (_) {}
       };
       es.onerror = () => {
         if (!sess.alive) return;
-        sess.alive = false;
-        es.close();
-        renderTabs();
+        if (es.readyState === EventSource.CLOSED) {
+          sess.alive = false;
+          sess.term.write('\r\n\x1b[31m[SSH stream disconnected — click ↻ Reconnect]\x1b[0m\r\n');
+          renderTabs();
+        }
       };
-      activeSid = sid;
-      renderTabs();
-      paintActiveScreen();
-      document.getElementById('termScreen').focus();
+
+      setTimeout(() => {
+        term.fit();
+        term.focus();
+      }, 30);
     }
+
+    function fitActiveTerminal() {
+      const s = sessions[activeSid];
+      if (s && s.term) {
+        const d = s.term.fit();
+        document.getElementById('termDims').textContent = `${d.cols} × ${d.rows}`;
+      }
+    }
+    window.addEventListener('resize', () => {
+      clearTimeout(window._vtResizeT);
+      window._vtResizeT = setTimeout(fitActiveTerminal, 80);
+    });
 
     function renderTabs() {
       const box = document.getElementById('termTabs');
       const ids = Object.keys(sessions);
-      document.getElementById('emptyState').style.display = ids.length ? 'none' : 'block';
-      document.getElementById('termScreen').style.display = ids.length ? 'block' : 'none';
-      document.getElementById('termInputBar').style.display = ids.length ? 'flex' : 'none';
+      const hasAny = ids.length > 0;
+      document.getElementById('emptyState').style.display = hasAny ? 'none' : 'block';
+      document.getElementById('termStage').style.display = hasAny ? 'block' : 'none';
+      document.getElementById('termStatusStrip').style.display = hasAny ? 'flex' : 'none';
+      document.getElementById('termInputBar').style.display = hasAny ? 'flex' : 'none';
+      const activeSess = sessions[activeSid];
+      document.getElementById('btnReconnect').style.display = (activeSess && !activeSess.alive && activeSess.reconnectMeta) ? 'inline-flex' : 'none';
+      if (activeSess) {
+        document.getElementById('termStatusText').textContent = activeSess.alive
+          ? `LIVE PTY · ${activeSess.meta} · Click terminal to type (Enter, Backspace, Tab, Arrows, vim/nano)`
+          : `DISCONNECTED · ${activeSess.meta} · Click ↻ Reconnect`;
+      }
+
       box.innerHTML = ids.map(id => {
         const s = sessions[id];
+        if (s.mountEl) s.mountEl.classList.toggle('active', id === activeSid);
         return `<div class="term-tab ${id === activeSid ? 'active' : ''}" onclick="selectTab('${id}')">
           <span class="dot ${s.alive ? 'live' : 'err'}"></span>
           <span>${escHtml(s.label)}</span>
@@ -632,41 +739,60 @@
       }).join('');
     }
 
-    function selectTab(sid) { activeSid = sid; renderTabs(); paintActiveScreen(); }
-    function paintActiveScreen() {
-      const sc = document.getElementById('termScreen');
+    function selectTab(sid) {
+      activeSid = sid;
+      renderTabs();
+      const s = sessions[sid];
+      if (s && s.term) {
+        s.term.fit();
+        s.term.focus();
+      }
+    }
+
+    async function reconnectActiveSession() {
       const s = sessions[activeSid];
-      if (!s) return;
-      sc.innerHTML = s.html;
-      sc.scrollTop = sc.scrollHeight;
+      if (!s || !s.reconnectMeta) return;
+      const meta = s.reconnectMeta;
+      await closeTab(s.id);
+      if (meta.profileId) return connectSavedProfile(meta.profileId);
+      try {
+        const dims = estimateTermDims();
+        const res = await api('/api/ssh/sessions', 'POST', { ...meta, cols: dims.cols, rows: dims.rows });
+        attachSession(res.sessionId, res.label, `${res.username}@${res.host}:${res.port}`, meta);
+      } catch (e) {
+        toast('Reconnect failed: ' + e.message);
+      }
     }
 
     async function closeTab(sid) {
       const s = sessions[sid];
       if (s && s.es) try { s.es.close(); } catch (_) {}
+      if (s && s.mountEl) try { s.mountEl.remove(); } catch (_) {}
       try { await api('/api/ssh/sessions/' + encodeURIComponent(sid) + '/close', 'POST', {}); } catch (_) {}
       delete sessions[sid];
       const rem = Object.keys(sessions);
       activeSid = rem.length ? rem[rem.length - 1] : null;
       renderTabs();
-      if (activeSid) paintActiveScreen();
+      if (activeSid && sessions[activeSid]?.term) sessions[activeSid].term.focus();
     }
 
-    async function sendRaw(str) {
+    function sendRaw(str) {
       if (!activeSid || !sessions[activeSid] || !sessions[activeSid].alive) return;
-      try { await api('/api/ssh/sessions/' + encodeURIComponent(activeSid) + '/input', 'POST', { data: str }); } catch (_) {}
+      enqueueInput(activeSid, str);
     }
 
-    function sendCtrlC() { sendRaw('\x03'); }
+    function sendCtrlC() { sendRaw('\x03'); sessions[activeSid]?.term?.focus(); }
     function clearActiveScreen() {
-      if (!activeSid || !sessions[activeSid]) return;
-      sessions[activeSid].html = '';
-      paintActiveScreen();
+      const s = sessions[activeSid];
+      if (!s) return;
+      s.term.clear();
       sendRaw('\x0c');
+      s.term.focus();
     }
     function sendSnippet(cmd) {
       if (!activeSid) return toast('Open an SSH session first.');
       sendRaw(cmd);
+      sessions[activeSid]?.term?.focus();
     }
     function sendCmdLine() {
       const inp = document.getElementById('cmdLine');
@@ -675,19 +801,6 @@
       sendRaw(v + '\r');
     }
     function handleCmdLineKey(e) { if (e.key === 'Enter') { e.preventDefault(); sendCmdLine(); } }
-
-    // Interactive PTY keystrokes when terminal pane has focus
-    document.getElementById('termScreen').addEventListener('keydown', (e) => {
-      if (!activeSid) return;
-      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'c') return;
-      if (e.ctrlKey && e.key.length === 1) {
-        const code = e.key.toUpperCase().charCodeAt(0) - 64;
-        if (code >= 1 && code <= 26) { e.preventDefault(); sendRaw(String.fromCharCode(code)); return; }
-      }
-      const map = { Enter: '\r', Backspace: '\x7f', Tab: '\t', Escape: '\x1b', ArrowUp: '\x1b[A', ArrowDown: '\x1b[B', ArrowRight: '\x1b[C', ArrowLeft: '\x1b[D' };
-      if (map[e.key]) { e.preventDefault(); sendRaw(map[e.key]); return; }
-      if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); sendRaw(e.key); }
-    });
 
     async function loadSftp(customPath) {
       if (!activeSid) return toast('Connect an SSH session first.');

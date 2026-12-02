@@ -182,6 +182,28 @@ services:
     profiles:
       - remotedesk
 
+  # Optional Profile: Official Unmodified ONLYOFFICE Document Server (JWT Secured, LAN Enabled)
+  onlyoffice:
+    image: onlyoffice/documentserver:latest
+    restart: unless-stopped
+    ports:
+      - "${ONLYOFFICE_PORT:-8086}:80"
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: "${ONLYOFFICE_JWT_SECRET:-northstar-onlyoffice-jwt-secret}"
+      JWT_HEADER: "Authorization"
+      JWT_IN_BODY: "true"
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      ALLOW_META_IP_ADDRESS: "true"
+    volumes:
+      - ./onlyoffice-data/logs:/var/log/onlyoffice
+      - ./onlyoffice-data/data:/var/www/onlyoffice/Data
+      - ./onlyoffice-data/lib:/var/lib/onlyoffice
+      - ./onlyoffice-data/db:/var/lib/postgresql
+    networks: [internal]
+    profiles:
+      - onlyoffice
+
 networks:
   internal:
     driver: bridge
