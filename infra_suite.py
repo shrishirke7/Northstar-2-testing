@@ -49,9 +49,68 @@ except Exception:  # pragma: no cover
 
 INFRA_MODULE_IDS = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
 PIN_PROTECTED_MODULES = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
+ALL_LOCKABLE_MODULES = (
+    "overview", "assets", "data_center", "surveillance", "tickets", "messages", "tasks",
+    "ad", "printers", "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster",
+    "visitors", "gatepass", "maintenance", "ageing", "parts", "users", "departments",
+    "factories", "software", "firmware", "credentials", "network", "networkmap",
+    "snmp", "notifications", "reports", "valuation", "billing", "backups", "settings",
+)
+_PIN_MODULE_ALIASES = {
+    "dashboard": "overview",
+    "datacenter": "data_center",
+    "monitoring": "network",
+    "ticketing": "tickets",
+}
 _PIN_RE = re.compile(r"^\d{4}$")
+_ACT_CODE_RE = re.compile(r"^\d{6}$")
 _MAC_RE = re.compile(r"^[0-9a-fA-F]{2}([:\-][0-9a-fA-F]{2}){5}$")
 _SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\- ]{0,79}$")
+
+
+def _norm_pin_module(name):
+    raw = str(name or "").strip().lower()
+    return _PIN_MODULE_ALIASES.get(raw, raw)
+
+
+def _default_pin_policy():
+    return {
+        "lockedModules": list(PIN_PROTECTED_MODULES),
+        "readOnlyMode": "all",          # "all" | "write_only" | "block_readonly"
+        "antiHijackMode": "all_users",  # "all_users" | "admins_only" | "off"
+        "autoLockMinutes": 30,
+        "codeTtlMinutes": 15,
+        "updatedAt": "",
+        "updatedBy": "",
+    }
+
+
+def _normalize_pin_policy(raw):
+    d = _default_pin_policy()
+    if not isinstance(raw, dict):
+        return d
+    if isinstance(raw.get("lockedModules"), list):
+        seen = []
+        for m in raw["lockedModules"]:
+            nm = _norm_pin_module(m)
+            if nm in ALL_LOCKABLE_MODULES and nm not in seen:
+                seen.append(nm)
+        d["lockedModules"] = seen
+    rm = str(raw.get("readOnlyMode") or "all").strip().lower()
+    d["readOnlyMode"] = rm if rm in ("all", "write_only", "block_readonly") else "all"
+    ah = str(raw.get("antiHijackMode") or "all_users").strip().lower()
+    d["antiHijackMode"] = ah if ah in ("all_users", "admins_only", "off") else "all_users"
+    try:
+        d["autoLockMinutes"] = max(5, min(240, int(raw.get("autoLockMinutes") or 30)))
+    except Exception:
+        d["autoLockMinutes"] = 30
+    try:
+        d["codeTtlMinutes"] = max(5, min(120, int(raw.get("codeTtlMinutes") or 15)))
+    except Exception:
+        d["codeTtlMinutes"] = 15
+    d["updatedAt"] = str(raw.get("updatedAt") or "")
+    d["updatedBy"] = str(raw.get("updatedBy") or "")
+    return d
 
 # Active in-memory 4-digit PIN unlock cache: (sid, ukey) -> unlocked_until epoch
 _INFRA_PIN_LOCK = threading.Lock()
@@ -520,6 +579,7 @@ def register_infra_routes(app, deps):
     app_secret = str(deps["app_secret"])
     app_dir = Path(deps["app_dir"])
     setup_complete_fn = deps["setup_complete"]
+    module_perms_fn = deps.get("module_permissions_for")
 
     pxe_dir = upload_dir / "pxe_images"
     try:
@@ -534,46 +594,159 @@ def register_infra_routes(app, deps):
     def _current_sid():
         return str(session.get("sid") or session.get("username") or _current_user_key() or "anon")
 
+    def _get_pin_policy(conn):
+        raw = _get_state_doc(conn, "infra_pin_policy", None)
+        return _normalize_pin_policy(raw)
+
+    def _user_grant_for_module(profile, mod_id):
+        if session.get("is_admin") or (isinstance(profile, dict) and profile.get("role") == "Administrator"):
+            return "write"
+        if not isinstance(profile, dict):
+            return "none"
+        canon = _norm_pin_module(mod_id)
+        perm_key = "network" if canon == "networkmap" else canon
+        if callable(module_perms_fn):
+            perms = module_perms_fn(profile)
+            if perm_key in perms:
+                return perms[perm_key]
+        if canon in ("messages", "settings"):
+            return "read" if profile.get("role") == "Viewer" else "write"
+        if canon == "backups":
+            return "none"
+        return "read" if profile.get("role") == "Viewer" else "write"
+
+    def _has_any_enrolled_admin(conn, doc):
+        by_u = doc.get("byUser") or {}
+        users = _get_state_doc(conn, "manual_users", [])
+        admin_keys = {
+            _ukey(u.get("username") or u.get("id") or "")
+            for u in users
+            if isinstance(u, dict) and u.get("enabled", True) and u.get("role") == "Administrator"
+        }
+        return any(bool((by_u.get(ak) or {}).get("pinHash")) for ak in admin_keys if ak)
+
+    def _needs_activation_code(conn, doc, policy, ukey, profile):
+        u_cfg = (doc.get("byUser") or {}).get(ukey) or {}
+        if u_cfg.get("pinHash"):
+            return False, False  # already enrolled
+        mode = policy.get("antiHijackMode") or "all_users"
+        if mode == "off":
+            return False, False
+        is_adm = bool(session.get("is_admin") or (isinstance(profile, dict) and profile.get("role") == "Administrator"))
+        any_adm_pin = _has_any_enrolled_admin(conn, doc)
+        if not any_adm_pin and is_adm:
+            # First-ever Administrator bootstrap: allow creating initial 4-digit PIN once!
+            return False, True
+        if mode == "all_users":
+            return True, False
+        if mode == "admins_only":
+            return is_adm, False
+        return False, False
+
+    def _emit_pin_security_alert(conn, title, body, level="critical", event_slug="alert"):
+        try:
+            record_notification(conn, {
+                "eventKey": f"pin-sec:{event_slug}:{uuid.uuid4().hex[:8]}",
+                "kind": "pin_security",
+                "level": level,
+                "title": title[:160],
+                "body": body[:320],
+                "targetView": "settings",
+                "createdAt": _now_iso(),
+            })
+        except Exception:
+            pass
+
     def _is_pin_unlocked(conn, ukey, sid):
         doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
-        u_cfg = (doc.get("byUser") or {}).get(ukey)
-        if not u_cfg or not u_cfg.get("pinHash"):
-            return True, False, u_cfg or {}
+        u_cfg = (doc.get("byUser") or {}).get(ukey) or {}
+        if not u_cfg.get("pinHash"):
+            return False, False, u_cfg, doc
+        if u_cfg.get("mustChangePin"):
+            return False, True, u_cfg, doc
         now_ts = time.time()
         with _INFRA_PIN_LOCK:
             exp = float(_INFRA_PIN_SESSIONS.get((sid, ukey), 0) or 0)
             if exp > now_ts:
-                return True, True, u_cfg
-        return False, True, u_cfg
+                return True, True, u_cfg, doc
+        return False, True, u_cfg, doc
 
-    def _require_pin_unlocked(conn, module_name=""):
+    def _require_pin_unlocked(conn, module_name="", write=False, force_always=False):
         ukey = _current_user_key()
         sid = _current_sid()
-        unlocked, configured, u_cfg = _is_pin_unlocked(conn, ukey, sid)
+        profile = session.get("profile") or {}
+        policy = _get_pin_policy(conn)
+        canon = _norm_pin_module(module_name)
+        if not force_always:
+            locked_mods = policy.get("lockedModules") or []
+            if canon and canon not in locked_mods:
+                return None
+            grant = _user_grant_for_module(profile, canon) if canon else "write"
+            if grant == "read" and not write:
+                ro_mode = policy.get("readOnlyMode") or "all"
+                if ro_mode == "write_only":
+                    return None
+                if ro_mode == "block_readonly":
+                    return jsonify(
+                        error="Read-only users cannot access PIN-locked modules under current Administrator security policy.",
+                        code="pin_readonly_blocked",
+                        module=canon,
+                    ), 403
+
+        unlocked, configured, u_cfg, doc = _is_pin_unlocked(conn, ukey, sid)
         if not configured:
+            act_req, bootstrap = _needs_activation_code(conn, doc, policy, ukey, profile)
             return jsonify(
-                error="Set up your personal 4-digit numeric PIN before accessing infrastructure modules.",
+                error=(
+                    "Admin 1-Time 6-Digit Activation Code required before creating your 4-digit PIN (Anti-Hijack protection active)."
+                    if act_req
+                    else "Set up your personal 4-digit numeric PIN before accessing this module."
+                ),
                 code="infra_pin_required",
                 hasPin=False,
                 pinSetupRequired=True,
                 pinRequired=True,
-                module=module_name,
+                activationRequired=act_req,
+                bootstrapAdmin=bootstrap,
+                module=canon,
             ), 423
-        locked_mods = u_cfg.get("lockedModules")
-        if module_name and isinstance(locked_mods, list) and locked_mods and module_name not in locked_mods:
-            return None
+        if u_cfg.get("mustChangePin"):
+            return jsonify(
+                error="Enter your temporary 4-digit PIN and change it to your own private 4-digit PIN.",
+                code="infra_pin_required",
+                hasPin=True,
+                mustChangePin=True,
+                pinRequired=True,
+                module=canon,
+            ), 423
         if not unlocked:
             return jsonify(
                 error="4-digit App-Lock PIN required to access this module.",
                 code="infra_pin_required",
                 hasPin=True,
                 pinRequired=True,
-                module=module_name,
+                module=canon,
             ), 423
         return None
 
+    def _effective_locked_modules_for_user(policy, profile):
+        locked = list(policy.get("lockedModules") or [])
+        ro_mode = policy.get("readOnlyMode") or "all"
+        eff_lock = []
+        blocked_ro = []
+        for m in locked:
+            g = _user_grant_for_module(profile, m)
+            if g == "read":
+                if ro_mode == "write_only":
+                    continue
+                if ro_mode == "block_readonly":
+                    blocked_ro.append(m)
+                    continue
+            eff_lock.append(m)
+        return eff_lock, blocked_ro
+
     # =========================================================================
-    # 0. PER-USER 4-DIGIT NUMERIC INFRASTRUCTURE APP-LOCK PIN
+    # 0. PER-USER 4-DIGIT NUMERIC APP-LOCK PIN, MODULE POLICY & ANTI-HIJACK
     # =========================================================================
 
     @app.get("/api/infra/pin/status")
@@ -581,21 +754,211 @@ def register_infra_routes(app, deps):
     def infra_pin_status():
         ukey = _current_user_key()
         sid = _current_sid()
+        profile = session.get("profile") or {}
         with db_fn() as conn:
-            unlocked, configured, u_cfg = _is_pin_unlocked(conn, ukey, sid)
+            unlocked, configured, u_cfg, doc = _is_pin_unlocked(conn, ukey, sid)
+            policy = _get_pin_policy(conn)
+            act_req, bootstrap = _needs_activation_code(conn, doc, policy, ukey, profile)
         locked_until = float(u_cfg.get("lockedUntil") or 0)
         cooldown = max(0, int(locked_until - time.time()))
+        eff_lock, blocked_ro = _effective_locked_modules_for_user(policy, profile)
+        has_pending_code = bool(u_cfg.get("activationCodeHash")) and float(u_cfg.get("activationCodeExpiresAt") or 0) > time.time()
         return jsonify(
             ok=True,
             hasPin=configured,
             configured=configured,
             unlocked=unlocked if configured else False,
-            autoLockMinutes=int(u_cfg.get("autoLockMinutes") or 30),
-            lockedModules=list(u_cfg.get("lockedModules") or PIN_PROTECTED_MODULES),
+            mustChangePin=bool(u_cfg.get("mustChangePin")),
+            activationRequired=act_req,
+            bootstrapAdmin=bootstrap,
+            hasPendingActivationCode=has_pending_code,
+            autoLockMinutes=int(policy.get("autoLockMinutes") or u_cfg.get("autoLockMinutes") or 30),
+            lockedModules=policy.get("lockedModules") or [],
+            effectiveLockedModules=eff_lock,
+            blockedReadOnlyModules=blocked_ro,
+            readOnlyMode=policy.get("readOnlyMode") or "all",
+            antiHijackMode=policy.get("antiHijackMode") or "all_users",
             failedAttempts=int(u_cfg.get("failedAttempts") or 0),
             cooldownSeconds=cooldown,
             username=ukey,
         )
+
+    @app.get("/api/infra/pin/policy")
+    @signed_in
+    def infra_pin_get_policy():
+        profile = session.get("profile") or {}
+        with db_fn() as conn:
+            policy = _get_pin_policy(conn)
+        eff_lock, blocked_ro = _effective_locked_modules_for_user(policy, profile)
+        return jsonify(
+            ok=True,
+            policy=policy,
+            allModules=list(ALL_LOCKABLE_MODULES),
+            effectiveLockedModules=eff_lock,
+            blockedReadOnlyModules=blocked_ro,
+        )
+
+    @app.put("/api/infra/pin/policy")
+    @admin_required
+    def infra_pin_save_policy():
+        body = request.get_json(silent=True) or {}
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "settings", write=True, force_always=True)
+            if guard:
+                return guard
+            cur = _get_pin_policy(conn)
+            merged = dict(cur)
+            if "lockedModules" in body and isinstance(body["lockedModules"], list):
+                merged["lockedModules"] = body["lockedModules"]
+            if "readOnlyMode" in body:
+                merged["readOnlyMode"] = body["readOnlyMode"]
+            if "antiHijackMode" in body:
+                merged["antiHijackMode"] = body["antiHijackMode"]
+            if "autoLockMinutes" in body:
+                merged["autoLockMinutes"] = body["autoLockMinutes"]
+            if "codeTtlMinutes" in body:
+                merged["codeTtlMinutes"] = body["codeTtlMinutes"]
+            norm = _normalize_pin_policy(merged)
+            norm["updatedAt"] = _now_iso()
+            norm["updatedBy"] = _current_user_key()
+            _save_state_doc(conn, "infra_pin_policy", norm)
+        return jsonify(ok=True, policy=norm)
+
+    @app.get("/api/infra/pin/users")
+    @admin_required
+    def infra_pin_list_users():
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "settings", write=True, force_always=True)
+            if guard:
+                return guard
+            users = _get_state_doc(conn, "manual_users", [])
+            doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
+            policy = _get_pin_policy(conn)
+            by_u = doc.get("byUser") or {}
+            now_ts = time.time()
+            rows = []
+            for u in users:
+                if not isinstance(u, dict) or not u.get("username"):
+                    continue
+                uk = _ukey(u["username"])
+                uc = by_u.get(uk) or {}
+                has_pin = bool(uc.get("pinHash"))
+                must_chg = bool(uc.get("mustChangePin"))
+                code_exp = float(uc.get("activationCodeExpiresAt") or 0)
+                code_active = bool(uc.get("activationCodeHash")) and code_exp > now_ts
+                if has_pin and must_chg:
+                    st = "temp_pin"
+                elif has_pin:
+                    st = "active"
+                elif code_active:
+                    st = "code_pending"
+                else:
+                    st = "unenrolled_blocked" if (policy.get("antiHijackMode") != "off") else "unenrolled_open"
+                rows.append({
+                    "username": u["username"],
+                    "name": u.get("name") or u["username"],
+                    "role": u.get("role") or "User",
+                    "dept": u.get("dept") or u.get("department") or "",
+                    "enabled": u.get("enabled", True) is not False,
+                    "status": st,
+                    "hasPin": has_pin,
+                    "mustChangePin": must_chg,
+                    "codeExpiresInSec": max(0, int(code_exp - now_ts)) if code_active else 0,
+                    "failedAttempts": int(uc.get("failedAttempts") or 0),
+                    "updatedAt": uc.get("updatedAt") or "",
+                })
+        return jsonify(ok=True, users=rows, antiHijackMode=policy.get("antiHijackMode"))
+
+    @app.post("/api/infra/pin/issue-code")
+    @admin_required
+    def infra_pin_issue_code():
+        body = request.get_json(silent=True) or {}
+        target = _ukey(body.get("username") or "")
+        if not target:
+            return jsonify(error="Target username is required."), 400
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "settings", write=True, force_always=True)
+            if guard:
+                return guard
+            users = _get_state_doc(conn, "manual_users", [])
+            t_user = next((u for u in users if isinstance(u, dict) and _ukey(u.get("username")) == target), None)
+            if not t_user:
+                return jsonify(error=f"User '{target}' not found."), 404
+            policy = _get_pin_policy(conn)
+            ttl_min = max(5, min(120, int(body.get("ttlMinutes") or policy.get("codeTtlMinutes") or 15)))
+            code_plain = f"{secrets.randbelow(1000000):06d}"
+            code_salt = base64.b64encode(os.urandom(16)).decode("ascii")
+            code_hash = _hash_pin(code_plain, code_salt)
+            exp_ts = time.time() + ttl_min * 60
+            doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
+            by_u = dict(doc.get("byUser") or {})
+            uc = dict(by_u.get(target) or {})
+            uc["activationCodeHash"] = code_hash
+            uc["activationCodeSalt"] = code_salt
+            uc["activationCodeExpiresAt"] = exp_ts
+            uc["activationCodeAttempts"] = 0
+            uc["activationIssuedBy"] = _current_user_key()
+            uc["activationIssuedAt"] = _now_iso()
+            by_u[target] = uc
+            doc["byUser"] = by_u
+            _save_state_doc(conn, "infra_pin_configs", doc)
+            _emit_pin_security_alert(
+                conn,
+                f"PIN Activation Code Issued for {t_user.get('username')}",
+                f"Admin {_current_user_key()} issued a single-use 6-digit PIN enrollment code (valid {ttl_min} min) for {t_user.get('name') or target}.",
+                level="info",
+                event_slug=f"issue-{target}",
+            )
+        return jsonify(ok=True, username=t_user["username"], activationCode=code_plain, expiresInMinutes=ttl_min)
+
+    @app.post("/api/infra/pin/set-temp-pin")
+    @admin_required
+    def infra_pin_set_temp_pin():
+        body = request.get_json(silent=True) or {}
+        target = _ukey(body.get("username") or "")
+        temp_pin = str(body.get("tempPin") or body.get("pin") or "").strip()
+        if not target:
+            return jsonify(error="Target username is required."), 400
+        if not _PIN_RE.fullmatch(temp_pin):
+            return jsonify(error="Temporary PIN must be strictly 4 numeric digits (0–9)."), 400
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "settings", write=True, force_always=True)
+            if guard:
+                return guard
+            users = _get_state_doc(conn, "manual_users", [])
+            t_user = next((u for u in users if isinstance(u, dict) and _ukey(u.get("username")) == target), None)
+            if not t_user:
+                return jsonify(error=f"User '{target}' not found."), 404
+            policy = _get_pin_policy(conn)
+            salt_b64 = base64.b64encode(os.urandom(16)).decode("ascii")
+            doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
+            by_u = dict(doc.get("byUser") or {})
+            by_u[target] = {
+                "pinHash": _hash_pin(temp_pin, salt_b64),
+                "salt": salt_b64,
+                "mustChangePin": True,
+                "autoLockMinutes": int(policy.get("autoLockMinutes") or 30),
+                "failedAttempts": 0,
+                "lockedUntil": 0,
+                "activationCodeHash": "",
+                "activationCodeSalt": "",
+                "activationCodeExpiresAt": 0,
+                "provisionedBy": _current_user_key(),
+                "updatedAt": _now_iso(),
+            }
+            doc["byUser"] = by_u
+            _save_state_doc(conn, "infra_pin_configs", doc)
+            _emit_pin_security_alert(
+                conn,
+                f"Temporary 4-Digit PIN Assigned: {t_user.get('username')}",
+                f"Admin {_current_user_key()} set a temporary 4-digit PIN (forced change on first unlock) for {t_user.get('name') or target}.",
+                level="info",
+                event_slug=f"temppin-{target}",
+            )
+        with _INFRA_PIN_LOCK:
+            for k in [k for k in _INFRA_PIN_SESSIONS if k[1] == target]:
+                _INFRA_PIN_SESSIONS.pop(k, None)
+        return jsonify(ok=True, username=t_user["username"], mustChangePin=True)
 
     @app.post("/api/infra/pin/setup")
     @signed_in
@@ -604,11 +967,7 @@ def register_infra_routes(app, deps):
         pin = str(body.get("pin") or "").strip()
         confirm = str(body.get("confirmPin") or body.get("confirm") or pin).strip()
         current_pin = str(body.get("currentPin") or "").strip()
-        auto_lock = max(5, min(180, int(body.get("autoLockMinutes") or 30)))
-        mods = body.get("lockedModules")
-        if not isinstance(mods, list) or not mods:
-            mods = list(PIN_PROTECTED_MODULES)
-        mods = [m for m in mods if m in PIN_PROTECTED_MODULES] or list(PIN_PROTECTED_MODULES)
+        act_code = re.sub(r"[\s-]+", "", str(body.get("activationCode") or "")).strip()
 
         if not _PIN_RE.fullmatch(pin):
             return jsonify(error="PIN must be strictly 4 numeric digits (0–9). No letters or passphrases."), 400
@@ -617,34 +976,105 @@ def register_infra_routes(app, deps):
 
         ukey = _current_user_key()
         sid = _current_sid()
+        profile = session.get("profile") or {}
+        client_ip = str(request.headers.get("X-Real-IP") or request.remote_addr or "unknown")
         with db_fn() as conn:
             doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
+            policy = _get_pin_policy(conn)
+            auto_lock = max(5, min(240, int(body.get("autoLockMinutes") or policy.get("autoLockMinutes") or 30)))
             by_u = dict(doc.get("byUser") or {})
-            existing = by_u.get(ukey) or {}
+            existing = dict(by_u.get(ukey) or {})
+
             if existing.get("pinHash"):
-                # Require current 4-digit PIN or already unlocked session to change PIN
-                unlocked, _, _ = _is_pin_unlocked(conn, ukey, sid)
-                if not unlocked:
-                    if not _PIN_RE.fullmatch(current_pin) or not hmac.compare_digest(
-                        _hash_pin(current_pin, existing.get("salt") or ""),
-                        str(existing.get("pinHash") or ""),
-                    ):
-                        return jsonify(error="Enter your current 4-digit PIN before changing it."), 401
+                # ALWAYS verify existing 4-digit PIN before changing (even if browser tab is unlocked!)
+                if not _PIN_RE.fullmatch(current_pin) or not hmac.compare_digest(
+                    _hash_pin(current_pin, existing.get("salt") or ""),
+                    str(existing.get("pinHash") or ""),
+                ):
+                    return jsonify(error="Enter your current 4-digit PIN before changing it."), 401
+                if existing.get("mustChangePin") and pin == current_pin:
+                    return jsonify(error="Choose a new private 4-digit PIN different from your temporary PIN."), 400
+            else:
+                act_req, _ = _needs_activation_code(conn, doc, policy, ukey, profile)
+                if act_req:
+                    now_ts = time.time()
+                    exp_ts = float(existing.get("activationCodeExpiresAt") or 0)
+                    stored_h = str(existing.get("activationCodeHash") or "")
+                    stored_s = str(existing.get("activationCodeSalt") or "")
+                    if not act_code:
+                        _emit_pin_security_alert(
+                            conn,
+                            f"Blocked Self-PIN Setup Attempt: {ukey}",
+                            f"Unenrolled account '{ukey}' attempted to create a 4-digit PIN without an Admin Activation Code from IP {client_ip}.",
+                            level="critical",
+                            event_slug=f"hijack-{ukey}",
+                        )
+                        return jsonify(
+                            error="Admin 1-Time 6-Digit Activation Code is required to enroll your first PIN. Contact an Administrator.",
+                            code="activation_code_required",
+                            activationRequired=True,
+                        ), 403
+                    if not stored_h or exp_ts <= now_ts:
+                        _emit_pin_security_alert(
+                            conn,
+                            f"Blocked PIN Setup (No/Expired Code): {ukey}",
+                            f"Account '{ukey}' submitted an activation code from IP {client_ip}, but no active code was issued or it expired.",
+                            level="critical",
+                            event_slug=f"hijack-exp-{ukey}",
+                        )
+                        return jsonify(
+                            error="No active Activation Code found (or code expired). Ask an Administrator to issue a fresh 6-digit code.",
+                            code="invalid_activation_code",
+                            activationRequired=True,
+                        ), 403
+                    if not _ACT_CODE_RE.fullmatch(act_code) or not hmac.compare_digest(_hash_pin(act_code, stored_s), stored_h):
+                        tries = int(existing.get("activationCodeAttempts") or 0) + 1
+                        existing["activationCodeAttempts"] = tries
+                        if tries >= 5:
+                            existing["activationCodeHash"] = ""
+                            existing["activationCodeExpiresAt"] = 0
+                        by_u[ukey] = existing
+                        doc["byUser"] = by_u
+                        _save_state_doc(conn, "infra_pin_configs", doc)
+                        _emit_pin_security_alert(
+                            conn,
+                            f"Wrong PIN Activation Code Attempt ({tries}/5): {ukey}",
+                            f"Invalid 6-digit PIN Activation Code submitted for '{ukey}' from IP {client_ip}."
+                            + (" Code invalidated after 5 failed tries!" if tries >= 5 else ""),
+                            level="critical",
+                            event_slug=f"hijack-bad-{ukey}",
+                        )
+                        return jsonify(
+                            error="Invalid 6-digit Activation Code." + (" Code burned after 5 failed tries." if tries >= 5 else ""),
+                            code="invalid_activation_code",
+                            activationRequired=True,
+                        ), 403
+
             salt_b64 = base64.b64encode(os.urandom(16)).decode("ascii")
             by_u[ukey] = {
                 "pinHash": _hash_pin(pin, salt_b64),
                 "salt": salt_b64,
+                "mustChangePin": False,
                 "autoLockMinutes": auto_lock,
-                "lockedModules": mods,
                 "failedAttempts": 0,
                 "lockedUntil": 0,
+                "activationCodeHash": "",
+                "activationCodeSalt": "",
+                "activationCodeExpiresAt": 0,
                 "updatedAt": _now_iso(),
             }
             doc["byUser"] = by_u
             _save_state_doc(conn, "infra_pin_configs", doc)
+            _emit_pin_security_alert(
+                conn,
+                f"4-Digit PIN Enrolled / Updated: {ukey}",
+                f"User '{ukey}' enrolled or updated their 4-digit App-Lock PIN from IP {client_ip}.",
+                level="info",
+                event_slug=f"enrolled-{ukey}",
+            )
         with _INFRA_PIN_LOCK:
             _INFRA_PIN_SESSIONS[(sid, ukey)] = time.time() + auto_lock * 60
-        return jsonify(ok=True, configured=True, unlocked=True, autoLockMinutes=auto_lock, lockedModules=mods)
+        return jsonify(ok=True, hasPin=True, configured=True, unlocked=True, mustChangePin=False, autoLockMinutes=auto_lock, lockedModules=policy.get("lockedModules") or [])
 
     @app.post("/api/infra/pin/unlock")
     @signed_in
@@ -655,8 +1085,10 @@ def register_infra_routes(app, deps):
             return jsonify(error="Enter a valid 4-digit numeric PIN."), 400
         ukey = _current_user_key()
         sid = _current_sid()
+        client_ip = str(request.headers.get("X-Real-IP") or request.remote_addr or "unknown")
         with db_fn() as conn:
             doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
+            policy = _get_pin_policy(conn)
             by_u = dict(doc.get("byUser") or {})
             u_cfg = dict(by_u.get(ukey) or {})
             if not u_cfg.get("pinHash"):
@@ -674,6 +1106,13 @@ def register_infra_routes(app, deps):
                 if fails >= 5:
                     u_cfg["lockedUntil"] = now_ts + 300
                     u_cfg["failedAttempts"] = 0
+                    _emit_pin_security_alert(
+                        conn,
+                        f"4-Digit PIN Brute-Force Lockout (5 min): {ukey}",
+                        f"5 consecutive wrong 4-digit PIN attempts for '{ukey}' from IP {client_ip}. Account PIN locked for 5 minutes.",
+                        level="critical",
+                        event_slug=f"bruteforce-{ukey}",
+                    )
                 by_u[ukey] = u_cfg
                 doc["byUser"] = by_u
                 _save_state_doc(conn, "infra_pin_configs", doc)
@@ -683,10 +1122,12 @@ def register_infra_routes(app, deps):
             by_u[ukey] = u_cfg
             doc["byUser"] = by_u
             _save_state_doc(conn, "infra_pin_configs", doc)
-            auto_lock = int(u_cfg.get("autoLockMinutes") or 30)
+            auto_lock = int(policy.get("autoLockMinutes") or u_cfg.get("autoLockMinutes") or 30)
+            if u_cfg.get("mustChangePin"):
+                return jsonify(ok=True, unlocked=False, mustChangePin=True, message="Temporary PIN verified — create your private 4-digit PIN now.")
         with _INFRA_PIN_LOCK:
             _INFRA_PIN_SESSIONS[(sid, ukey)] = time.time() + auto_lock * 60
-        return jsonify(ok=True, unlocked=True, autoLockMinutes=auto_lock)
+        return jsonify(ok=True, unlocked=True, mustChangePin=False, autoLockMinutes=auto_lock)
 
     @app.post("/api/infra/pin/lock")
     @signed_in
@@ -703,16 +1144,30 @@ def register_infra_routes(app, deps):
         body = request.get_json(silent=True) or {}
         target = _ukey(body.get("username") or _current_user_key())
         with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "settings", write=True, force_always=True)
+            if guard:
+                return guard
             doc = _get_state_doc(conn, "infra_pin_configs", {"byUser": {}})
             by_u = dict(doc.get("byUser") or {})
             by_u.pop(target, None)
             doc["byUser"] = by_u
             _save_state_doc(conn, "infra_pin_configs", doc)
+            _emit_pin_security_alert(
+                conn,
+                f"4-Digit PIN Reset by Admin: {target}",
+                f"Admin {_current_user_key()} reset the 4-digit PIN for '{target}'. A fresh Activation Code will be required to re-enroll.",
+                level="warn",
+                event_slug=f"reset-{target}",
+            )
         with _INFRA_PIN_LOCK:
             stale = [k for k in _INFRA_PIN_SESSIONS if k[1] == target]
             for k in stale:
                 _INFRA_PIN_SESSIONS.pop(k, None)
         return jsonify(ok=True, resetUser=target)
+
+    def check_global_module_pin(module_name, write=False):
+        with db_fn() as conn:
+            return _require_pin_unlocked(conn, module_name, write=write)
 
     # =========================================================================
     # 1. PXE BOOT & OS DEPLOYMENT SERVER
@@ -2782,10 +3237,16 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         "pxe_upsert_host": pxe_upsert_host,
         "pxe_serve_menu": pxe_serve_menu,
         "infra_pin_status": infra_pin_status,
+        "infra_pin_get_policy": infra_pin_get_policy,
+        "infra_pin_save_policy": infra_pin_save_policy,
+        "infra_pin_list_users": infra_pin_list_users,
+        "infra_pin_issue_code": infra_pin_issue_code,
+        "infra_pin_set_temp_pin": infra_pin_set_temp_pin,
         "infra_pin_setup": infra_pin_setup,
         "infra_pin_unlock": infra_pin_unlock,
         "infra_pin_lock": infra_pin_lock,
         "infra_pin_admin_reset": infra_pin_admin_reset,
+        "check_global_module_pin": check_global_module_pin,
         "remotedesk_overview": remotedesk_overview,
         "remotedesk_save_config": remotedesk_save_config,
         "remotedesk_upsert_peer": remotedesk_upsert_peer,

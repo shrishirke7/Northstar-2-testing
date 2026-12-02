@@ -261,12 +261,16 @@
     </div>
   </div>
 
-  <!-- Strictly 4-Digit Numeric App-Lock PIN Gate -->
+  <!-- Strictly 4-Digit Numeric App-Lock PIN Gate (with Anti-Hijack Activation Code) -->
   <div class="pin-overlay" id="pinOverlay">
-    <div class="pin-card">
-      <div style="font-size:28px;margin-bottom:6px;">🔐</div>
+    <div class="pin-card" style="max-width:390px">
+      <div style="font-size:28px;margin-bottom:6px;" id="pinIcon">🔐</div>
       <div style="font-size:17px;font-weight:700;" id="pinTitle">Enter 4-Digit PIN</div>
       <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="pinSub">Your personal 4-digit numeric PIN protects SSH &amp; infrastructure consoles.</div>
+      <div id="actCodeWrap" style="display:none;margin:12px 0 4px;padding:10px;border-radius:10px;background:rgba(245,158,11,.12);border:1px solid rgba(251,191,36,.45);text-align:left;">
+        <label for="actCodeInput" style="display:block;font-size:11px;font-weight:700;color:#fcd34d;margin-bottom:5px;text-transform:uppercase;">🛡️ Admin 1-Time 6-Digit Activation Code</label>
+        <input id="actCodeInput" type="text" inputmode="numeric" maxlength="6" placeholder="000000" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" style="width:100%;padding:8px;border-radius:8px;border:1px solid #f59e0b;background:#070b10;color:#fff;font-family:var(--mono);font-size:18px;font-weight:800;letter-spacing:.35em;text-align:center;" />
+      </div>
       <div class="pin-dots" id="pinDots">
         <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
       </div>
@@ -295,9 +299,12 @@
     let profiles = [];
     let sessions = {};
     let activeSid = null;
-    let pinMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2'
+    let pinMode = 'unlock'; // 'unlock' | 'setup1' | 'setup2' | 'temp_verify' | 'change_new1' | 'change_new2'
     let pinBuffer = '';
     let pinFirstEntry = '';
+    let pinTempCurrent = '';
+    let pinActivationRequired = false;
+    let pinActivationCode = '';
 
     function toast(msg) {
       const el = document.getElementById('toastBox');
@@ -315,7 +322,8 @@
       try { data = await res.json(); } catch (_) {}
       if (res.status === 401) { location.href = '/'; throw new Error('Sign in required'); }
       if (res.status === 423 && data.code === 'infra_pin_required') {
-        openPinGate(data.hasPin ? 'unlock' : 'setup1');
+        pinActivationRequired = Boolean(data.activationRequired);
+        openPinGate(data.mustChangePin ? 'temp_verify' : (data.hasPin ? 'unlock' : 'setup1'));
         throw new Error('PIN required');
       }
       if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
@@ -325,13 +333,29 @@
     function openPinGate(mode) {
       pinMode = mode;
       pinBuffer = '';
+      const showAct = (mode === 'setup1' && pinActivationRequired);
+      document.getElementById('actCodeWrap').style.display = showAct ? 'block' : 'none';
+      document.getElementById('pinIcon').textContent = showAct ? '🛡️' : '🔐';
       if (mode === 'setup1') {
         pinFirstEntry = '';
-        document.getElementById('pinTitle').textContent = 'Create Your 4-Digit PIN';
-        document.getElementById('pinSub').textContent = 'Set a 4-digit numeric app lock PIN for your account (digits 0–9 only).';
+        document.getElementById('pinTitle').textContent = showAct ? 'Activate & Create 4-Digit PIN' : 'Create Your 4-Digit PIN';
+        document.getElementById('pinSub').textContent = showAct
+          ? 'Anti-Hijack Protection: Enter your Admin 6-digit code above, then choose your 4-digit PIN.'
+          : 'Set a 4-digit numeric app lock PIN for your account (digits 0–9 only).';
       } else if (mode === 'setup2') {
         document.getElementById('pinTitle').textContent = 'Confirm 4-Digit PIN';
         document.getElementById('pinSub').textContent = 'Re-enter the same 4 digits to confirm.';
+      } else if (mode === 'temp_verify') {
+        pinTempCurrent = '';
+        document.getElementById('pinTitle').textContent = 'Enter Temporary 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Verify the temporary 4-digit PIN from your Admin; you will set your private PIN next.';
+      } else if (mode === 'change_new1') {
+        pinFirstEntry = '';
+        document.getElementById('pinTitle').textContent = 'Create New Private 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Choose a new 4-digit numeric PIN different from the temporary PIN.';
+      } else if (mode === 'change_new2') {
+        document.getElementById('pinTitle').textContent = 'Confirm Private 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Re-enter your new 4-digit PIN.';
       } else {
         document.getElementById('pinTitle').textContent = 'Enter 4-Digit PIN';
         document.getElementById('pinSub').textContent = 'Unlock your personal Infrastructure PIN to access SSH Terminal.';
@@ -339,6 +363,7 @@
       document.getElementById('pinErr').textContent = '';
       renderPinDots();
       document.getElementById('pinOverlay').classList.add('open');
+      if (showAct) setTimeout(() => document.getElementById('actCodeInput')?.focus(), 50);
     }
 
     function renderPinDots() {
@@ -348,6 +373,15 @@
 
     function pinDigit(d) {
       if (!/^\d$/.test(d) || pinBuffer.length >= 4) return;
+      if (pinMode === 'setup1' && pinActivationRequired) {
+        const ac = (document.getElementById('actCodeInput')?.value || '').trim();
+        if (ac.length !== 6) {
+          document.getElementById('pinErr').textContent = 'Enter the 6-digit Admin Activation Code above first.';
+          document.getElementById('actCodeInput')?.focus();
+          return;
+        }
+        pinActivationCode = ac;
+      }
       pinBuffer += d;
       renderPinDots();
       if (pinBuffer.length === 4) setTimeout(submitPinBuffer, 80);
@@ -359,31 +393,49 @@
       const errEl = document.getElementById('pinErr');
       errEl.textContent = '';
       try {
-        if (pinMode === 'setup1') {
-          pinFirstEntry = pinBuffer;
-          openPinGate('setup2');
-          return;
-        }
+        if (pinMode === 'setup1') { pinFirstEntry = pinBuffer; openPinGate('setup2'); return; }
         if (pinMode === 'setup2') {
           if (pinBuffer !== pinFirstEntry) {
-            errEl.textContent = 'PIN mismatch — enter 4 digits again.';
             openPinGate('setup1');
             document.getElementById('pinErr').textContent = 'PINs did not match. Please try again.';
             return;
           }
-          await api('/api/infra/pin/setup', 'POST', { pin: pinBuffer });
+          const payload = { pin: pinBuffer };
+          if (pinActivationRequired && pinActivationCode) payload.activationCode = pinActivationCode;
+          await api('/api/infra/pin/setup', 'POST', payload);
+          pinActivationRequired = false; pinActivationCode = '';
           document.getElementById('pinOverlay').classList.remove('open');
           toast('4-Digit PIN created & unlocked!');
           await initAfterUnlock();
           return;
         }
-        await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
+        if (pinMode === 'temp_verify') {
+          const r = await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
+          if (r.mustChangePin) { pinTempCurrent = pinBuffer; openPinGate('change_new1'); return; }
+          document.getElementById('pinOverlay').classList.remove('open');
+          await initAfterUnlock(); return;
+        }
+        if (pinMode === 'change_new1') { pinFirstEntry = pinBuffer; openPinGate('change_new2'); return; }
+        if (pinMode === 'change_new2') {
+          if (pinBuffer !== pinFirstEntry) { openPinGate('change_new1'); document.getElementById('pinErr').textContent = 'PINs did not match.'; return; }
+          await api('/api/infra/pin/setup', 'POST', { currentPin: pinTempCurrent, pin: pinBuffer });
+          document.getElementById('pinOverlay').classList.remove('open');
+          toast('Private 4-Digit PIN saved & unlocked!');
+          await initAfterUnlock(); return;
+        }
+        const r = await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
+        if (r.mustChangePin) { pinTempCurrent = pinBuffer; openPinGate('change_new1'); return; }
         document.getElementById('pinOverlay').classList.remove('open');
         toast('PIN unlocked!');
         await initAfterUnlock();
       } catch (e) {
         pinBuffer = '';
         renderPinDots();
+        if (pinMode === 'setup2' && String(e.message || '').toLowerCase().includes('activation')) {
+          openPinGate('setup1');
+          document.getElementById('pinErr').textContent = e.message;
+          return;
+        }
         errEl.textContent = e.message || 'Invalid PIN';
       }
     }
@@ -396,6 +448,7 @@
     document.addEventListener('keydown', (e) => {
       const ov = document.getElementById('pinOverlay');
       if (ov.classList.contains('open')) {
+        if (document.activeElement && document.activeElement.id === 'actCodeInput') return;
         if (/^\d$/.test(e.key)) { e.preventDefault(); pinDigit(e.key); }
         else if (e.key === 'Backspace') { e.preventDefault(); pinBackspace(); }
         else if (e.key === 'Escape') { e.preventDefault(); pinClear(); }
@@ -692,7 +745,11 @@
     (async () => {
       try {
         const st = await api('/api/infra/pin/status');
-        if (!st.hasPin) openPinGate('setup1');
+        pinActivationRequired = Boolean(st.activationRequired);
+        const sshLocked = !Array.isArray(st.effectiveLockedModules) || st.effectiveLockedModules.includes('ssh');
+        if (!sshLocked) await initAfterUnlock();
+        else if (!st.hasPin) openPinGate('setup1');
+        else if (st.mustChangePin) openPinGate('temp_verify');
         else if (!st.unlocked) openPinGate('unlock');
         else await initAfterUnlock();
       } catch (e) {

@@ -656,6 +656,42 @@ def enforce_module_access():
     return None
 
 
+@app.before_request
+def enforce_global_pin_lock():
+    """Enforce Admin-configured per-module 4-digit App-Lock PIN across ANY module in Settings."""
+    profile = session.get("profile") or {}
+    path = request.path
+    if not profile or not path.startswith("/api/"):
+        return None
+    if path.startswith(("/api/infra/pin/", "/api/internal/", "/api/public/", "/api/recovery/", "/api/setup/")) or path in (
+        "/api/login", "/api/logout", "/api/profile", "/api/profile/preferences",
+        "/api/data", "/api/tile-configs", "/api/infra/overview-metrics",
+        "/api/live-alerts-feed", "/api/live-pulse", "/api/live-stream",
+        "/api/notifications/silent", "/api/notifications/history", "/api/notifications/history/read",
+        "/api/notifications/sounds", "/api/software/check-expiry-alerts",
+        "/api/remotedesk/register", "/api/cluster/accept-join", "/api/cluster/heartbeat",
+        "/api/cluster/sync/export", "/api/cluster/sync/apply",
+    ):
+        return None
+    helpers = getattr(app, "infra_helpers", None)
+    checker = helpers.get("check_global_module_pin") if isinstance(helpers, dict) else None
+    if not callable(checker):
+        return None
+    is_write = request.method in ("POST", "PUT", "PATCH", "DELETE")
+    mod = None
+    if path == "/api/network-map" or path.startswith("/api/network-map/"):
+        mod = "networkmap"
+    elif path == "/api/messages" or path.startswith("/api/messages/"):
+        mod = "messages"
+    elif path == "/api/backups" or path.startswith("/api/backups/"):
+        mod = "backups"
+    else:
+        mod = next((value for prefix, value in MODULE_API_PATHS.items() if path == prefix or path.startswith(prefix + "/")), None)
+    if not mod:
+        return None
+    return checker(mod, write=is_write)
+
+
 @app.after_request
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -2571,6 +2607,9 @@ def get_notification_history():
         elif ev_kind == "infra_update":
             can_cl = is_adm or module_access(who, "cluster", write=False)
             if not can_cl:
+                continue
+        elif ev_kind == "pin_security":
+            if not is_adm:
                 continue
         elif _is_device_notif_event(ev):
             if _is_cctv_notif_event(ev):
@@ -23064,6 +23103,7 @@ _register_infra_routes(app, {
     "app_secret": APP_SECRET,
     "app_dir": ROOT,
     "setup_complete": lambda: setup_complete(),
+    "module_permissions_for": module_permissions_for,
 })
 
 init_db()

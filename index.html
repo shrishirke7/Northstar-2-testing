@@ -42596,14 +42596,43 @@ html[data-theme="dark"] .ns-inf-tab.active{background:#1e293b;color:#5eead4}
 html[data-theme="dark"] .ns-inf-field input,html[data-theme="dark"] .ns-inf-field select,html[data-theme="dark"] .ns-inf-field textarea{background:#0b1220;border-color:#2c3e55;color:#f1f5f9}
 html[data-theme="dark"] .ns-inf-pin-key{background:#162231;border-color:#2c3e55;color:#f1f5f9}
 html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-color:rgba(56,189,248,.3);color:#bae6fd}
+.ns-pin-act-box{margin:10px 0 4px;padding:10px 12px;border-radius:12px;background:#fffbeb;border:1px solid #fcd34d;text-align:left}
+.ns-pin-act-box label{display:block;font-size:11px;font-weight:800;color:#92400e;margin-bottom:5px;letter-spacing:.03em;text-transform:uppercase}
+.ns-pin-act-box input{width:100%;padding:9px 12px;border-radius:9px;border:1.5px solid #f59e0b;background:#fff;color:#0f172a;font-family:ui-monospace,Consolas,monospace;font-size:18px;font-weight:800;letter-spacing:.35em;text-align:center}
+.ns-pin-view-curtain{position:relative!important;min-height:420px}
+.ns-pin-view-curtain > *:not(.ns-pin-curtain-shield){filter:blur(10px);pointer-events:none;user-select:none;opacity:.14}
+.ns-pin-curtain-shield{position:absolute;inset:12px;z-index:25;display:flex;align-items:center;justify-content:center;background:rgba(248,250,252,.82);backdrop-filter:blur(6px);border-radius:18px;border:1px dashed #cbd5e1;padding:24px}
+.ns-pin-curtain-inner{max-width:440px;text-align:center;background:#fff;border:1px solid #e2e8f0;border-radius:18px;padding:28px 24px;box-shadow:0 16px 40px rgba(15,23,42,.12)}
+.ns-pin-mod-group{margin-bottom:12px}
+.ns-pin-mod-group-title{font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:#475569;margin-bottom:7px}
+.ns-pin-mod-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:7px}
+.ns-pin-mod-chip{display:flex;align-items:center;gap:7px;padding:7px 10px;border-radius:9px;border:1px solid #dbe4ee;background:#f8fafc;font-size:12px;font-weight:600;color:#1e293b;cursor:pointer;transition:.13s}
+.ns-pin-mod-chip:hover{border-color:#0f766e;background:#f0fdfa}
+.ns-pin-mod-chip.checked{border-color:#0f766e;background:#ecfdf5;color:#065f46}
+.ns-pin-code-banner{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-radius:12px;background:linear-gradient(135deg,#ecfdf5,#eff6ff);border:1.5px solid #34d399;margin-bottom:12px}
+.ns-pin-big-code{font-family:ui-monospace,Consolas,monospace;font-size:24px;font-weight:900;letter-spacing:.22em;color:#065f46;background:#fff;padding:5px 14px;border-radius:9px;border:1px solid #a7f3d0}
+html[data-theme="dark"] .ns-pin-act-box{background:rgba(245,158,11,.12);border-color:rgba(251,191,36,.4)}
+html[data-theme="dark"] .ns-pin-act-box label{color:#fcd34d}
+html[data-theme="dark"] .ns-pin-act-box input{background:#0b1220;color:#f8fafc}
+html[data-theme="dark"] .ns-pin-curtain-shield{background:rgba(11,18,32,.84);border-color:#2c3e55}
+html[data-theme="dark"] .ns-pin-curtain-inner{background:#111b27;border-color:#243447;color:#e2e8f0}
+html[data-theme="dark"] .ns-pin-mod-chip{background:#0b1220;border-color:#243447;color:#cbd5e1}
+html[data-theme="dark"] .ns-pin-mod-chip.checked{background:rgba(16,185,129,.16);border-color:#10b981;color:#6ee7b7}
+html[data-theme="dark"] .ns-pin-code-banner{background:rgba(16,185,129,.14);border-color:#10b981}
+html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border-color:#059669}
 </style>
 
 <div class="ns-inf-pin-backdrop" id="nsInfraPinModal" role="dialog" aria-modal="true" aria-labelledby="nsInfraPinTitle">
-  <div class="ns-inf-pin-box">
+  <div class="ns-inf-pin-box" style="max-width:390px">
     <div style="display:flex;justify-content:flex-end"><button type="button" class="btn" style="padding:3px 9px" onclick="window.nsInfraSuite?.closePinModal?.()">×</button></div>
-    <div style="font-size:30px;margin-top:-8px">🔐</div>
+    <div style="font-size:30px;margin-top:-8px" id="nsInfraPinIcon">🔐</div>
     <h3 id="nsInfraPinTitle" style="margin:6px 0 4px;font-size:18px">Enter 4-Digit PIN</h3>
-    <div id="nsInfraPinSub" style="font-size:12px;color:#64748b">Strictly 4 numeric digits (0–9) · Independent per-user App Lock</div>
+    <div id="nsInfraPinSub" style="font-size:12px;color:#64748b;line-height:1.45">Strictly 4 numeric digits (0–9) · Independent per-user App Lock</div>
+    <div id="nsInfraActCodeWrap" class="ns-pin-act-box" style="display:none">
+      <label for="nsInfraActCodeInput">🛡️ Admin 1-Time 6-Digit Activation Code</label>
+      <input id="nsInfraActCodeInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000" oninput="this.value=this.value.replace(/\D/g,'').slice(0,6)" />
+      <div style="font-size:11px;color:#78350f;margin-top:5px;line-height:1.4">Anti-Hijack Protection: Ask an existing Administrator for your 1-time 6-digit code, enter it above, then choose your 4-digit PIN below.</div>
+    </div>
     <div class="ns-inf-pin-dots" id="nsInfraPinDots">
       <span class="ns-inf-pin-dot"></span><span class="ns-inf-pin-dot"></span><span class="ns-inf-pin-dot"></span><span class="ns-inf-pin-dot"></span>
     </div>
@@ -42625,16 +42654,95 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   </div>
 </div>
 
+<!-- Temp 4-Digit PIN Assignment Mini Modal (Admin) -->
+<div class="ns-inf-pin-backdrop" id="nsTempPinModal" role="dialog" aria-modal="true">
+  <div class="ns-inf-pin-box" style="max-width:360px">
+    <div style="display:flex;justify-content:flex-end"><button type="button" class="btn" style="padding:3px 9px" onclick="document.getElementById('nsTempPinModal').classList.remove('open')">×</button></div>
+    <div style="font-size:28px;margin-top:-6px">🔢</div>
+    <h3 style="margin:6px 0 4px;font-size:17px">Assign Temporary 4-Digit PIN</h3>
+    <div id="nsTempPinTargetLbl" style="font-size:12px;color:#64748b;margin-bottom:12px">User will be forced to change this PIN on first unlock.</div>
+    <input id="nsTempPinInput" type="text" inputmode="numeric" maxlength="4" placeholder="4 digits (e.g. 4920)" oninput="this.value=this.value.replace(/\D/g,'').slice(0,4)" style="width:100%;padding:10px;border-radius:10px;border:1.5px solid #0f766e;font-family:ui-monospace,Consolas,monospace;font-size:22px;font-weight:800;letter-spacing:.35em;text-align:center;margin-bottom:12px" />
+    <div style="display:flex;gap:8px;justify-content:center">
+      <button type="button" class="btn" onclick="document.getElementById('nsTempPinModal').classList.remove('open')">Cancel</button>
+      <button type="button" class="btn primary" onclick="window.nsInfraSuite?.confirmSetTempPin?.()">Assign Temp PIN</button>
+    </div>
+  </div>
+</div>
+
 <script id="ns-wave22-infra-js">
 (() => {
   const escH = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const toast = m => (typeof showToast === 'function' ? showToast(m) : console.log(m));
 
+  const VIEW_TO_PIN_MOD = { dashboard: 'overview', datacenter: 'data_center', monitoring: 'network', ticketing: 'tickets' };
+  const PIN_MODULE_GROUPS = [
+    {
+      title: 'Infrastructure & Operations (Default Locked)',
+      items: [
+        ['pxe', '📀 PXE Boot Server'], ['remotedesk', '🖥️ Remote Desk'], ['endpoint', '🛡️ Endpoint (Wazuh)'],
+        ['kvm', '🧩 QEMU-KVM VMs'], ['ssh', '>_ SSH Console'], ['cluster', '🔄 HA Cluster & Updates'],
+      ],
+    },
+    {
+      title: 'Security, Directory & Credentials',
+      items: [
+        ['credentials', '🔐 Credentials Vault'], ['ad', '🏛️ Active Directory'], ['firmware', '💾 Backups & Firmware'],
+        ['surveillance', '◉ Surveillance (CCTV)'], ['network', '⌁ Network Monitoring'], ['networkmap', '🗺 Network Map'],
+        ['snmp', '📊 SNMP Bandwidth'], ['backups', '▣ Backup & Restore'],
+      ],
+    },
+    {
+      title: 'Core IT Inventory & Operations',
+      items: [
+        ['overview', '▦ Overview Dashboard'], ['assets', '▤ IT Asset Inventory'], ['data_center', '▦ Data Center'],
+        ['printers', '🖨️ Printers & Servers'], ['software', '▧ Software & Licenses'], ['maintenance', '⚒ Maintenance & Repairs'],
+        ['ageing', '◷ Asset Ageing & Risk'], ['parts', '▣ Parts Inventory'], ['tickets', '✉ IT Help Desk'],
+        ['messages', '💬 Messages'], ['tasks', "☑ Task's"],
+      ],
+    },
+    {
+      title: 'Users, Gate Security, Finance & Settings',
+      items: [
+        ['users', '♙ Users & Accounts'], ['departments', '⌂ Departments'], ['factories', '🏭 Factories'],
+        ['visitors', '🪪 Visitor Pass'], ['gatepass', '📦 Material Gate Pass'], ['valuation', '₹ Valuation'],
+        ['billing', '🧾 Billing / Invoices'], ['reports', '▥ Reports'], ['notifications', '🔔 Notifications'],
+        ['settings', '⚙ Settings'],
+      ],
+    },
+  ];
+  const HIGH_SECURITY_PRESET = ['pxe','remotedesk','endpoint','kvm','ssh','cluster','credentials','ad','users','billing','backups','surveillance','firmware','settings'];
+
   const state = {
-    pin: { hasPin: false, unlocked: false, mode: 'unlock', buf: '', first: '', currentPin: '', pendingModule: null },
+    pin: {
+      hasPin: false, unlocked: false, mustChangePin: false, activationRequired: false, bootstrapAdmin: false,
+      mode: 'unlock', buf: '', first: '', currentPin: '', activationCode: '', pendingModule: null,
+      lockedModules: ['pxe','remotedesk','endpoint','kvm','ssh','cluster'],
+      effectiveLockedModules: ['pxe','remotedesk','endpoint','kvm','ssh','cluster'],
+      blockedReadOnlyModules: [],
+      readOnlyMode: 'all', antiHijackMode: 'all_users', autoLockMinutes: 30, codeTtlMinutes: 15,
+      usersList: [], lastIssued: null, tempTargetUser: '', loadedStatus: false,
+    },
     tabs: { pxe: 'images', remotedesk: 'peers', endpoint: 'agents', kvm: 'vms', ssh: 'profiles', cluster: 'nodes' },
     pxe: null, rd: null, ep: null, kvm: null, ssh: null, cluster: null, updates: null,
   };
+
+  function canonMod(viewKey) { return VIEW_TO_PIN_MOD[viewKey] || viewKey; }
+
+  function applyPinStatusSnapshot(st) {
+    if (!st || typeof st !== 'object') return;
+    state.pin.hasPin = Boolean(st.hasPin);
+    state.pin.unlocked = Boolean(st.unlocked);
+    state.pin.mustChangePin = Boolean(st.mustChangePin);
+    state.pin.activationRequired = Boolean(st.activationRequired);
+    state.pin.bootstrapAdmin = Boolean(st.bootstrapAdmin);
+    if (Array.isArray(st.lockedModules)) state.pin.lockedModules = st.lockedModules;
+    if (Array.isArray(st.effectiveLockedModules)) state.pin.effectiveLockedModules = st.effectiveLockedModules;
+    if (Array.isArray(st.blockedReadOnlyModules)) state.pin.blockedReadOnlyModules = st.blockedReadOnlyModules;
+    if (st.readOnlyMode) state.pin.readOnlyMode = st.readOnlyMode;
+    if (st.antiHijackMode) state.pin.antiHijackMode = st.antiHijackMode;
+    if (st.autoLockMinutes) state.pin.autoLockMinutes = Number(st.autoLockMinutes);
+    state.pin.loadedStatus = true;
+  }
 
   async function req(url, opts = {}) {
     const headers = { 'X-Requested-With': 'NorthstarIT', ...(opts.headers || {}) };
@@ -42647,49 +42755,111 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
     if (res.status === 423 && data.code === 'infra_pin_required') {
       state.pin.hasPin = Boolean(data.hasPin);
       state.pin.unlocked = false;
-      openPinModal(data.hasPin ? 'unlock' : 'setup1', state.pin.pendingModule);
+      state.pin.mustChangePin = Boolean(data.mustChangePin);
+      state.pin.activationRequired = Boolean(data.activationRequired);
+      const nextMode = data.mustChangePin ? 'temp_verify' : (data.hasPin ? 'unlock' : 'setup1');
+      openPinModal(nextMode, state.pin.pendingModule);
       throw Object.assign(new Error('PIN_LOCKED'), { pinLocked: true });
     }
     if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
     return data;
   }
 
-  /* ---- PER-USER STRICTLY 4-DIGIT NUMERIC PIN GATE ---- */
+  /* ---- PER-USER STRICTLY 4-DIGIT NUMERIC PIN GATE + ANTI-HIJACK ---- */
+  function clearAllCurtains() {
+    document.querySelectorAll('.ns-pin-view-curtain').forEach(el => {
+      el.classList.remove('ns-pin-view-curtain');
+      el.querySelectorAll(':scope > .ns-pin-curtain-shield').forEach(s => s.remove());
+    });
+  }
+
+  function applyViewCurtain(viewKey, blockedReadOnly = false) {
+    const el = document.getElementById('view-' + viewKey);
+    if (!el) return;
+    el.classList.add('ns-pin-view-curtain');
+    let sh = el.querySelector(':scope > .ns-pin-curtain-shield');
+    if (!sh) {
+      sh = document.createElement('div');
+      sh.className = 'ns-pin-curtain-shield';
+      el.appendChild(sh);
+    }
+    if (blockedReadOnly) {
+      sh.innerHTML = `<div class="ns-pin-curtain-inner">
+        <div style="font-size:36px;margin-bottom:8px">🚫</div>
+        <h3 style="margin:0 0 6px">Read-Only Access Restricted</h3>
+        <p style="font-size:13px;color:#64748b;margin:0 0 12px;line-height:1.5">Your Administrator has restricted Read-Only accounts from opening PIN-protected modules.</p>
+      </div>`;
+    } else {
+      const actMsg = (!state.pin.hasPin && state.pin.activationRequired)
+        ? 'Anti-Hijack Security is active — ask an existing Administrator for a 1-Time 6-Digit Activation Code to create your first 4-digit PIN.'
+        : 'Enter your personal 4-digit numeric App-Lock PIN to unlock this protected module.';
+      sh.innerHTML = `<div class="ns-pin-curtain-inner">
+        <div style="font-size:36px;margin-bottom:8px">${(!state.pin.hasPin && state.pin.activationRequired) ? '🛡️' : '🔐'}</div>
+        <h3 style="margin:0 0 6px">${(!state.pin.hasPin && state.pin.activationRequired) ? 'Admin Activation Code Required' : '4-Digit PIN Protected Module'}</h3>
+        <p style="font-size:13px;color:#64748b;margin:0 0 14px;line-height:1.5">${escH(actMsg)}</p>
+        <button type="button" class="btn primary" onclick="window.nsInfraSuite.promptUnlockView('${escH(viewKey)}')">🔓 Unlock with 4-Digit PIN</button>
+      </div>`;
+    }
+  }
+
   function renderPinDots() {
     document.querySelectorAll('#nsInfraPinDots .ns-inf-pin-dot').forEach((d, i) => d.classList.toggle('filled', i < state.pin.buf.length));
   }
+
   function openPinModal(mode, pendingMod = null) {
     state.pin.mode = mode;
     state.pin.buf = '';
     if (pendingMod !== null) state.pin.pendingModule = pendingMod;
     const t = document.getElementById('nsInfraPinTitle');
     const sub = document.getElementById('nsInfraPinSub');
+    const ico = document.getElementById('nsInfraPinIcon');
+    const actWrap = document.getElementById('nsInfraActCodeWrap');
+    const actInp = document.getElementById('nsInfraActCodeInput');
+    const showAct = (mode === 'setup1' && state.pin.activationRequired);
+    if (actWrap) actWrap.style.display = showAct ? 'block' : 'none';
+    if (showAct && actInp && !state.pin.activationCode) actInp.value = '';
+
     if (mode === 'setup1') {
       state.pin.first = '';
-      t.textContent = 'Create Your 4-Digit PIN';
-      sub.textContent = 'Set a personal 4-digit numeric PIN (digits 0–9 only) to protect infrastructure consoles.';
+      ico.textContent = showAct ? '🛡️' : '🔐';
+      t.textContent = showAct ? 'Activate & Create 4-Digit PIN' : 'Create Your 4-Digit PIN';
+      sub.textContent = showAct
+        ? 'Enter your Admin 6-digit code above, then enter your new 4-digit PIN (0–9).'
+        : 'Set a personal 4-digit numeric PIN (digits 0–9 only) to protect locked modules.';
     } else if (mode === 'setup2') {
+      ico.textContent = '🔐';
       t.textContent = 'Confirm 4-Digit PIN';
       sub.textContent = 'Re-enter the same 4 digits to confirm.';
+    } else if (mode === 'temp_verify') {
+      state.pin.currentPin = '';
+      ico.textContent = '🔑';
+      t.textContent = 'Enter Temporary 4-Digit PIN';
+      sub.textContent = 'Enter the temporary 4-digit PIN assigned by your Admin. You will immediately choose your own private PIN next.';
     } else if (mode === 'change_old') {
       state.pin.currentPin = '';
+      ico.textContent = '🔐';
       t.textContent = 'Enter Current 4-Digit PIN';
       sub.textContent = 'Verify your existing 4-digit PIN before setting a new one.';
     } else if (mode === 'change_new1') {
       state.pin.first = '';
-      t.textContent = 'Enter New 4-Digit PIN';
+      ico.textContent = '🔢';
+      t.textContent = 'Enter New Private 4-Digit PIN';
       sub.textContent = 'Choose a new 4-digit numeric PIN (0–9 only).';
     } else if (mode === 'change_new2') {
+      ico.textContent = '🔢';
       t.textContent = 'Confirm New 4-Digit PIN';
       sub.textContent = 'Re-enter your new 4-digit PIN.';
     } else {
+      ico.textContent = '🔐';
       t.textContent = 'Enter Your 4-Digit PIN';
-      sub.textContent = 'Unlock your personal App Lock to access PXE, Remote Desk, Wazuh, KVM, SSH & Cluster.';
+      sub.textContent = 'Unlock your personal App Lock to access protected modules.';
     }
     document.getElementById('nsInfraPinErr').textContent = '';
     renderPinDots();
     document.getElementById('nsInfraPinModal').classList.add('open');
+    if (showAct && actInp) setTimeout(() => actInp.focus(), 50);
   }
+
   function closePinModal() {
     document.getElementById('nsInfraPinModal').classList.remove('open');
     state.pin.buf = '';
@@ -42697,6 +42867,15 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   }
   function pinKey(d) {
     if (!/^\d$/.test(d) || state.pin.buf.length >= 4) return;
+    if (state.pin.mode === 'setup1' && state.pin.activationRequired) {
+      const ac = (document.getElementById('nsInfraActCodeInput')?.value || '').trim();
+      if (ac.length !== 6) {
+        document.getElementById('nsInfraPinErr').textContent = 'Enter the 6-digit Admin Activation Code above first.';
+        document.getElementById('nsInfraActCodeInput')?.focus();
+        return;
+      }
+      state.pin.activationCode = ac;
+    }
     state.pin.buf += d;
     renderPinDots();
     if (state.pin.buf.length === 4) setTimeout(submitPinBuf, 70);
@@ -42704,20 +42883,63 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   function pinBack() { state.pin.buf = state.pin.buf.slice(0, -1); renderPinDots(); }
   function pinClear() { state.pin.buf = ''; renderPinDots(); }
 
+  async function onPinSuccessfullyUnlocked() {
+    clearAllCurtains();
+    const pend = state.pin.pendingModule;
+    state.pin.pendingModule = null;
+    if (pend === '__settings_pin__') {
+      await loadSettingsPinPanel();
+      return;
+    }
+    if (pend && ['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(pend)) {
+      await loadModuleByKey(pend, true);
+    } else if (pend === 'settings') {
+      await loadSettingsPinPanel();
+    }
+  }
+
   async function submitPinBuf() {
     const errEl = document.getElementById('nsInfraPinErr');
     errEl.textContent = '';
     const m = state.pin.mode;
     const code = state.pin.buf;
     try {
-      if (m === 'setup1') { state.pin.first = code; openPinModal('setup2'); return; }
+      if (m === 'setup1') {
+        if (state.pin.activationRequired) {
+          const ac = (document.getElementById('nsInfraActCodeInput')?.value || state.pin.activationCode || '').trim();
+          if (ac.length !== 6) {
+            state.pin.buf = ''; renderPinDots();
+            errEl.textContent = 'Enter the 6-digit Admin Activation Code above first.';
+            return;
+          }
+          state.pin.activationCode = ac;
+        }
+        state.pin.first = code;
+        openPinModal('setup2');
+        return;
+      }
       if (m === 'setup2') {
         if (code !== state.pin.first) { openPinModal('setup1'); document.getElementById('nsInfraPinErr').textContent = 'PINs did not match. Try again.'; return; }
-        await req('/api/infra/pin/setup', { method: 'POST', body: JSON.stringify({ pin: code }) });
-        state.pin.hasPin = true; state.pin.unlocked = true;
+        const body = { pin: code };
+        if (state.pin.activationRequired && state.pin.activationCode) body.activationCode = state.pin.activationCode;
+        await req('/api/infra/pin/setup', { method: 'POST', body: JSON.stringify(body) });
+        state.pin.hasPin = true; state.pin.unlocked = true; state.pin.mustChangePin = false; state.pin.activationRequired = false; state.pin.activationCode = '';
         closePinModal();
         toast('4-Digit PIN created & unlocked!');
-        if (state.pin.pendingModule) await loadModuleByKey(state.pin.pendingModule, true);
+        await onPinSuccessfullyUnlocked();
+        return;
+      }
+      if (m === 'temp_verify') {
+        const res = await req('/api/infra/pin/unlock', { method: 'POST', body: JSON.stringify({ pin: code }) });
+        if (res.mustChangePin) {
+          state.pin.currentPin = code;
+          openPinModal('change_new1');
+          toast('Temporary PIN verified — now set your private 4-digit PIN!');
+          return;
+        }
+        state.pin.hasPin = true; state.pin.unlocked = true; state.pin.mustChangePin = false;
+        closePinModal();
+        await onPinSuccessfullyUnlocked();
         return;
       }
       if (m === 'change_old') { state.pin.currentPin = code; openPinModal('change_new1'); return; }
@@ -42725,19 +42947,31 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
       if (m === 'change_new2') {
         if (code !== state.pin.first) { openPinModal('change_new1'); document.getElementById('nsInfraPinErr').textContent = 'New PINs did not match.'; return; }
         await req('/api/infra/pin/setup', { method: 'POST', body: JSON.stringify({ currentPin: state.pin.currentPin, pin: code }) });
-        state.pin.hasPin = true; state.pin.unlocked = true;
+        state.pin.hasPin = true; state.pin.unlocked = true; state.pin.mustChangePin = false;
         closePinModal();
-        toast('4-Digit PIN updated!');
+        toast('4-Digit PIN updated & unlocked!');
+        await onPinSuccessfullyUnlocked();
         return;
       }
-      await req('/api/infra/pin/unlock', { method: 'POST', body: JSON.stringify({ pin: code }) });
-      state.pin.hasPin = true; state.pin.unlocked = true;
+      const res = await req('/api/infra/pin/unlock', { method: 'POST', body: JSON.stringify({ pin: code }) });
+      if (res.mustChangePin) {
+        state.pin.currentPin = code;
+        openPinModal('change_new1');
+        toast('Temporary PIN verified — now set your private 4-digit PIN!');
+        return;
+      }
+      state.pin.hasPin = true; state.pin.unlocked = true; state.pin.mustChangePin = false;
       closePinModal();
-      toast('Infrastructure PIN unlocked!');
-      if (state.pin.pendingModule) await loadModuleByKey(state.pin.pendingModule, true);
+      toast('App-Lock PIN unlocked!');
+      await onPinSuccessfullyUnlocked();
     } catch (e) {
       state.pin.buf = '';
       renderPinDots();
+      if (m === 'setup2' && String(e.message || '').toLowerCase().includes('activation')) {
+        openPinModal('setup1');
+        document.getElementById('nsInfraPinErr').textContent = e.message;
+        return;
+      }
       errEl.textContent = e.message || 'Invalid 4-digit PIN';
     }
   }
@@ -42745,6 +42979,10 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   document.addEventListener('keydown', (e) => {
     const ov = document.getElementById('nsInfraPinModal');
     if (!ov || !ov.classList.contains('open')) return;
+    if (document.activeElement && document.activeElement.id === 'nsInfraActCodeInput') {
+      if (e.key === 'Escape') { e.preventDefault(); closePinModal(); }
+      return;
+    }
     if (/^\d$/.test(e.key)) { e.preventDefault(); pinKey(e.key); }
     else if (e.key === 'Backspace') { e.preventDefault(); pinBack(); }
     else if (e.key === 'Escape') { e.preventDefault(); closePinModal(); }
@@ -42753,39 +42991,80 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   function renderLockedBox(rootId, modKey, label) {
     const el = document.getElementById(rootId);
     if (!el) return;
+    const isAct = (!state.pin.hasPin && state.pin.activationRequired);
     el.innerHTML = `<div class="ns-inf-lock-placeholder">
-      <div style="font-size:38px;margin-bottom:8px">🔐</div>
+      <div style="font-size:38px;margin-bottom:8px">${isAct ? '🛡️' : '🔐'}</div>
       <h3 style="margin:0 0 6px">${escH(label)} is PIN Protected</h3>
-      <p style="color:#64748b;font-size:13px;max-width:440px;margin:0 auto 14px">Enter your personal 4-digit numeric App Lock PIN to unlock infrastructure controls for this session.</p>
-      <button type="button" class="btn primary" onclick="window.nsInfraSuite.openModule('${modKey}')">🔓 Unlock with 4-Digit PIN</button>
+      <p style="color:#64748b;font-size:13px;max-width:460px;margin:0 auto 14px">${isAct
+        ? 'Anti-Hijack Protection is active. Enter an Admin-issued 1-Time 6-Digit Activation Code to create your personal 4-digit PIN.'
+        : 'Enter your personal 4-digit numeric App Lock PIN to unlock this module for this session.'}</p>
+      <button type="button" class="btn primary" onclick="window.nsInfraSuite.openModule('${modKey}')">🔓 ${isAct ? 'Enter Activation Code & Create PIN' : 'Unlock with 4-Digit PIN'}</button>
     </div>`;
   }
 
-  async function ensureUnlocked(modKey) {
+  async function refreshPinStatus() {
+    if (typeof serverMode !== 'undefined' && !serverMode) return null;
+    try {
+      const st = await req('/api/infra/pin/status');
+      applyPinStatusSnapshot(st);
+      return st;
+    } catch (_) { return null; }
+  }
+
+  async function ensureUnlocked(modKey, forceAlways = false) {
     state.pin.pendingModule = modKey;
     const st = await req('/api/infra/pin/status');
-    state.pin.hasPin = Boolean(st.hasPin);
-    state.pin.unlocked = Boolean(st.unlocked);
+    applyPinStatusSnapshot(st);
+    const cm = canonMod(modKey);
+    if (!forceAlways) {
+      if ((st.blockedReadOnlyModules || []).includes(cm)) {
+        toast('Read-Only access is restricted on PIN-locked modules.');
+        return false;
+      }
+      if (Array.isArray(st.effectiveLockedModules) && !st.effectiveLockedModules.includes(cm)) {
+        return true;
+      }
+    }
     if (!st.hasPin) { openPinModal('setup1', modKey); return false; }
+    if (st.mustChangePin) { openPinModal('temp_verify', modKey); return false; }
     if (!st.unlocked) { openPinModal('unlock', modKey); return false; }
     return true;
+  }
+
+  async function promptUnlockView(viewKey) {
+    state.pin.pendingModule = viewKey;
+    const st = await refreshPinStatus();
+    if (!st) return;
+    if (!st.hasPin) openPinModal('setup1', viewKey);
+    else if (st.mustChangePin) openPinModal('temp_verify', viewKey);
+    else if (!st.unlocked) openPinModal('unlock', viewKey);
+    else clearAllCurtains();
   }
 
   async function lockPin() {
     try { await req('/api/infra/pin/lock', { method: 'POST', body: '{}' }); } catch (_) {}
     state.pin.unlocked = false;
-    toast('Infrastructure modules locked!');
+    toast('App-Lock PIN locked!');
     const active = document.querySelector('.view.active')?.id?.replace('view-', '');
-    if (['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(active)) {
-      const rootMap = { pxe:'nsPxeRoot', remotedesk:'nsRdRoot', endpoint:'nsEpRoot', kvm:'nsKvmRoot', ssh:'nsSshRoot', cluster:'nsClusterRoot' };
-      renderLockedBox(rootMap[active], active, active.toUpperCase());
+    if (active) {
+      const cm = canonMod(active);
+      if (['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(active) && state.pin.effectiveLockedModules.includes(cm)) {
+        const rootMap = { pxe:'nsPxeRoot', remotedesk:'nsRdRoot', endpoint:'nsEpRoot', kvm:'nsKvmRoot', ssh:'nsSshRoot', cluster:'nsClusterRoot' };
+        renderLockedBox(rootMap[active], active, active.toUpperCase());
+      } else if (state.pin.effectiveLockedModules.includes(cm)) {
+        applyViewCurtain(active, false);
+      }
+      if (active === 'settings') loadSettingsPinPanel();
     }
   }
 
   async function openPinChange() {
     try {
       const st = await req('/api/infra/pin/status');
-      openPinModal(st.hasPin ? 'change_old' : 'setup1');
+      applyPinStatusSnapshot(st);
+      if (!st.hasPin) openPinModal('setup1');
+      else if (st.mustChangePin) openPinModal('temp_verify');
+      else openPinModal('change_old');
     } catch (e) { toast(e.message); }
   }
 
@@ -43548,29 +43827,331 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
     catch (e) { toast(e.message); }
   }
 
-  /* ---- SETTINGS EMBEDDED HA CLUSTER CARD ---- */
+  /* ---- SETTINGS EMBEDDED HA CLUSTER + 4-DIGIT APP-LOCK PIN SECURITY POLICY ---- */
   function mountSettingsClusterCard() {
     const view = document.getElementById('view-settings');
-    if (!view || document.getElementById('nsSettingsClusterCard')) return;
-    const card = document.createElement('div');
-    card.className = 'panel';
-    card.id = 'nsSettingsClusterCard';
-    card.style.marginTop = '14px';
-    card.innerHTML = `
-      <div class="panel-head">
-        <div>
-          <div class="panel-title">🔄 High-Availability (HA) Cluster &amp; Multi-Module Auto-Updates</div>
-          <div class="panel-sub">Missed joining a cluster during first-time installation? Connect this server to an existing Primary Northstar server anytime or manage live replication &amp; upstream auto-updates.</div>
+    if (!view) return;
+    if (!document.getElementById('nsSettingsPinPolicyCard')) {
+      const pCard = document.createElement('div');
+      pCard.className = 'panel';
+      pCard.id = 'nsSettingsPinPolicyCard';
+      pCard.style.marginTop = '14px';
+      pCard.innerHTML = `
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">🔐 4-Digit App-Lock PIN Security &amp; Anti-Hijack Policy</div>
+            <div class="panel-sub">Choose which modules require a personal 4-digit numeric PIN, control Read-Only user behavior, and prevent leaked unconfigured accounts from self-creating a PIN.</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" onclick="window.nsInfraSuite.openPinChange()">🔢 Change My 4-Digit PIN</button>
+            <button type="button" class="btn" onclick="window.nsInfraSuite.lockPin()">🔒 Lock Now</button>
+          </div>
         </div>
-        <button type="button" class="btn primary" onclick="go('cluster')">Open HA Cluster Console →</button>
+        <div id="nsSettingsPinPolicyBody" style="padding:16px 18px"><div style="color:#64748b;font-size:13px">Loading App-Lock PIN Security settings…</div></div>
+      `;
+      view.appendChild(pCard);
+    }
+    loadSettingsPinPanel();
+
+    if (!document.getElementById('nsSettingsClusterCard')) {
+      const card = document.createElement('div');
+      card.className = 'panel';
+      card.id = 'nsSettingsClusterCard';
+      card.style.marginTop = '14px';
+      card.innerHTML = `
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">🔄 High-Availability (HA) Cluster &amp; Multi-Module Auto-Updates</div>
+            <div class="panel-sub">Missed joining a cluster during first-time installation? Connect this server to an existing Primary Northstar server anytime or manage live replication &amp; upstream auto-updates.</div>
+          </div>
+          <button type="button" class="btn primary" onclick="go('cluster')">Open HA Cluster Console →</button>
+        </div>
+        <div style="padding:14px 18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('cluster','join');go('cluster')">🔗 Join Existing Primary Server</button>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('cluster','updates');go('cluster')">⬆️ Check Upstream Module Updates</button>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.openPinChange()">🔢 Manage My 4-Digit Infrastructure PIN</button>
+        </div>
+      `;
+      view.appendChild(card);
+    }
+  }
+
+  async function loadSettingsPinPanel() {
+    const body = document.getElementById('nsSettingsPinPolicyBody');
+    if (!body) return;
+    if (typeof serverMode !== 'undefined' && !serverMode) {
+      body.innerHTML = '<div class="ns-inf-sub">Sign in on the deployed server to configure 4-digit App-Lock PIN security.</div>';
+      return;
+    }
+    const st = await refreshPinStatus();
+    if (!st) return;
+    const isAdm = Boolean(typeof serverAdmin !== 'undefined' && serverAdmin);
+    if (!isAdm) {
+      body.innerHTML = `
+        <div class="ns-inf-banner">
+          <b>Your Personal 4-Digit PIN Status:</b> ${st.hasPin ? (st.unlocked ? '✅ Unlocked for this session' : '🔒 Locked') : (st.activationRequired ? '🛡️ Awaiting 6-Digit Admin Activation Code' : 'Not configured yet')} ·
+          <b>PIN-Protected Modules:</b> ${(st.effectiveLockedModules||[]).length} module(s) ·
+          <b>Read-Only Policy:</b> ${escH(st.readOnlyMode || 'all')}
+        </div>`;
+      return;
+    }
+    if (!st.hasPin || !st.unlocked || st.mustChangePin) {
+      body.innerHTML = `
+        <div class="ns-inf-lock-placeholder" style="padding:24px 16px">
+          <div style="font-size:32px;margin-bottom:6px">${(!st.hasPin && st.activationRequired) ? '🛡️' : '🔐'}</div>
+          <h3 style="margin:0 0 6px">${!st.hasPin ? (st.activationRequired ? 'Admin 6-Digit Activation Code Required' : 'Create Your Admin 4-Digit PIN First') : 'Unlock Your 4-Digit PIN to Edit Security Policy'}</h3>
+          <p style="font-size:12.5px;color:#64748b;max-width:480px;margin:0 auto 12px">To prevent unauthorized changes to module PIN locks or issuing user enrollment codes, unlock your own 4-digit Admin PIN first.</p>
+          <button type="button" class="btn primary" onclick="window.nsInfraSuite.unlockSettingsPinAdmin()">🔓 Unlock Admin PIN Controls</button>
+        </div>`;
+      return;
+    }
+    try {
+      const [polRes, usrRes] = await Promise.all([req('/api/infra/pin/policy'), req('/api/infra/pin/users')]);
+      const pol = polRes.policy || {};
+      state.pin.lockedModules = pol.lockedModules || [];
+      state.pin.readOnlyMode = pol.readOnlyMode || 'all';
+      state.pin.antiHijackMode = pol.antiHijackMode || 'all_users';
+      state.pin.autoLockMinutes = Number(pol.autoLockMinutes || 30);
+      state.pin.codeTtlMinutes = Number(pol.codeTtlMinutes || 15);
+      state.pin.usersList = usrRes.users || [];
+      renderSettingsPinAdminPanel();
+    } catch (e) {
+      if (!e.pinLocked) body.innerHTML = `<div style="color:#dc2626;font-size:13px">${escH(e.message)}</div>`;
+    }
+  }
+
+  function unlockSettingsPinAdmin() {
+    state.pin.pendingModule = '__settings_pin__';
+    if (!state.pin.hasPin) openPinModal('setup1', '__settings_pin__');
+    else if (state.pin.mustChangePin) openPinModal('temp_verify', '__settings_pin__');
+    else openPinModal('unlock', '__settings_pin__');
+  }
+
+  function renderSettingsPinAdminPanel() {
+    const body = document.getElementById('nsSettingsPinPolicyBody');
+    if (!body) return;
+    const lockedSet = new Set(state.pin.lockedModules || []);
+    const issued = state.pin.lastIssued;
+    const modGroupsHtml = PIN_MODULE_GROUPS.map(g => `
+      <div class="ns-pin-mod-group">
+        <div class="ns-pin-mod-group-title">${escH(g.title)}</div>
+        <div class="ns-pin-mod-grid">
+          ${g.items.map(([id, lbl]) => {
+            const chk = lockedSet.has(id);
+            return `<label class="ns-pin-mod-chip ${chk ? 'checked' : ''}" data-pin-mod-chip="${escH(id)}">
+              <input type="checkbox" data-pin-mod-cb="${escH(id)}" ${chk ? 'checked' : ''} onchange="window.nsInfraSuite.togglePolicyMod('${escH(id)}', this.checked)" />
+              <span>${escH(lbl)}</span>
+            </label>`;
+          }).join('')}
+        </div>
+      </div>`).join('');
+
+    const statusBadge = (u) => {
+      if (u.status === 'active') return '<span class="ns-inf-pill ok">✅ PIN Active</span>';
+      if (u.status === 'temp_pin') return '<span class="ns-inf-pill warn">🔑 Temp PIN (Must Change)</span>';
+      if (u.status === 'code_pending') return `<span class="ns-inf-pill info">⏳ 6-Digit Code Active (${Math.max(1, Math.ceil((u.codeExpiresInSec||60)/60))}m)</span>`;
+      if (u.status === 'unenrolled_blocked') return '<span class="ns-inf-pill err">🛡️ Blocked (Needs Admin Code)</span>';
+      return '<span class="ns-inf-pill warn">Not Set (Open)</span>';
+    };
+
+    body.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px">
+        <div>
+          <b style="font-size:13.5px">1. Select Modules Protected by 4-Digit PIN</b>
+          <span class="ns-inf-pill info" style="margin-left:6px" id="nsPinSelCountBadge">${lockedSet.size} module(s) locked</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn" onclick="window.nsInfraSuite.applyPinPreset('infra6')">⚡ Infra 6 Only</button>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.applyPinPreset('highsec')">🛡️ High-Security Preset</button>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.applyPinPreset('all')">✅ Select All</button>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.applyPinPreset('none')">✕ Clear All</button>
+        </div>
       </div>
-      <div style="padding:14px 18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-        <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('cluster','join');go('cluster')">🔗 Join Existing Primary Server</button>
-        <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('cluster','updates');go('cluster')">⬆️ Check Upstream Module Updates</button>
-        <button type="button" class="btn" onclick="window.nsInfraSuite.openPinChange()">🔢 Manage My 4-Digit Infrastructure PIN</button>
+      ${modGroupsHtml}
+
+      <div class="ns-inf-form-grid" style="margin-top:14px;padding-top:14px;border-top:1px solid #e2e8f0">
+        <div class="ns-inf-field">
+          <label>2. Read-Only Users on PIN-Locked Modules</label>
+          <select id="nsPinReadOnlyMode">
+            <option value="all" ${state.pin.readOnlyMode==='all'?'selected':''}>🔒 Lock Both Read &amp; Write (Recommended — protects sensitive viewing)</option>
+            <option value="write_only" ${state.pin.readOnlyMode==='write_only'?'selected':''}>✏️ Write &amp; Admin Only (Read-Only users view without PIN)</option>
+            <option value="block_readonly" ${state.pin.readOnlyMode==='block_readonly'?'selected':''}>🚫 Block Read-Only Users Completely on Locked Modules</option>
+          </select>
+        </div>
+        <div class="ns-inf-field">
+          <label>3. Anti-PIN-Hijack (Stops Leaked Unconfigured Accounts!)</label>
+          <select id="nsPinAntiHijackMode">
+            <option value="all_users" ${state.pin.antiHijackMode==='all_users'?'selected':''}>🛡️ Strict — Require Admin 6-Digit Code for ALL Unenrolled Users (Recommended)</option>
+            <option value="admins_only" ${state.pin.antiHijackMode==='admins_only'?'selected':''}>🛡️ Admins Only — Require Admin 6-Digit Code for Unenrolled Admins</option>
+            <option value="off" ${state.pin.antiHijackMode==='off'?'selected':''}>⚠️ Open Self-Setup (Not Recommended)</option>
+          </select>
+        </div>
+        <div class="ns-inf-field">
+          <label>Auto-Lock Idle Timeout</label>
+          <select id="nsPinAutoLock">
+            ${[5,15,30,60,120].map(m=>`<option value="${m}" ${Number(state.pin.autoLockMinutes)===m?'selected':''}>${m} minutes</option>`).join('')}
+          </select>
+        </div>
+        <div class="ns-inf-field">
+          <label>Activation Code Expiry</label>
+          <select id="nsPinCodeTtl">
+            ${[10,15,30,60].map(m=>`<option value="${m}" ${Number(state.pin.codeTtlMinutes)===m?'selected':''}>${m} minutes</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button type="button" class="btn primary" id="nsSavePinPolicyBtn" onclick="window.nsInfraSuite.saveSettingsPinPolicy()">💾 Save 4-Digit PIN Security Policy</button>
+        <span style="font-size:12px;color:#64748b">Changes apply immediately across both browser UI and server backend APIs.</span>
+      </div>
+
+      <div style="margin-top:18px;padding-top:16px;border-top:1px solid #e2e8f0">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <div>
+            <b style="font-size:13.5px">4. User PIN Enrollment &amp; Anti-Hijack Activation Manager</b>
+            <div style="font-size:12px;color:#64748b">Unenrolled accounts cannot self-create a PIN if their password leaks — hand them a 1-Time 6-Digit Activation Code or Temporary 4-Digit PIN out-of-band.</div>
+          </div>
+          <button type="button" class="btn" onclick="window.nsInfraSuite.loadSettingsPinPanel()">↻ Refresh Users</button>
+        </div>
+        ${issued ? `
+          <div class="ns-pin-code-banner" id="nsIssuedCodeBanner">
+            <div>
+              <div style="font-size:12px;font-weight:800;color:#065f46">🎟️ 1-Time Activation Code Generated for <b>${escH(issued.username)}</b> (valid ${issued.expiresInMinutes} min · single-use)</div>
+              <div style="font-size:11.5px;color:#475569;margin-top:2px">Share this 6-digit code in person or by phone — it will NOT be shown again after closing.</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span class="ns-pin-big-code" id="nsIssuedCodeDigits">${escH(issued.activationCode)}</span>
+              <button type="button" class="btn primary" onclick="navigator.clipboard?.writeText('${escH(issued.activationCode)}');showToast('Activation code copied!')">📋 Copy</button>
+            </div>
+          </div>` : ''}
+        <div class="table-wrap"><table><thead><tr><th>USER</th><th>ROLE / DEPT</th><th>PIN ENROLLMENT STATUS</th><th>ACTIONS</th></tr></thead><tbody>
+          ${(state.pin.usersList||[]).map(u => `<tr>
+            <td><b>${escH(u.name)}</b><div class="asset-id">@${escH(u.username)}</div></td>
+            <td>${escH(u.role)}${u.dept ? ' · ' + escH(u.dept) : ''}</td>
+            <td>${statusBadge(u)}</td>
+            <td class="row-actions">
+              <button type="button" class="btn" onclick="window.nsInfraSuite.issueActivationCode('${escH(u.username)}')">🎟️ Issue 6-Digit Code</button>
+              <button type="button" class="btn" onclick="window.nsInfraSuite.openTempPinModal('${escH(u.username)}','${escH(u.name)}')">🔢 Set Temp PIN</button>
+              ${u.hasPin ? `<button type="button" class="btn" style="color:#b91c1c" onclick="window.nsInfraSuite.adminResetUserPin('${escH(u.username)}')">🔄 Reset PIN</button>` : ''}
+            </td>
+          </tr>`).join('') || '<tr><td colspan="4" class="empty-state">No users found.</td></tr>'}
+        </tbody></table></div>
       </div>
     `;
-    view.appendChild(card);
+  }
+
+  function togglePolicyMod(id, checked) {
+    const s = new Set(state.pin.lockedModules || []);
+    if (checked) s.add(id); else s.delete(id);
+    state.pin.lockedModules = [...s];
+    const chip = document.querySelector(`[data-pin-mod-chip="${id}"]`);
+    if (chip) chip.classList.toggle('checked', checked);
+    const b = document.getElementById('nsPinSelCountBadge');
+    if (b) b.textContent = `${state.pin.lockedModules.length} module(s) locked`;
+  }
+
+  function applyPinPreset(preset) {
+    if (preset === 'infra6') state.pin.lockedModules = ['pxe','remotedesk','endpoint','kvm','ssh','cluster'];
+    else if (preset === 'highsec') state.pin.lockedModules = [...HIGH_SECURITY_PRESET];
+    else if (preset === 'all') state.pin.lockedModules = PIN_MODULE_GROUPS.flatMap(g => g.items.map(x => x[0]));
+    else state.pin.lockedModules = [];
+    renderSettingsPinAdminPanel();
+  }
+
+  async function saveSettingsPinPolicy() {
+    try {
+      const payload = {
+        lockedModules: state.pin.lockedModules,
+        readOnlyMode: document.getElementById('nsPinReadOnlyMode')?.value || 'all',
+        antiHijackMode: document.getElementById('nsPinAntiHijackMode')?.value || 'all_users',
+        autoLockMinutes: parseInt(document.getElementById('nsPinAutoLock')?.value || '30', 10),
+        codeTtlMinutes: parseInt(document.getElementById('nsPinCodeTtl')?.value || '15', 10),
+      };
+      await req('/api/infra/pin/policy', { method: 'PUT', body: JSON.stringify(payload) });
+      await refreshPinStatus();
+      toast(`4-Digit PIN policy saved (${state.pin.lockedModules.length} module(s) protected)!`);
+      await loadSettingsPinPanel();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function issueActivationCode(username) {
+    try {
+      const r = await req('/api/infra/pin/issue-code', { method: 'POST', body: JSON.stringify({ username }) });
+      state.pin.lastIssued = r;
+      toast(`1-Time 6-Digit Activation Code issued for ${username}!`);
+      await loadSettingsPinPanel();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  function openTempPinModal(username, displayName) {
+    state.pin.tempTargetUser = username;
+    document.getElementById('nsTempPinTargetLbl').textContent = `Assign a temporary 4-digit PIN for ${displayName} (@${username}). They must replace it with their own private PIN on first unlock.`;
+    document.getElementById('nsTempPinInput').value = '';
+    document.getElementById('nsTempPinModal').classList.add('open');
+    setTimeout(() => document.getElementById('nsTempPinInput')?.focus(), 50);
+  }
+
+  async function confirmSetTempPin() {
+    const tp = (document.getElementById('nsTempPinInput')?.value || '').trim();
+    if (!/^\d{4}$/.test(tp)) return toast('Temporary PIN must be strictly 4 digits (0–9).');
+    try {
+      await req('/api/infra/pin/set-temp-pin', { method: 'POST', body: JSON.stringify({ username: state.pin.tempTargetUser, tempPin: tp }) });
+      document.getElementById('nsTempPinModal').classList.remove('open');
+      toast(`Temporary 4-digit PIN assigned to ${state.pin.tempTargetUser} (forced change on first unlock)!`);
+      await loadSettingsPinPanel();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function adminResetUserPin(username) {
+    if (!confirm(`Reset 4-digit PIN for "${username}"? Under Anti-Hijack mode, they will need a fresh 6-digit Activation Code to re-enroll.`)) return;
+    try {
+      await req('/api/infra/pin/admin-reset', { method: 'POST', body: JSON.stringify({ username }) });
+      toast(`PIN reset for ${username}!`);
+      await loadSettingsPinPanel();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  /* ---- UNIVERSAL MODULE NAVIGATION PIN GUARD (COVERS ALL 35 MODULES!) ---- */
+  if (typeof window.go === 'function' && !window.go.__nsPinWrapped) {
+    const _origGo = window.go;
+    const _wrappedGo = function(key) {
+      const out = _origGo.apply(this, arguments);
+      try {
+        if (typeof serverMode !== 'undefined' && serverMode && !['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(key)) {
+          const cm = canonMod(key);
+          if ((state.pin.blockedReadOnlyModules || []).includes(cm)) {
+            applyViewCurtain(key, true);
+          } else if ((state.pin.effectiveLockedModules || []).includes(cm) && (!state.pin.unlocked || !state.pin.hasPin || state.pin.mustChangePin)) {
+            applyViewCurtain(key, false);
+            promptUnlockView(key);
+          } else {
+            const vel = document.getElementById('view-' + key);
+            if (vel && vel.classList.contains('ns-pin-view-curtain')) {
+              vel.classList.remove('ns-pin-view-curtain');
+              vel.querySelectorAll(':scope > .ns-pin-curtain-shield').forEach(s => s.remove());
+            }
+          }
+        }
+      } catch (_) {}
+      return out;
+    };
+    _wrappedGo.__nsPinWrapped = true;
+    window.go = _wrappedGo;
+    try { go = _wrappedGo; } catch (_) {}
+  }
+
+  // Hydrate PIN policy & lock status right after server login/hydration
+  setTimeout(() => { if (typeof serverMode !== 'undefined' && serverMode) refreshPinStatus(); }, 400);
+  if (typeof window.hydrateServer === 'function' && !window.hydrateServer.__nsPinHyd) {
+    const _origHyd = window.hydrateServer;
+    const _wHyd = async function() {
+      const r = await _origHyd.apply(this, arguments);
+      setTimeout(() => refreshPinStatus(), 120);
+      return r;
+    };
+    _wHyd.__nsPinHyd = true;
+    window.hydrateServer = _wHyd;
+    try { hydrateServer = _wHyd; } catch (_) {}
   }
 
   function setTab(mod, tab) {
@@ -43595,7 +44176,9 @@ html[data-theme="dark"] .ns-inf-banner{background:rgba(14,165,233,.12);border-co
   window.nsInfraSuite = {
     openModule: (key) => loadModuleByKey(key, false),
     loadPxe, loadRemoteDesk, loadEndpoint, loadKvm, loadSsh, loadCluster,
-    setTab, openPinModal, closePinModal, pinKey, pinBack, pinClear, lockPin, openPinChange,
+    setTab, openPinModal, closePinModal, pinKey, pinBack, pinClear, lockPin, openPinChange, promptUnlockView,
+    refreshPinStatus, loadSettingsPinPanel, unlockSettingsPinAdmin, togglePolicyMod, applyPinPreset,
+    saveSettingsPinPolicy, issueActivationCode, openTempPinModal, confirmSetTempPin, adminResetUserPin,
     pxeUploadIso, pxeRegisterExternal, pxeDeleteImg, pxeAddHost, pxeDeleteHost, pxeSaveConfig,
     rdSavePeer, rdDelPeer, rdSaveConfig, rdHostOp,
     epSaveConfig, epSync, epAction, epHostOp,
