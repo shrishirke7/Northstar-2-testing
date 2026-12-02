@@ -106,7 +106,14 @@ app.config.update(
 
 @app.before_request
 def pause_api_during_restore():
-    request.max_content_length = 1024 * 1024 * 1024 if request.path == "/api/backups/restore" else (256 * 1024 * 1024 if request.path.startswith("/api/firmware-backups") else 64 * 1024 * 1024)
+    if request.path == "/api/pxe/images/upload":
+        request.max_content_length = 8 * 1024 * 1024 * 1024
+    elif request.path == "/api/backups/restore":
+        request.max_content_length = 1024 * 1024 * 1024
+    elif request.path.startswith("/api/firmware-backups"):
+        request.max_content_length = 256 * 1024 * 1024
+    else:
+        request.max_content_length = 64 * 1024 * 1024
     if request.path.startswith("/api/") and RESTORE_LOCK_PATH.exists():
         return jsonify(error="A backup restore is in progress. Please try again shortly."), 503
 DATABASE_URL = os.environ["DATABASE_URL"]
@@ -123,6 +130,7 @@ MODULE_IDS = (
     "visitors", "gatepass",
     "maintenance", "ageing", "parts", "users", "departments", "factories",
     "software", "firmware", "credentials", "network", "snmp", "notifications", "reports", "valuation", "billing",
+    "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster",
 )
 MODULE_DATA_KEYS = {
     "overview": ("assets", "software", "departments", "maintenance", "parts_catalog", "parts_inventory", "parts_stock_entries", "parts_assignments", "invoices"),
@@ -150,6 +158,12 @@ MODULE_DATA_KEYS = {
     "reports": ("assets", "software", "departments", "maintenance", "parts_catalog", "parts_inventory", "parts_stock_entries", "parts_assignments", "invoices", "vendors", "ip_mappings"),
     "valuation": ("assets", "software", "departments", "maintenance", "parts_catalog", "parts_inventory", "parts_stock_entries", "parts_assignments", "invoices"),
     "billing": ("invoices", "vendors", "departments", "manual_users"),
+    "pxe": ("assets", "departments"),
+    "remotedesk": ("assets", "manual_users", "departments"),
+    "endpoint": ("assets", "manual_users", "departments"),
+    "kvm": ("assets",),
+    "ssh": ("assets", "departments"),
+    "cluster": ("settings",),
 }
 MODULE_API_PATHS = {
     "/api/invoices": "billing", "/api/tickets": "tickets", "/api/tasks": "tasks", "/api/ad": "ad",
@@ -164,6 +178,13 @@ MODULE_API_PATHS = {
     "/api/monitoring": "network",
     "/api/notifications": "notifications",
     "/api/snmp-metrics": "snmp", "/api/snmp-monitors": "snmp", "/api/admin/snmp-monitors": "snmp",
+    "/api/pxe": "pxe",
+    "/api/remotedesk": "remotedesk",
+    "/api/endpoint": "endpoint",
+    "/api/kvm": "kvm",
+    "/api/ssh": "ssh",
+    "/api/cluster": "cluster",
+    "/api/infra/updates": "cluster",
 }
 
 _VAULT_LOCK = threading.Lock()
@@ -540,6 +561,14 @@ def ticket_manager(fn):
 
 @app.before_request
 def check_api_origin():
+    if request.path in (
+        "/api/remotedesk/register",
+        "/api/cluster/accept-join",
+        "/api/cluster/heartbeat",
+        "/api/cluster/sync/export",
+        "/api/cluster/sync/apply",
+    ):
+        return None
     if request.path.startswith("/api/") and request.method in ("POST", "PUT", "PATCH", "DELETE"):
         origin = request.headers.get("Origin")
         if origin and origin.rstrip("/") != request.host_url.rstrip("/"):
@@ -555,9 +584,12 @@ def enforce_module_access():
         return None
     path = request.path
     method = request.method
-    if path.startswith(("/api/internal/", "/api/public/")) or path in (
+    if path.startswith(("/api/internal/", "/api/public/", "/api/infra/pin/")) or path in (
         "/api/login", "/api/logout", "/api/profile", "/api/profile/preferences",
-        "/api/tile-configs",
+        "/api/tile-configs", "/api/infra/overview-metrics",
+        "/api/remotedesk/register", "/api/setup/join-cluster",
+        "/api/cluster/accept-join", "/api/cluster/heartbeat",
+        "/api/cluster/sync/export", "/api/cluster/sync/apply",
         "/api/account/password", "/api/account/profile-picture", "/api/account/recovery-answers",
         "/api/account/logout-all", "/api/data", "/api/live-alerts-feed", "/api/live-pulse",
         "/api/live-stream",
@@ -628,8 +660,9 @@ def enforce_module_access():
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "DENY")
-    if request.path in ("/", "/setup", "/portal") or (request.path.startswith("/api/") and request.path not in ("/api/live-stream", "/api/public/live-stream")):
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.path == "/remote-desk" else "DENY")
+    is_sse = request.path in ("/api/live-stream", "/api/public/live-stream") or (request.path.startswith("/api/ssh/sessions/") and request.path.endswith("/stream"))
+    if request.path in ("/", "/setup", "/portal", "/ssh-terminal", "/remote-desk") or (request.path.startswith("/api/") and not is_sse):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
     try:
@@ -2534,6 +2567,10 @@ def get_notification_history():
         elif ev_kind == "software_expiry":
             can_sw = is_adm or module_access(who, "software", write=False)
             if not can_sw:
+                continue
+        elif ev_kind == "infra_update":
+            can_cl = is_adm or module_access(who, "cluster", write=False)
+            if not can_cl:
                 continue
         elif _is_device_notif_event(ev):
             if _is_cctv_notif_event(ev):
@@ -23011,6 +23048,23 @@ def check_software_expiry_alerts():
         res = _check_software_expiry_alerts_in_conn(conn)
     return jsonify(res)
 
+
+import sys as _sys
+if str(ROOT) not in _sys.path:
+    _sys.path.insert(0, str(ROOT))
+from infra_suite import register_infra_routes as _register_infra_routes
+
+_register_infra_routes(app, {
+    "db": lambda: db(),
+    "signed_in": signed_in,
+    "admin_required": administrator,
+    "updater_ipc": lambda payload, timeout=180: _updater_ipc(payload, timeout=timeout),
+    "record_notification": _record_notification_event,
+    "upload_dir": UPLOAD_DIR,
+    "app_secret": APP_SECRET,
+    "app_dir": ROOT,
+    "setup_complete": lambda: setup_complete(),
+})
 
 init_db()
 _start_returnable_scheduler()

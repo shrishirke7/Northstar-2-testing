@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Northstar Remote Desk — LAN Screen Control</title>
+  <style>
+    :root {
+      --bg: #0b1117; --panel: #111923; --panel-2: #172331; --border: #243447;
+      --text: #e6edf3; --muted: #8ea0b5; --accent: #10b981; --blue: #3b82f6;
+      --warn: #f59e0b; --danger: #ef4444; --mono: "JetBrains Mono", Consolas, monospace;
+      --sans: "Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); }
+    .app { display: flex; flex-direction: column; height: 100vh; }
+    .topbar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border);
+    }
+    .target-info { display: flex; align-items: center; gap: 12px; }
+    .icon-box {
+      width: 34px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center;
+      background: linear-gradient(135deg, #3b82f6, #1d4ed8); font-size: 16px;
+    }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--panel-2); color: var(--text);
+      font-size: 12px; font-weight: 600; cursor: pointer; text-decoration: none; transition: .15s;
+    }
+    .btn:hover { border-color: #3b82f6; background: #1e2d3f; }
+    .btn-primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+    .btn-primary:hover { background: #3b82f6; }
+    .btn-green { background: #10b981; border-color: #10b981; color: #052e16; }
+    .btn-green:hover { background: #34d399; }
+    .btn-danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.4); color: #fca5a5; }
+    .mode-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 8px 16px; background: #0e1620; border-bottom: 1px solid var(--border);
+    }
+    .seg { display: inline-flex; background: #0b1117; border: 1px solid var(--border); border-radius: 9px; padding: 3px; }
+    .seg button {
+      border: none; background: transparent; color: var(--muted); padding: 6px 12px;
+      border-radius: 7px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .seg button.active { background: #2563eb; color: #fff; }
+    .stage { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: auto; }
+    .browser-stage { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+    .cred-strip {
+      display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 8px 16px;
+      background: rgba(59,130,246,.08); border-bottom: 1px solid rgba(59,130,246,.22); font-size: 12px;
+    }
+    .kv { display: inline-flex; align-items: center; gap: 6px; }
+    .kv code {
+      background: #0b1117; border: 1px solid var(--border); padding: 2px 7px; border-radius: 6px;
+      font-family: var(--mono); color: #93c5fd; font-size: 12px;
+    }
+    .viewer-frame { flex: 1; width: 100%; border: none; background: #070b10; min-height: 460px; }
+    .rustdesk-stage { max-width: 780px; margin: 28px auto; padding: 0 16px; width: 100%; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 20px; margin-bottom: 16px;
+    }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 14px 0; }
+    .stat-box { background: #0b1117; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+    .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+    .stat-val { font-size: 15px; font-weight: 700; font-family: var(--mono); margin-top: 4px; word-break: break-all; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 99px;
+      font-size: 11px; font-weight: 700; background: rgba(16,185,129,.16); color: #6ee7b7;
+    }
+    /* 4-Digit Numeric PIN Gate */
+    .pin-overlay {
+      position: fixed; inset: 0; z-index: 9999; background: rgba(7,11,16,.93); backdrop-filter: blur(8px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .pin-overlay.open { display: flex; }
+    .pin-card {
+      width: 100%; max-width: 360px; background: #111923; border: 1px solid #25364a;
+      border-radius: 18px; padding: 24px; text-align: center; box-shadow: 0 24px 64px rgba(0,0,0,.6);
+    }
+    .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 18px 0; }
+    .pin-dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid #475569; transition: .15s; }
+    .pin-dot.filled { background: #3b82f6; border-color: #3b82f6; box-shadow: 0 0 12px rgba(59,130,246,.55); }
+    .pin-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 240px; margin: 0 auto; }
+    .pin-key {
+      height: 50px; border-radius: 12px; border: 1px solid #263547; background: #16212e;
+      color: #f1f5f9; font-size: 18px; font-weight: 700; cursor: pointer;
+    }
+    .pin-key:hover { background: #1f2f42; border-color: #3b82f6; }
+    .pin-err { color: #f87171; font-size: 12px; min-height: 18px; margin-top: 10px; }
+    .toast {
+      position: fixed; bottom: 16px; right: 16px; z-index: 10000; padding: 10px 14px;
+      border-radius: 10px; background: #16212e; border: 1px solid #3b82f6; color: #e6edf3;
+      font-size: 12.5px; font-weight: 600; display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="target-info">
+        <div class="icon-box">🖥️</div>
+        <div>
+          <div style="font-weight:700;font-size:14.5px;" id="rdTargetName">Remote Desk — Connecting…</div>
+          <div style="font-size:11.5px;color:var(--muted);" id="rdTargetMeta">LAN-Only Zero-Internet Remote Control</div>
+        </div>
+        <span class="badge" id="rdTimer">00:00</span>
+      </div>
+      <div class="controls">
+        <button class="btn" onclick="copyVal('id')">📋 Copy RustDesk ID</button>
+        <button class="btn" onclick="copyVal('pwd')">🔑 Copy Password</button>
+        <button class="btn" onclick="toggleFullscreen()">⛶ Fullscreen</button>
+        <button class="btn btn-danger" onclick="lockPinNow()">🔒 Lock PIN</button>
+        <a class="btn" href="/" style="text-decoration:none;">← Dashboard</a>
+      </div>
+    </header>
+
+    <div class="mode-bar">
+      <div class="seg">
+        <button id="tabBrowser" class="active" onclick="setMode('browser')">🌐 In-Browser LAN Screen (Guacamole RDP/VNC)</button>
+        <button id="tabRustdesk" onclick="setMode('rustdesk')">🖥️ RustDesk OSS LAN Client</button>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);">
+        100% Official Open-Source LAN Stack · Zero External Cloud / Zero License Violation
+      </div>
+    </div>
+
+    <div class="stage">
+      <!-- Mode 1: In-Browser LAN Screen (Apache Guacamole / Self-Hosted Web Client) -->
+      <div id="paneBrowser" class="browser-stage">
+        <div class="cred-strip">
+          <div class="kv"><span>Host IP:</span><code id="bIp">—</code></div>
+          <div class="kv"><span>Protocol:</span><code id="bProto">RDP :3389</code></div>
+          <div class="kv"><span>User:</span><code id="bUser">—</code></div>
+          <div class="kv"><span>Password:</span><code id="bPwd">••••••••</code>
+            <button class="btn" style="padding:3px 8px;font-size:11px;" onclick="toggleShowPwd()">👁</button>
+          </div>
+          <a id="btnOpenGuacNew" class="btn btn-primary" target="_blank" rel="noopener" href="#">Open Full Gateway ↗</a>
+        </div>
+        <iframe id="viewerFrame" class="viewer-frame" title="LAN Remote Desktop Viewer"></iframe>
+      </div>
+
+      <!-- Mode 2: Official RustDesk OSS Self-Hosted LAN Client -->
+      <div id="paneRustdesk" class="rustdesk-stage" style="display:none;">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+            <div>
+              <h2 style="margin:0 0 4px;font-size:18px;">Official RustDesk OSS — LAN Direct Launch</h2>
+              <div style="font-size:12.5px;color:var(--muted);">
+                Connects directly over your local LAN relay (<code>hbbs</code> / <code>hbbr</code>) with zero internet dependency.
+              </div>
+            </div>
+            <a id="btnLaunchRustdesk" class="btn btn-green" href="#" style="font-size:13px;padding:10px 16px;">▶ Launch RustDesk Now ↗</a>
+          </div>
+          <div class="grid-2">
+            <div class="stat-box"><div class="stat-label">RustDesk Peer ID</div><div class="stat-val" id="rPeerId">Not registered</div></div>
+            <div class="stat-box"><div class="stat-label">Stored Password</div><div class="stat-val" id="rPeerPwd">—</div></div>
+            <div class="stat-box"><div class="stat-label">LAN Relay Server (hbbs/hbbr)</div><div class="stat-val" id="rRelayHost">—</div></div>
+            <div class="stat-box"><div class="stat-label">Server Ed25519 Public Key</div><div class="stat-val" style="font-size:12px;" id="rPubKey">—</div></div>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px;">
+            <a class="btn" href="/api/remotedesk/installer/windows">⬇ Windows LAN Auto-Setup (.ps1)</a>
+            <a class="btn" href="/api/remotedesk/installer/ubuntu">⬇ Ubuntu LAN Auto-Setup (.sh)</a>
+            <button class="btn" onclick="copyVal('id')">📋 Copy RustDesk ID</button>
+            <button class="btn" onclick="copyVal('pwd')">🔑 Copy Password</button>
+          </div>
+        </div>
+        <div class="card" style="font-size:12.5px;color:var(--muted);line-height:1.6;">
+          <b style="color:var(--text);">License &amp; Compliance Note:</b> Northstar deploys the official unmodified open-source
+          <code>rustdesk/rustdesk-server</code> (<code>hbbs</code>/<code>hbbr</code>) on your local server for RustDesk desktop clients, and pairs it with Apache-2.0
+          <b>Apache Guacamole</b> for pure-browser LAN RDP/VNC screen control — fully respecting RustDesk's open-source license with zero proprietary code modification.
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Strictly 4-Digit Numeric App-Lock PIN Gate -->
+  <div class="pin-overlay" id="pinOverlay">
+    <div class="pin-card">
+      <div style="font-size:28px;margin-bottom:6px;">🔐</div>
+      <div style="font-size:17px;font-weight:700;" id="pinTitle">Enter 4-Digit PIN</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:4px;" id="pinSub">Your personal 4-digit numeric PIN protects Remote Desk sessions.</div>
+      <div class="pin-dots" id="pinDots">
+        <span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span><span class="pin-dot"></span>
+      </div>
+      <div class="pin-pad">
+        <button class="pin-key" onclick="pinDigit('1')">1</button>
+        <button class="pin-key" onclick="pinDigit('2')">2</button>
+        <button class="pin-key" onclick="pinDigit('3')">3</button>
+        <button class="pin-key" onclick="pinDigit('4')">4</button>
+        <button class="pin-key" onclick="pinDigit('5')">5</button>
+        <button class="pin-key" onclick="pinDigit('6')">6</button>
+        <button class="pin-key" onclick="pinDigit('7')">7</button>
+        <button class="pin-key" onclick="pinDigit('8')">8</button>
+        <button class="pin-key" onclick="pinDigit('9')">9</button>
+        <button class="pin-key" style="font-size:13px;color:var(--muted);" onclick="pinClear()">CLR</button>
+        <button class="pin-key" onclick="pinDigit('0')">0</button>
+        <button class="pin-key" style="font-size:15px;" onclick="pinBackspace()">⌫</button>
+      </div>
+      <div class="pin-err" id="pinErr"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toastBox"></div>
+
+  <script>
+    let targetData = null;
+    let showPwd = false;
+    let startSec = 0;
+    let pinMode = 'unlock', pinBuffer = '', pinFirstEntry = '';
+
+    function toast(msg) {
+      const el = document.getElementById('toastBox');
+      el.textContent = msg; el.style.display = 'block';
+      clearTimeout(window._t); window._t = setTimeout(() => el.style.display = 'none', 3000);
+    }
+
+    async function api(url, method = 'GET', body = null) {
+      const opts = { method, headers: { 'X-Requested-With': 'NorthstarIT' }, credentials: 'same-origin' };
+      if (body !== null) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
+      const res = await fetch(url, opts);
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (res.status === 401) { location.href = '/'; throw new Error('Sign in required'); }
+      if (res.status === 423 && data.code === 'infra_pin_required') {
+        openPinGate(data.hasPin ? 'unlock' : 'setup1');
+        throw new Error('PIN required');
+      }
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      return data;
+    }
+
+    function openPinGate(mode) {
+      pinMode = mode; pinBuffer = '';
+      if (mode === 'setup1') {
+        pinFirstEntry = '';
+        document.getElementById('pinTitle').textContent = 'Create Your 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Set a 4-digit numeric app lock PIN (0–9 only).';
+      } else if (mode === 'setup2') {
+        document.getElementById('pinTitle').textContent = 'Confirm 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Re-enter the same 4 digits.';
+      } else {
+        document.getElementById('pinTitle').textContent = 'Enter 4-Digit PIN';
+        document.getElementById('pinSub').textContent = 'Unlock your personal Infrastructure PIN to view remote screen.';
+      }
+      document.getElementById('pinErr').textContent = '';
+      renderPinDots();
+      document.getElementById('pinOverlay').classList.add('open');
+    }
+    function renderPinDots() { document.querySelectorAll('#pinDots .pin-dot').forEach((d, i) => d.classList.toggle('filled', i < pinBuffer.length)); }
+    function pinDigit(d) { if (!/^\d$/.test(d) || pinBuffer.length >= 4) return; pinBuffer += d; renderPinDots(); if (pinBuffer.length === 4) setTimeout(submitPin, 80); }
+    function pinBackspace() { pinBuffer = pinBuffer.slice(0, -1); renderPinDots(); }
+    function pinClear() { pinBuffer = ''; renderPinDots(); }
+
+    async function submitPin() {
+      const errEl = document.getElementById('pinErr');
+      errEl.textContent = '';
+      try {
+        if (pinMode === 'setup1') { pinFirstEntry = pinBuffer; openPinGate('setup2'); return; }
+        if (pinMode === 'setup2') {
+          if (pinBuffer !== pinFirstEntry) { openPinGate('setup1'); document.getElementById('pinErr').textContent = 'PINs did not match.'; return; }
+          await api('/api/infra/pin/setup', 'POST', { pin: pinBuffer });
+          document.getElementById('pinOverlay').classList.remove('open');
+          await loadLaunch(); return;
+        }
+        await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
+        document.getElementById('pinOverlay').classList.remove('open');
+        await loadLaunch();
+      } catch (e) { pinBuffer = ''; renderPinDots(); errEl.textContent = e.message || 'Invalid PIN'; }
+    }
+    async function lockPinNow() { try { await api('/api/infra/pin/lock', 'POST', {}); } catch (_) {} openPinGate('unlock'); }
+
+    document.addEventListener('keydown', (e) => {
+      if (!document.getElementById('pinOverlay').classList.contains('open')) return;
+      if (/^\d$/.test(e.key)) { e.preventDefault(); pinDigit(e.key); }
+      else if (e.key === 'Backspace') { e.preventDefault(); pinBackspace(); }
+    });
+
+    function setMode(m) {
+      document.getElementById('tabBrowser').classList.toggle('active', m === 'browser');
+      document.getElementById('tabRustdesk').classList.toggle('active', m === 'rustdesk');
+      document.getElementById('paneBrowser').style.display = m === 'browser' ? 'flex' : 'none';
+      document.getElementById('paneRustdesk').style.display = m === 'rustdesk' ? 'block' : 'none';
+    }
+
+    function toggleShowPwd() {
+      showPwd = !showPwd;
+      paintPwd();
+    }
+    function paintPwd() {
+      const pwd = (targetData && targetData.password) || '';
+      document.getElementById('bPwd').textContent = pwd ? (showPwd ? pwd : '••••••••') : 'Not stored';
+      document.getElementById('rPeerPwd').textContent = pwd ? (showPwd ? pwd : '•••••••• (click Copy)') : 'Not stored';
+    }
+
+    function copyVal(which) {
+      if (!targetData) return;
+      const val = which === 'id' ? targetData.rustdeskId : targetData.password;
+      if (!val) return toast('No ' + (which === 'id' ? 'RustDesk ID' : 'password') + ' saved for this device yet.');
+      navigator.clipboard.writeText(val).then(() => toast('Copied to clipboard!')).catch(() => toast(val));
+    }
+
+    function toggleFullscreen() {
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+      else document.exitFullscreen().catch(() => {});
+    }
+
+    async function loadLaunch() {
+      const params = new URLSearchParams(location.search);
+      const payload = {
+        assetTag: params.get('asset') || '',
+        peerId: params.get('peer') || '',
+        username: params.get('user') || '',
+        ip: params.get('ip') || '',
+        mode: params.get('mode') || 'auto',
+      };
+      const res = await api('/api/remotedesk/launch', 'POST', payload);
+      targetData = res.target || {};
+      document.title = `Remote Desk — ${targetData.name || 'LAN Session'}`;
+      document.getElementById('rdTargetName').textContent = targetData.name || targetData.ip || 'LAN Target';
+      document.getElementById('rdTargetMeta').textContent = [
+        targetData.assetTag ? 'Asset: ' + targetData.assetTag : '',
+        targetData.ip ? 'IP: ' + targetData.ip : '',
+        targetData.os ? 'OS: ' + targetData.os : '',
+        targetData.rustdeskId ? 'RustDesk ID: ' + targetData.rustdeskId : '',
+      ].filter(Boolean).join(' · ');
+
+      document.getElementById('bIp').textContent = targetData.ip || 'Not set';
+      document.getElementById('bProto').textContent = `${(targetData.protocol || 'rdp').toUpperCase()} :${targetData.port || 3389}`;
+      document.getElementById('bUser').textContent = targetData.rdpUser || '—';
+      paintPwd();
+
+      const webUrl = targetData.rustdeskWebUrl || targetData.guacamoleUrl || '';
+      document.getElementById('btnOpenGuacNew').href = webUrl || '#';
+      const frame = document.getElementById('viewerFrame');
+      if (webUrl) {
+        frame.src = webUrl;
+      }
+
+      document.getElementById('rPeerId').textContent = targetData.rustdeskId || 'Not registered yet';
+      document.getElementById('rRelayHost').textContent = targetData.rustdeskServerHost || '—';
+      document.getElementById('rPubKey').textContent = targetData.rustdeskPublicKey || 'Start RustDesk LAN stack on host to auto-generate key';
+      const rdLink = document.getElementById('btnLaunchRustdesk');
+      if (targetData.rustdeskUri) {
+        rdLink.href = targetData.rustdeskUri;
+      } else {
+        rdLink.href = '#';
+        rdLink.onclick = (e) => { e.preventDefault(); toast('Register this device RustDesk ID first using the LAN installer script.'); };
+      }
+      if (params.get('mode') === 'rustdesk') setMode('rustdesk');
+
+      if (!window._timerStarted) {
+        window._timerStarted = true;
+        setInterval(() => {
+          startSec++;
+          const m = String(Math.floor(startSec / 60)).padStart(2, '0');
+          const s = String(startSec % 60).padStart(2, '0');
+          document.getElementById('rdTimer').textContent = `${m}:${s}`;
+        }, 1000);
+      }
+    }
+
+    (async () => {
+      try {
+        const st = await api('/api/infra/pin/status');
+        if (!st.hasPin) openPinGate('setup1');
+        else if (!st.unlocked) openPinGate('unlock');
+        else await loadLaunch();
+      } catch (e) { console.error(e); }
+    })();
+  </script>
+</body>
+</html>

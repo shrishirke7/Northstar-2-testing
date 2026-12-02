@@ -685,7 +685,7 @@ def _configure_host_nginx(tokens, mdns_hosts, short_names, http_port):
         f"    server_name {server_line};\n\n"
         "    client_max_body_size 1g;\n"
         "    client_body_timeout 3600s;\n\n"
-        "    location ~ ^/api/(public/)?live-stream$ {\n"
+        "    location ~ ^/api/((public/)?live-stream|ssh/sessions/[^/]+/stream)$ {\n"
         f"        proxy_pass http://127.0.0.1:{http_port};\n"
         "        proxy_http_version 1.1;\n"
         "        proxy_buffering off;\n"
@@ -862,6 +862,505 @@ def apply_network_config(site_name, http_port, https_port):
     }
 
 
+_SAFE_VM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _docker_container_running(name_substr):
+    try:
+        out = subprocess.check_output(
+            ["docker", "ps", "--format", "{{.Names}}|{{.Status}}|{{.Image}}"],
+            text=True, stderr=subprocess.DEVNULL, timeout=8,
+        )
+        matches = []
+        for line in out.splitlines():
+            parts = line.split("|", 2)
+            if len(parts) == 3 and name_substr.lower() in parts[0].lower():
+                matches.append({"name": parts[0], "status": parts[1], "image": parts[2]})
+        return matches
+    except Exception:
+        return []
+
+
+def _pxe_status():
+    dnsmasq_host = False
+    try:
+        proc = subprocess.run(["systemctl", "is-active", "--quiet", "dnsmasq"], timeout=3)
+        dnsmasq_host = proc.returncode == 0
+    except Exception:
+        pass
+    containers = _docker_container_running("pxe-dnsmasq")
+    return {
+        "ok": True,
+        "available": True,
+        "running": dnsmasq_host or bool(containers),
+        "mode": "docker" if containers else ("systemd" if dnsmasq_host else "stopped"),
+        "containers": containers,
+        "lanIp": _detect_server_lan_ip(),
+    }
+
+
+def _pxe_apply(cfg):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    enabled = bool(cfg.get("enabled"))
+    lan_ip = str(cfg.get("serverIp") or _detect_server_lan_ip()).strip()
+    iface = re.sub(r"[^A-Za-z0-9._-]", "", str(cfg.get("interface") or ""))
+    mode = "full" if cfg.get("mode") == "full" else "proxy"
+    pxe_conf_dir = INSTALL_DIR / "pxe-config"
+    pxe_conf_dir.mkdir(parents=True, exist_ok=True)
+    conf_lines = [
+        "# Auto-managed by Northstar PXE Module",
+        "port=0",
+        "log-dhcp",
+        "enable-tftp",
+        "tftp-root=/tftpboot",
+        f"interface={iface}" if iface else "bind-dynamic",
+    ]
+    if mode == "proxy":
+        conf_lines.append(f"dhcp-range={lan_ip},proxy")
+    else:
+        r_start = str(cfg.get("dhcpRangeStart") or "").strip()
+        r_end = str(cfg.get("dhcpRangeEnd") or "").strip()
+        if r_start and r_end:
+            conf_lines.append(f"dhcp-range={r_start},{r_end},255.255.255.0,12h")
+    conf_lines.extend([
+        "dhcp-match=set:ipxe,175",
+        "dhcp-match=set:efi-x86_64,option:client-arch,7",
+        "dhcp-match=set:efi-x86_64,option:client-arch,9",
+        "dhcp-boot=tag:!ipxe,tag:!efi-x86_64,undionly.kpxe",
+        "dhcp-boot=tag:!ipxe,tag:efi-x86_64,ipxe.efi",
+        f"dhcp-boot=tag:ipxe,http://{lan_ip}:{os.getenv('HTTP_PORT','8848')}/pxe/menu.ipxe",
+        "pxe-service=x86PC,\"Northstar PXE Boot (BIOS)\",undionly.kpxe",
+        "pxe-service=X86-64_EFI,\"Northstar PXE Boot (UEFI)\",ipxe.efi",
+    ])
+    (pxe_conf_dir / "dnsmasq.conf").write_text("\n".join(conf_lines) + "\n", encoding="utf-8")
+    try:
+        if enabled:
+            run_cmd(["docker", "compose", "--profile", "pxe", "up", "-d", "pxe-dnsmasq"], cwd=INSTALL_DIR, timeout=180)
+            for rule in ("67/udp", "69/udp", "4011/udp"):
+                try:
+                    run_cmd(["ufw", "allow", rule], timeout=10)
+                except Exception:
+                    pass
+        else:
+            run_cmd(["docker", "compose", "--profile", "pxe", "stop", "pxe-dnsmasq"], cwd=INSTALL_DIR, timeout=60)
+    except Exception as exc:
+        return {"ok": False, "error": f"PXE container action failed: {exc}", **_pxe_status()}
+    return {**_pxe_status(), "applied": True}
+
+
+def _remotedesk_manage(op, cfg):
+    data_dir = INSTALL_DIR / "rustdesk-data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    pub_key_file = data_dir / "id_ed25519.pub"
+    if op in ("start", "restart"):
+        try:
+            run_cmd(["docker", "compose", "--profile", "remotedesk", "up", "-d", "rustdesk-hbbs", "rustdesk-hbbr", "guacd", "guacamole"], cwd=INSTALL_DIR, timeout=240)
+            for rule in ("21115/tcp", "21116/tcp", "21116/udp", "21117/tcp", "21118/tcp", "21119/tcp", "8085/tcp"):
+                try:
+                    run_cmd(["ufw", "allow", rule], timeout=10)
+                except Exception:
+                    pass
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    elif op == "stop":
+        try:
+            run_cmd(["docker", "compose", "--profile", "remotedesk", "stop", "rustdesk-hbbs", "rustdesk-hbbr", "guacd", "guacamole"], cwd=INSTALL_DIR, timeout=90)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    pub_key = pub_key_file.read_text(encoding="utf-8", errors="ignore").strip() if pub_key_file.is_file() else ""
+    rd_c = _docker_container_running("rustdesk")
+    guac_c = _docker_container_running("guacamole") + _docker_container_running("guacd")
+    return {
+        "ok": True,
+        "available": True,
+        "rustdeskRunning": len(rd_c) >= 1,
+        "guacamoleRunning": len(guac_c) >= 1,
+        "containers": rd_c + guac_c,
+        "publicKey": pub_key,
+        "lanIp": _detect_server_lan_ip(),
+    }
+
+
+def _wazuh_manage(op, cfg):
+    wz_dir = INSTALL_DIR / "wazuh-docker" / "single-node"
+    if op == "install_start":
+        if not wz_dir.is_dir():
+            try:
+                run_cmd(["git", "clone", "--depth", "1", "-b", "v4.9.2", "https://github.com/wazuh/wazuh-docker.git", str(INSTALL_DIR / "wazuh-docker")], timeout=180)
+                run_cmd(["docker", "compose", "-f", "generate-indexer-certs.yml", "run", "--rm", "generator"], cwd=wz_dir, timeout=180)
+            except Exception as exc:
+                return {"ok": False, "error": f"Official Wazuh setup failed: {exc}"}
+        try:
+            run_cmd(["docker", "compose", "up", "-d"], cwd=wz_dir, timeout=300)
+            for rule in ("1514/tcp", "1515/tcp", "55000/tcp", "8443/tcp"):
+                try:
+                    run_cmd(["ufw", "allow", rule], timeout=10)
+                except Exception:
+                    pass
+        except Exception as exc:
+            return {"ok": False, "error": f"Wazuh start failed: {exc}"}
+    elif op == "stop" and wz_dir.is_dir():
+        try:
+            run_cmd(["docker", "compose", "stop"], cwd=wz_dir, timeout=120)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    elif op == "restart" and wz_dir.is_dir():
+        try:
+            run_cmd(["docker", "compose", "restart"], cwd=wz_dir, timeout=180)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    c_list = _docker_container_running("wazuh")
+    return {
+        "ok": True,
+        "available": True,
+        "installed": wz_dir.is_dir() or bool(c_list),
+        "running": len(c_list) > 0,
+        "containers": c_list,
+        "lanIp": _detect_server_lan_ip(),
+    }
+
+
+def _kvm_info():
+    has_virsh = bool(shutil.which("virsh"))
+    has_kvm = Path("/dev/kvm").exists()
+    cpu_cores = os.cpu_count() or 1
+    mem_total_mb, mem_avail_mb = 0, 0
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if line.startswith("MemTotal:"):
+                mem_total_mb = int(line.split()[1]) // 1024
+            elif line.startswith("MemAvailable:"):
+                mem_avail_mb = int(line.split()[1]) // 1024
+    except Exception:
+        pass
+    disk_free_gb, disk_total_gb = 0, 0
+    try:
+        st = shutil.disk_usage("/var/lib/libvirt/images" if Path("/var/lib/libvirt/images").exists() else "/")
+        disk_total_gb = round(st.total / (1024 ** 3), 1)
+        disk_free_gb = round(st.free / (1024 ** 3), 1)
+    except Exception:
+        pass
+    bridges = ["default"]
+    if has_virsh:
+        try:
+            out = subprocess.check_output(["virsh", "net-list", "--name"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            found = [x.strip() for x in out.splitlines() if x.strip()]
+            if found:
+                bridges = found
+        except Exception:
+            pass
+    return {
+        "ok": True,
+        "available": has_virsh,
+        "kvmHardwareAccel": has_kvm,
+        "cpuCores": cpu_cores,
+        "memTotalMb": mem_total_mb,
+        "memAvailMb": mem_avail_mb,
+        "diskTotalGb": disk_total_gb,
+        "diskFreeGb": disk_free_gb,
+        "networks": bridges,
+        "lanIp": _detect_server_lan_ip(),
+    }
+
+
+def _kvm_list_vms():
+    if not shutil.which("virsh"):
+        return {"ok": True, "available": False, "vms": []}
+    vms = []
+    try:
+        out = subprocess.check_output(["virsh", "list", "--all"], text=True, stderr=subprocess.DEVNULL, timeout=10)
+        for line in out.splitlines()[2:]:
+            parts = line.strip().split(None, 2)
+            if len(parts) < 3:
+                continue
+            vm_id, vm_name, vm_state = parts[0], parts[1], parts[2].strip()
+            vcpus, mem_mb, autostart = 0, 0, False
+            try:
+                info = subprocess.check_output(["virsh", "dominfo", vm_name], text=True, stderr=subprocess.DEVNULL, timeout=5)
+                for il in info.splitlines():
+                    if il.startswith("CPU(s):"):
+                        vcpus = int(il.split(":", 1)[1].strip())
+                    elif il.startswith("Max memory:"):
+                        mem_mb = int(il.split(":", 1)[1].strip().split()[0]) // 1024
+                    elif il.startswith("Autostart:"):
+                        autostart = "enable" in il.lower()
+            except Exception:
+                pass
+            vms.append({
+                "id": vm_id,
+                "name": vm_name,
+                "state": vm_state,
+                "vcpus": vcpus,
+                "ramMb": mem_mb,
+                "autostart": autostart,
+                "source": "libvirt",
+            })
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "vms": []}
+    return {"ok": True, "available": True, "vms": vms}
+
+
+def _kvm_vm_action(vm_name, op):
+    if not _SAFE_VM_RE.match(str(vm_name or "")):
+        return {"ok": False, "error": "Invalid VM name."}
+    if not shutil.which("virsh"):
+        return {"ok": False, "error": "virsh / libvirtd is not installed on Ubuntu host. Run: sudo apt install -y qemu-kvm libvirt-daemon-system virtinst"}
+    cmd_map = {
+        "start": ["virsh", "start", vm_name],
+        "shutdown": ["virsh", "shutdown", vm_name],
+        "destroy": ["virsh", "destroy", vm_name],
+        "reboot": ["virsh", "reboot", vm_name],
+        "suspend": ["virsh", "suspend", vm_name],
+        "resume": ["virsh", "resume", vm_name],
+        "autostart_on": ["virsh", "autostart", vm_name],
+        "autostart_off": ["virsh", "autostart", "--disable", vm_name],
+        "delete": ["virsh", "undefine", vm_name, "--remove-all-storage"],
+    }
+    cmd = cmd_map.get(op)
+    if not cmd:
+        return {"ok": False, "error": "Unsupported KVM action."}
+    try:
+        out = run_cmd(cmd, timeout=60)
+        return {"ok": True, "output": out}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _kvm_create_vm(req):
+    name = str(req.get("name") or "").strip()
+    if not _SAFE_VM_RE.match(name):
+        return {"ok": False, "error": "Invalid VM name."}
+    if not shutil.which("virt-install"):
+        return {"ok": False, "error": "virt-install is not installed on Ubuntu host. Run: sudo apt install -y qemu-kvm libvirt-daemon-system virtinst"}
+    vcpus = max(1, min(64, int(req.get("vcpus") or 2)))
+    ram_mb = max(512, min(131072, int(req.get("ramMb") or 2048)))
+    disk_gb = max(8, min(4096, int(req.get("diskGb") or 40)))
+    network = re.sub(r"[^A-Za-z0-9._-]", "", str(req.get("network") or "default")) or "default"
+    iso_path = str(req.get("isoPath") or "").strip()
+    img_dir = Path("/var/lib/libvirt/images")
+    img_dir.mkdir(parents=True, exist_ok=True)
+    disk_file = img_dir / f"{name}.qcow2"
+    cmd = [
+        "virt-install",
+        "--name", name,
+        "--vcpus", str(vcpus),
+        "--memory", str(ram_mb),
+        "--disk", f"path={disk_file},size={disk_gb},format=qcow2",
+        "--network", f"network={network}",
+        "--graphics", "vnc,listen=127.0.0.1",
+        "--os-variant", "generic",
+        "--noautoconsole",
+    ]
+    if iso_path and Path(iso_path).is_file():
+        cmd.extend(["--cdrom", iso_path])
+    else:
+        cmd.append("--pxe")
+    try:
+        out = run_cmd(cmd, timeout=180)
+        return {"ok": True, "output": out, "diskPath": str(disk_file)}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _kvm_snapshots(vm_name, op, snap_name):
+    if not _SAFE_VM_RE.match(str(vm_name or "")):
+        return {"ok": False, "error": "Invalid VM name."}
+    if not shutil.which("virsh"):
+        return {"ok": False, "error": "virsh not installed.", "snapshots": []}
+    if op == "list":
+        try:
+            out = subprocess.check_output(["virsh", "snapshot-list", vm_name, "--name"], text=True, stderr=subprocess.DEVNULL, timeout=10)
+            snaps = [x.strip() for x in out.splitlines() if x.strip()]
+            return {"ok": True, "snapshots": snaps}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "snapshots": []}
+    if not _SAFE_VM_RE.match(str(snap_name or "")):
+        return {"ok": False, "error": "Invalid snapshot name."}
+    try:
+        if op == "create":
+            out = run_cmd(["virsh", "snapshot-create-as", vm_name, snap_name], timeout=90)
+        elif op == "revert":
+            out = run_cmd(["virsh", "snapshot-revert", vm_name, snap_name], timeout=90)
+        elif op == "delete":
+            out = run_cmd(["virsh", "snapshot-delete", vm_name, snap_name], timeout=90)
+        else:
+            return {"ok": False, "error": "Unsupported snapshot op."}
+        return {"ok": True, "output": out}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _kvm_console_token(vm_name):
+    if not _SAFE_VM_RE.match(str(vm_name or "")):
+        return {"ok": False, "error": "Invalid VM name."}
+    if not shutil.which("virsh"):
+        return {"ok": False, "error": "virsh not installed on host."}
+    try:
+        disp = subprocess.check_output(["virsh", "vncdisplay", vm_name], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+        port = 5900 + int(disp.split(":")[-1]) if ":" in disp else 5900
+        return {"ok": True, "vm": vm_name, "vncDisplay": disp, "vncPort": port, "lanIp": _detect_server_lan_ip()}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _cluster_setup_vip(cfg):
+    vip = str((cfg or {}).get("floatingVip") or "").strip()
+    if not vip:
+        return {"ok": False, "error": "Floating VIP is empty."}
+    if not shutil.which("keepalived"):
+        return {"ok": False, "error": "keepalived not installed on host. Run: sudo apt install -y keepalived"}
+    role = str((cfg or {}).get("role") or "primary").upper()
+    state = "MASTER" if role == "PRIMARY" else "BACKUP"
+    prio = 120 if state == "MASTER" else 90
+    iface = str((cfg or {}).get("vipInterface") or "eth0").strip()
+    if not re.match(r"^[A-Za-z0-9._-]+$", iface):
+        iface = "eth0"
+    conf = (
+        "# Managed by Northstar HA Cluster\n"
+        "vrrp_instance NORTHSTAR_HA {\n"
+        f"    state {state}\n"
+        f"    interface {iface}\n"
+        "    virtual_router_id 58\n"
+        f"    priority {prio}\n"
+        "    advert_int 1\n"
+        "    authentication {\n"
+        "        auth_type PASS\n"
+        "        auth_pass NsHa2026\n"
+        "    }\n"
+        "    virtual_ipaddress {\n"
+        f"        {vip}/24\n"
+        "    }\n"
+        "}\n"
+    )
+    try:
+        Path("/etc/keepalived/keepalived.conf").write_text(conf, encoding="utf-8")
+        run_cmd(["systemctl", "enable", "--now", "keepalived"], timeout=30)
+        run_cmd(["systemctl", "restart", "keepalived"], timeout=30)
+        return {"ok": True, "floatingVip": vip, "state": state}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _cluster_sync_infra(req):
+    peers = req.get("peers") or []
+    ha_vms = req.get("haVms") or []
+    results = []
+    if not shutil.which("rsync"):
+        return {"ok": False, "error": "rsync not installed on host.", "results": []}
+    for p in peers:
+        ssh_target = str(p.get("sshTarget") or "").strip()
+        if not ssh_target or not re.match(r"^[A-Za-z0-9._-]+@[A-Za-z0-9._-]+$", ssh_target):
+            continue
+        synced = []
+        for src, dst in (
+            (str(INSTALL_DIR / "uploads" / "pxe_images") + "/", f"{ssh_target}:{INSTALL_DIR}/uploads/pxe_images/"),
+            (str(INSTALL_DIR / "rustdesk-data") + "/", f"{ssh_target}:{INSTALL_DIR}/rustdesk-data/"),
+        ):
+            if Path(src.rstrip("/")).exists():
+                try:
+                    run_cmd(["rsync", "-az", "--delete", "-e", "ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes", src, dst], timeout=300)
+                    synced.append(src)
+                except Exception:
+                    pass
+        for vm in ha_vms:
+            if not _SAFE_VM_RE.match(str(vm or "")):
+                continue
+            disk = Path("/var/lib/libvirt/images") / f"{vm}.qcow2"
+            if disk.is_file():
+                try:
+                    run_cmd(["rsync", "-azS", "-e", "ssh -o StrictHostKeyChecking=accept-new -o BatchMode=yes", str(disk), f"{ssh_target}:/var/lib/libvirt/images/{vm}.qcow2"], timeout=600)
+                    synced.append(f"kvm:{vm}")
+                except Exception:
+                    pass
+        results.append({"peer": ssh_target, "synced": synced})
+    return {"ok": True, "results": results}
+
+
+def _infra_check_updates():
+    modules = []
+    # 1. Northstar Core Git
+    try:
+        info = check_remote("", "")
+        modules.append({
+            "id": "northstar_core",
+            "name": "Northstar IT Core",
+            "currentVersion": (info.get("commit") or "")[:10],
+            "latestVersion": (info.get("remoteCommit") or "")[:10],
+            "updateAvailable": bool(info.get("updateAvailable")),
+            "estMinutes": 3,
+        })
+    except Exception:
+        modules.append({"id": "northstar_core", "name": "Northstar IT Core", "currentVersion": current_commit()[:10], "latestVersion": current_commit()[:10], "updateAvailable": False, "estMinutes": 3})
+
+    for mid, mname, image, est in (
+        ("rustdesk", "RustDesk OSS LAN Server", "rustdesk/rustdesk-server:latest", 2),
+        ("guacamole", "Apache Guacamole Browser Gateway", "guacamole/guacamole:1.5.5", 2),
+        ("pxe", "PXE Boot Server (dnsmasq)", "alpine:3.21", 1),
+        ("wazuh", "Wazuh Endpoint Security Stack", "wazuh/wazuh-manager:4.9.2", 5),
+    ):
+        local_id = ""
+        try:
+            local_id = subprocess.check_output(["docker", "images", "-q", image], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()[:12]
+        except Exception:
+            pass
+        modules.append({
+            "id": mid,
+            "name": mname,
+            "image": image,
+            "currentVersion": local_id or "not-pulled",
+            "latestVersion": local_id or "upstream-latest",
+            "updateAvailable": False,
+            "estMinutes": est,
+        })
+    # QEMU-KVM Ubuntu apt check
+    kvm_ver = "native"
+    try:
+        kvm_ver = subprocess.check_output(["virsh", "--version"], text=True, stderr=subprocess.DEVNULL, timeout=4).strip()
+    except Exception:
+        pass
+    modules.append({"id": "kvm", "name": "Ubuntu Native QEMU-KVM / libvirt", "currentVersion": kvm_ver, "latestVersion": kvm_ver, "updateAvailable": False, "estMinutes": 2})
+    return {"ok": True, "checkedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "modules": modules}
+
+
+def _infra_apply_update(module_id):
+    mid = str(module_id or "").strip().lower()
+    if mid == "northstar_core":
+        threading.Thread(target=do_update, args=("", ""), daemon=True).start()
+        return {"ok": True, "started": True, "message": "Northstar Core update started in background (~3 min)."}
+    if mid in ("rustdesk", "guacamole"):
+        try:
+            run_cmd(["docker", "compose", "--profile", "remotedesk", "pull"], cwd=INSTALL_DIR, timeout=300)
+            run_cmd(["docker", "compose", "--profile", "remotedesk", "up", "-d"], cwd=INSTALL_DIR, timeout=180)
+            return {"ok": True, "message": "Remote Desk & Guacamole containers updated cleanly."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if mid == "pxe":
+        try:
+            run_cmd(["docker", "compose", "--profile", "pxe", "pull"], cwd=INSTALL_DIR, timeout=180)
+            run_cmd(["docker", "compose", "--profile", "pxe", "up", "-d"], cwd=INSTALL_DIR, timeout=120)
+            return {"ok": True, "message": "PXE container updated cleanly."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if mid == "wazuh":
+        wz_dir = INSTALL_DIR / "wazuh-docker" / "single-node"
+        if not wz_dir.is_dir():
+            return {"ok": False, "error": "Wazuh stack is not installed on this host yet."}
+        try:
+            run_cmd(["docker", "compose", "pull"], cwd=wz_dir, timeout=600)
+            run_cmd(["docker", "compose", "up", "-d"], cwd=wz_dir, timeout=300)
+            return {"ok": True, "message": "Wazuh official Docker stack updated cleanly."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if mid == "kvm":
+        try:
+            run_cmd(["apt-get", "update", "-y"], timeout=120)
+            run_cmd(["apt-get", "install", "-y", "--only-upgrade", "qemu-kvm", "libvirt-daemon-system", "virtinst"], timeout=300)
+            return {"ok": True, "message": "Ubuntu QEMU-KVM packages checked & upgraded."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    return {"ok": False, "error": f"Unknown update module: {mid}"}
+
+
 def handle_conn(conn):
     try:
         raw = b""
@@ -907,6 +1406,34 @@ def handle_conn(conn):
             resp = _host_nginx_status()
         elif action == "regenerate_ssl":
             resp = regenerate_fresh_root_ca_and_leaf(str(req.get("siteName") or "").strip()[:120])
+        elif action == "pxe_status":
+            resp = _pxe_status()
+        elif action == "pxe_apply":
+            resp = _pxe_apply(req.get("config") or {})
+        elif action == "remotedesk_manage":
+            resp = _remotedesk_manage(str(req.get("op") or "status"), req.get("config") or {})
+        elif action == "wazuh_manage":
+            resp = _wazuh_manage(str(req.get("op") or "status"), req.get("config") or {})
+        elif action == "kvm_info":
+            resp = _kvm_info()
+        elif action == "kvm_list_vms":
+            resp = _kvm_list_vms()
+        elif action == "kvm_vm_action":
+            resp = _kvm_vm_action(req.get("vm") or req.get("name"), str(req.get("op") or ""))
+        elif action == "kvm_create_vm":
+            resp = _kvm_create_vm(req)
+        elif action == "kvm_snapshots":
+            resp = _kvm_snapshots(req.get("vm") or req.get("name"), str(req.get("op") or "list"), req.get("snapshot") or req.get("snapshotName"))
+        elif action == "kvm_console_token":
+            resp = _kvm_console_token(req.get("vm") or req.get("name"))
+        elif action == "cluster_setup_vip":
+            resp = _cluster_setup_vip(req.get("config") or {})
+        elif action == "cluster_sync_infra":
+            resp = _cluster_sync_infra(req)
+        elif action == "infra_check_updates":
+            resp = _infra_check_updates()
+        elif action == "infra_apply_update":
+            resp = _infra_apply_update(req.get("moduleId") or req.get("module"))
         else:
             resp = {"ok": False, "error": "Unsupported updater action."}
     except Exception as exc:

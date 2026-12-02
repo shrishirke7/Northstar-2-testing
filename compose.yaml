@@ -119,6 +119,69 @@ services:
     profiles:
       - tunnel
 
+  # Optional Profile: PXE Boot Server (ProxyDHCP + TFTP -> chains to /pxe/menu.ipxe)
+  pxe-dnsmasq:
+    image: alpine:3.21
+    restart: unless-stopped
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - ./pxe-config/dnsmasq.conf:/etc/dnsmasq.conf:ro
+      - ./uploads/pxe_images:/tftpboot
+    command: ["/bin/sh", "-c", "apk add --no-cache dnsmasq curl && mkdir -p /tftpboot && [ -s /tftpboot/undionly.kpxe ] || curl -fsSL https://boot.ipxe.org/undionly.kpxe -o /tftpboot/undionly.kpxe; [ -s /tftpboot/ipxe.efi ] || curl -fsSL https://boot.ipxe.org/ipxe.efi -o /tftpboot/ipxe.efi; exec dnsmasq --no-daemon --conf-file=/etc/dnsmasq.conf"]
+    profiles:
+      - pxe
+
+  # Optional Profile: Official Unmodified RustDesk OSS LAN Server + Apache-2.0 Guacamole Browser Viewer
+  rustdesk-hbbs:
+    image: rustdesk/rustdesk-server:latest
+    restart: unless-stopped
+    command: hbbs
+    ports:
+      - "21115:21115"
+      - "21116:21116"
+      - "21116:21116/udp"
+      - "21118:21118"
+    volumes:
+      - ./rustdesk-data:/root
+    depends_on: [rustdesk-hbbr]
+    networks: [internal]
+    profiles:
+      - remotedesk
+
+  rustdesk-hbbr:
+    image: rustdesk/rustdesk-server:latest
+    restart: unless-stopped
+    command: hbbr
+    ports:
+      - "21117:21117"
+      - "21119:21119"
+    volumes:
+      - ./rustdesk-data:/root
+    networks: [internal]
+    profiles:
+      - remotedesk
+
+  guacd:
+    image: guacamole/guacd:1.5.5
+    restart: unless-stopped
+    networks: [internal]
+    profiles:
+      - remotedesk
+
+  guacamole:
+    image: guacamole/guacamole:1.5.5
+    restart: unless-stopped
+    environment:
+      GUACD_HOSTNAME: guacd
+      GUACD_PORT: 4822
+    ports:
+      - "${GUACAMOLE_PORT:-8085}:8080"
+    depends_on: [guacd]
+    networks: [internal]
+    profiles:
+      - remotedesk
+
 networks:
   internal:
     driver: bridge

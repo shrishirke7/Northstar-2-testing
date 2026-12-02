@@ -192,6 +192,10 @@ echo "  Public Helpdesk URL   : https://$APP_FQDN:$HTTPS_PORT/portal"
 echo "  Install Directory     : $INSTALL_DIR"
 echo
 echo "  Open the Admin URL in Chrome/Edge, accept the self-signed HTTPS"
-echo "  certificate warning, and complete the first-time Admin setup wizard."
+echo "  certificate warning, and either create a new Primary workspace OR"
+echo "  switch to 'Join Existing Cluster (HA)' to attach as a live replica."
+echo "  Optional Infrastructure Profiles:"
+echo "    docker compose --profile pxe up -d         (PXE ProxyDHCP + TFTP)"
+echo "    docker compose --profile remotedesk up -d  (RustDesk OSS + Guacamole)"
 echo "======================================================================"
 docker compose ps
