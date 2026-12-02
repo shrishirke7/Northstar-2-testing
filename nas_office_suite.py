@@ -2146,6 +2146,61 @@ def register_nas_office_routes(app, deps: dict):
     def office_editor_page():
         return send_from_directory(str(base_dir), "office_editor.html")
 
+    @app.route("/onlyoffice/<path:subpath>", methods=["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "HEAD"])
+    def onlyoffice_http_fallback_proxy(subpath):
+        """Transparent HTTP fallback proxy to official ONLYOFFICE Document Server.
+        Normally Nginx (`web` container) proxies `/onlyoffice/` directly (with native WebSockets).
+        If the user rebuilt `app` without recreating `web`, this fallback keeps ONLYOFFICE working immediately!
+        """
+        with db_fn() as conn:
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+        oo_cfg = dict(doc.get("onlyoffice") or _default_docs_doc()["onlyoffice"])
+        port = int(oo_cfg.get("port") or 8086)
+        bases = []
+        if oo_cfg.get("internalUrl"):
+            bases.append(str(oo_cfg["internalUrl"]).rstrip("/"))
+        bases.append(f"http://127.0.0.1:{port}")
+
+        qs = request.query_string.decode("utf-8", errors="ignore") if hasattr(request, "query_string") and request.query_string else ""
+        rel = "/" + str(subpath or "").lstrip("/") + (("?" + qs) if qs else "")
+        proto = request.headers.get("X-Forwarded-Proto") or getattr(request, "scheme", "http") or "http"
+        host_hdr = request.headers.get("X-Forwarded-Host") or getattr(request, "host", "localhost") or "localhost"
+        fwd_headers = {
+            "Host": host_hdr,
+            "X-Forwarded-Host": f"{host_hdr}/onlyoffice",
+            "X-Forwarded-Proto": proto,
+            "X-Forwarded-For": request.headers.get("X-Real-IP") or getattr(request, "remote_addr", "127.0.0.1") or "127.0.0.1",
+        }
+        for hk in ("Content-Type", "Accept", "Accept-Language", "Authorization", "Cookie", "Range", "User-Agent"):
+            hv = request.headers.get(hk)
+            if hv:
+                fwd_headers[hk] = hv
+
+        req_body = request.get_data() if request.method in ("POST", "PUT", "PATCH", "DELETE") else None
+        last_err = None
+        for base in bases:
+            target_url = base + rel
+            try:
+                ureq = urllib.request.Request(target_url, data=req_body, headers=fwd_headers, method=request.method)
+                with urllib.request.urlopen(ureq, timeout=45) as uresp:
+                    raw = uresp.read()
+                    resp = Response(raw, status=uresp.status)
+                    skip = {"connection", "keep-alive", "transfer-encoding", "te", "trailers", "upgrade", "content-length", "x-frame-options"}
+                    for k, v in uresp.getheaders():
+                        if k.lower() not in skip:
+                            resp.headers[k] = v
+                    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+                    return resp
+            except urllib.error.HTTPError as he:
+                raw = he.read() if hasattr(he, "read") else b""
+                resp = Response(raw, status=he.code, mimetype=he.headers.get("Content-Type", "text/plain") if he.headers else "text/plain")
+                resp.headers["X-Frame-Options"] = "SAMEORIGIN"
+                return resp
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+        return jsonify(error=f"ONLYOFFICE upstream unreachable ({last_err or 'container stopped'})"), 502
+
     @app.get("/api/docs/overview")
     @signed_in
     def docs_overview():

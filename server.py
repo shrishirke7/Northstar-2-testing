@@ -703,7 +703,10 @@ def enforce_global_pin_lock():
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
-    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.path in ("/remote-desk", "/office-editor") else "DENY")
+    response.headers.setdefault(
+        "X-Frame-Options",
+        "SAMEORIGIN" if (request.path in ("/remote-desk", "/office-editor") or request.path.startswith("/onlyoffice/")) else "DENY",
+    )
     is_sse = request.path in ("/api/live-stream", "/api/public/live-stream") or (request.path.startswith("/api/ssh/sessions/") and request.path.endswith("/stream"))
     if request.path in ("/", "/setup", "/portal", "/ssh-terminal", "/remote-desk", "/office-editor") or (request.path.startswith("/api/") and not is_sse):
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
