@@ -80,8 +80,13 @@ with open(sys.argv[1], "w", encoding="utf-8") as f:
 PYENV
 
 chmod 600 "$INSTALL_DIR/.env"
+mkdir -p "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images"
+groupadd -f sambashare 2>/dev/null || true
 chown -R 10001:10001 "$INSTALL_DIR/uploads" "$INSTALL_DIR/backups"
-chmod 700 "$INSTALL_DIR/uploads" "$INSTALL_DIR/backups" "$INSTALL_DIR/secrets"
+chmod 755 "$INSTALL_DIR/uploads" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images"
+chgrp -R sambashare "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
+chmod -R 2775 "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
+chmod 700 "$INSTALL_DIR/backups" "$INSTALL_DIR/secrets"
 
 ALL_IPS="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' | grep -v '^127\.' | sort -u || true)"
 SAN_LIST="DNS:$APP_FQDN,DNS:localhost,IP:$SERVER_IP,IP:127.0.0.1"
@@ -143,6 +148,10 @@ if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow 5353/udp >/dev/null 2>&1 || true
   ufw allow 5355/udp >/dev/null 2>&1 || true
   ufw allow 137/udp >/dev/null 2>&1 || true
+  ufw allow 138/udp >/dev/null 2>&1 || true
+  ufw allow 139/tcp >/dev/null 2>&1 || true
+  ufw allow 445/tcp >/dev/null 2>&1 || true
+  ufw allow 8086/tcp >/dev/null 2>&1 || true
   ufw allow "${HTTP_PORT}/tcp" >/dev/null 2>&1 || true
   ufw allow "${HTTPS_PORT}/tcp" >/dev/null 2>&1 || true
   ufw allow 8848/tcp >/dev/null 2>&1 || true

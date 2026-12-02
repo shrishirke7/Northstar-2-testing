@@ -344,6 +344,7 @@ def _default_kvm_doc():
             "checkedAt": "",
         },
         "vms": [],
+        "isos": [],
         "replicaMap": {},  # vm_name -> { enabled: bool, peerId, lastSyncedAt, status, diskSizeGb }
     }
 
@@ -582,10 +583,12 @@ def register_infra_routes(app, deps):
     module_perms_fn = deps.get("module_permissions_for")
 
     pxe_dir = upload_dir / "pxe_images"
-    try:
-        pxe_dir.mkdir(parents=True, exist_ok=True)
-    except Exception:
-        pass
+    kvm_iso_dir = upload_dir / "kvm_isos"
+    for _d in (pxe_dir, kvm_iso_dir):
+        try:
+            _d.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
 
     def _current_user_key():
         prof = session.get("profile") or {}
@@ -2140,8 +2143,87 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         return Response(script, mimetype="text/x-shellscript; charset=utf-8", headers={"Content-Disposition": "attachment; filename=wazuh-agent-ubuntu.sh"})
 
     # =========================================================================
-    # 4. QEMU-KVM NATIVE UBUNTU VIRTUALIZATION CONSOLE
+    # 4. QEMU-KVM NATIVE UBUNTU VIRTUALIZATION CONSOLE + ISO LIBRARY
     # =========================================================================
+
+    def _collect_kvm_isos(doc, pxe_doc, host_isos_list=None):
+        """Combine KVM uploaded ISOs, manually registered host paths, PXE store ISOs, and live host-discovered ISOs."""
+        combined = []
+        seen_paths = set()
+        # 1. KVM uploaded / registered ISOs
+        for it in (doc.get("isos") or []):
+            if not isinstance(it, dict):
+                continue
+            iid = str(it.get("id") or "")
+            fn = str(it.get("filename") or "")
+            src = str(it.get("source") or "kvm-upload")
+            if src == "registered":
+                p = str(it.get("path") or "").strip()
+            else:
+                p = str(it.get("hostPath") or (kvm_iso_dir / iid / fn))
+            if not p:
+                continue
+            key = p.replace("\\", "/")
+            seen_paths.add(key)
+            combined.append({
+                "id": iid,
+                "name": str(it.get("name") or fn or Path(p).name),
+                "filename": fn or Path(p).name,
+                "osFamily": str(it.get("osFamily") or "linux"),
+                "fileSize": int(it.get("fileSize") or 0),
+                "sha256": str(it.get("sha256") or ""),
+                "path": p,
+                "containerPath": str(kvm_iso_dir / iid / fn) if src != "registered" else p,
+                "source": src,
+                "uploadedAt": str(it.get("uploadedAt") or it.get("createdAt") or ""),
+                "deletable": True,
+            })
+        # 2. PXE Store ISOs
+        for i in (pxe_doc.get("images") or []):
+            if not isinstance(i, dict) or not i.get("filename"):
+                continue
+            p = str(pxe_dir / str(i.get("id") or "") / str(i.get("filename") or ""))
+            key = p.replace("\\", "/")
+            if key in seen_paths:
+                continue
+            seen_paths.add(key)
+            combined.append({
+                "id": "pxe-" + str(i.get("id") or ""),
+                "name": str(i.get("name") or i.get("filename")),
+                "filename": str(i.get("filename")),
+                "osFamily": str(i.get("osFamily") or "linux"),
+                "fileSize": int(i.get("fileSize") or 0),
+                "sha256": str(i.get("sha256") or ""),
+                "path": p,
+                "source": "pxe-store",
+                "uploadedAt": str(i.get("updatedAt") or i.get("createdAt") or ""),
+                "deletable": False,
+            })
+        # 3. Live host-discovered ISOs (/var/lib/libvirt/isos, /var/lib/libvirt/images, etc.)
+        for hi in (host_isos_list or []):
+            if not isinstance(hi, dict) or not hi.get("path"):
+                continue
+            p = str(hi["path"])
+            key = p.replace("\\", "/")
+            if key in seen_paths:
+                continue
+            # Avoid duplicating an uploaded KVM ISO already listed by filename
+            if any(x.get("filename") == hi.get("filename") and x.get("source") in ("kvm-upload", "pxe-store") for x in combined):
+                continue
+            seen_paths.add(key)
+            combined.append({
+                "id": "host-" + hashlib.md5(key.encode("utf-8")).hexdigest()[:8],
+                "name": str(hi.get("name") or hi.get("filename")),
+                "filename": str(hi.get("filename") or Path(p).name),
+                "osFamily": "windows" if "win" in str(hi.get("filename") or "").lower() else "linux",
+                "fileSize": int(hi.get("sizeBytes") or 0),
+                "sha256": "",
+                "path": p,
+                "source": str(hi.get("source") or "host-libvirt"),
+                "uploadedAt": str(hi.get("modifiedAt") or ""),
+                "deletable": False,
+            })
+        return combined
 
     @app.get("/api/kvm/overview")
     @signed_in
@@ -2155,10 +2237,31 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
 
         host_info = updater_ipc({"action": "kvm_info"}, timeout=8)
         vms_res = updater_ipc({"action": "kvm_list_vms"}, timeout=10)
+        host_isos_res = updater_ipc({"action": "kvm_list_isos"}, timeout=8) if host_info.get("ok") else {}
         replica_map = doc.get("replicaMap") or {}
 
+        saved_specs = {v.get("name"): v for v in (doc.get("vms") or []) if isinstance(v, dict) and v.get("name")}
         if vms_res.get("ok") and vms_res.get("available", True) and isinstance(vms_res.get("vms"), list):
-            vms = vms_res["vms"]
+            live_vms = vms_res["vms"]
+            live_names = set()
+            merged = []
+            for lv in live_vms:
+                nm = lv.get("name")
+                live_names.add(nm)
+                sp = saved_specs.get(nm) or {}
+                item = dict(lv)
+                if not item.get("diskGb") and sp.get("diskGb"):
+                    item["diskGb"] = sp["diskGb"]
+                if not item.get("isoPath") and sp.get("isoPath"):
+                    item["isoPath"] = sp["isoPath"]
+                if not item.get("network") and sp.get("network"):
+                    item["network"] = sp["network"]
+                merged.append(item)
+            # Keep pending specs not yet provisioned on libvirt so user can click Start/Provision or Delete
+            for nm, sp in saved_specs.items():
+                if nm not in live_names and sp.get("source") == "northstar-spec":
+                    merged.append(sp)
+            vms = merged
             with db_fn() as conn:
                 doc["vms"] = vms
                 if host_info.get("ok"):
@@ -2167,7 +2270,12 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         else:
             vms = doc.get("vms") or []
             if not host_info.get("ok"):
-                host_info = {**(doc.get("hostInfo") or {}), "available": False, "note": host_info.get("error") or "Host libvirt bridge not connected on this server."}
+                host_info = {
+                    **(doc.get("hostInfo") or {}),
+                    "available": False,
+                    "bridgeConnected": False,
+                    "note": host_info.get("error") or "Host Bridge (northstar-updater.service) is not connected on Ubuntu.",
+                }
 
         for vm in vms:
             rm = replica_map.get(vm.get("name")) or {}
@@ -2175,11 +2283,7 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             vm["haLastSync"] = rm.get("lastSyncedAt") or ""
             vm["haStatus"] = rm.get("status") or ("Protected" if rm.get("enabled") else "Local Only")
 
-        avail_isos = [
-            {"id": i.get("id"), "name": i.get("name"), "filename": i.get("filename"), "path": str(pxe_dir / str(i.get("id") or "") / str(i.get("filename") or ""))}
-            for i in (pxe_doc.get("images") or [])
-            if i.get("filename")
-        ]
+        avail_isos = _collect_kvm_isos(doc, pxe_doc, (host_isos_res or {}).get("isos") if isinstance(host_isos_res, dict) else [])
         rep_cnt = sum(1 for v in vms if v.get("haReplica"))
         return jsonify(
             ok=True,
@@ -2187,6 +2291,7 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             host=host_info,
             hostInfo=host_info,
             vms=vms,
+            isos=avail_isos,
             pxeIsos=avail_isos,
             availableIsos=avail_isos,
             summary={
@@ -2195,8 +2300,128 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
                 "stoppedVms": sum(1 for v in vms if str(v.get("state") or "").lower() != "running"),
                 "replicatedVms": rep_cnt,
                 "haReplicaCount": rep_cnt,
+                "isoCount": len(avail_isos),
             },
         )
+
+    @app.get("/api/kvm/isos")
+    @signed_in
+    def kvm_list_isos():
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "kvm")
+            if guard:
+                return guard
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            pxe_doc = _get_state_doc(conn, "infra_pxe", _default_pxe_doc())
+        host_isos_res = updater_ipc({"action": "kvm_list_isos"}, timeout=8)
+        isos = _collect_kvm_isos(doc, pxe_doc, (host_isos_res or {}).get("isos") if isinstance(host_isos_res, dict) else [])
+        return jsonify(ok=True, isos=isos, hostAvailable=bool((host_isos_res or {}).get("ok")))
+
+    @app.post("/api/kvm/isos/upload")
+    @signed_in
+    def kvm_upload_iso():
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "kvm")
+            if guard:
+                return guard
+        f = request.files.get("file")
+        if not f or not f.filename:
+            return jsonify(error="Select an ISO or disk image file (.iso, .img, .qcow2, .raw) to upload."), 400
+        safe_fn = secure_filename(f.filename) or f"image-{uuid.uuid4().hex[:6]}.iso"
+        ext = Path(safe_fn).suffix.lower()
+        if ext not in (".iso", ".img", ".qcow2", ".raw"):
+            return jsonify(error=f"Unsupported KVM image extension '{ext}'. Allowed: .iso, .img, .qcow2, .raw."), 400
+        iso_id = f"iso-{uuid.uuid4().hex[:8]}"
+        name = str(request.form.get("name") or Path(safe_fn).stem).strip()[:120]
+        os_family = str(request.form.get("osFamily") or ("windows" if "win" in safe_fn.lower() else "linux")).lower()[:24]
+        target_dir = kvm_iso_dir / iso_id
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = target_dir / safe_fn
+        h = hashlib.sha256()
+        total = 0
+        with open(dest, "wb") as out:
+            while True:
+                chunk = f.stream.read(1024 * 1024)
+                if not chunk:
+                    break
+                out.write(chunk)
+                h.update(chunk)
+                total += len(chunk)
+        sha_hex = h.hexdigest()
+        # Ask Ubuntu host bridge to stage into /var/lib/libvirt/isos so AppArmor/libvirt-qemu can mount it cleanly
+        sync_res = updater_ipc({"action": "kvm_sync_iso", "path": str(dest)}, timeout=30)
+        host_path = str((sync_res or {}).get("hostPath") or dest)
+        rec = {
+            "id": iso_id,
+            "name": name,
+            "filename": safe_fn,
+            "osFamily": os_family,
+            "fileSize": total,
+            "sha256": sha_hex,
+            "path": str(dest),
+            "hostPath": host_path,
+            "source": "kvm-upload",
+            "uploadedAt": _now_iso(),
+        }
+        with db_fn() as conn:
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            isos = list(doc.get("isos") or [])
+            isos.insert(0, rec)
+            doc["isos"] = isos
+            _save_state_doc(conn, "infra_kvm", doc)
+        return jsonify(ok=True, iso=rec, hostSynced=bool((sync_res or {}).get("ok"))), 201
+
+    @app.post("/api/kvm/isos/register")
+    @signed_in
+    def kvm_register_iso():
+        body = request.get_json(silent=True) or {}
+        iso_path = str(body.get("path") or "").strip()[:300]
+        if not iso_path or not iso_path.startswith("/") or ".." in iso_path:
+            return jsonify(error="Enter a valid absolute Ubuntu host path (e.g. /var/lib/libvirt/images/ubuntu-24.04.iso)."), 400
+        fn = Path(iso_path).name
+        if Path(fn).suffix.lower() not in (".iso", ".img", ".qcow2", ".raw"):
+            return jsonify(error="File path must end with .iso, .img, .qcow2, or .raw."), 400
+        name = str(body.get("name") or Path(fn).stem).strip()[:120]
+        os_family = str(body.get("osFamily") or ("windows" if "win" in fn.lower() else "linux")).lower()[:24]
+        iso_id = f"isoreg-{uuid.uuid4().hex[:8]}"
+        rec = {
+            "id": iso_id,
+            "name": name,
+            "filename": fn,
+            "osFamily": os_family,
+            "fileSize": 0,
+            "sha256": "",
+            "path": iso_path,
+            "hostPath": iso_path,
+            "source": "registered",
+            "uploadedAt": _now_iso(),
+        }
+        with db_fn() as conn:
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            isos = [x for x in (doc.get("isos") or []) if x.get("path") != iso_path]
+            isos.insert(0, rec)
+            doc["isos"] = isos
+            _save_state_doc(conn, "infra_kvm", doc)
+        return jsonify(ok=True, iso=rec), 201
+
+    @app.delete("/api/kvm/isos/<iso_id>")
+    @signed_in
+    def kvm_delete_iso(iso_id):
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "", iso_id)[:64]
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "kvm")
+            if guard:
+                return guard
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            isos = list(doc.get("isos") or [])
+            target = next((x for x in isos if x.get("id") == safe_id), None)
+            if not target:
+                return jsonify(error="ISO record not found."), 404
+            doc["isos"] = [x for x in isos if x.get("id") != safe_id]
+            _save_state_doc(conn, "infra_kvm", doc)
+        if target.get("source") != "registered":
+            shutil.rmtree(kvm_iso_dir / safe_id, ignore_errors=True)
+        return jsonify(ok=True, deletedId=safe_id)
 
     @app.post("/api/kvm/vms/create")
     @signed_in
@@ -2207,10 +2432,11 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             return jsonify(error="Enter a valid VM name (letters, numbers, hyphens)."), 400
         vcpus = max(1, min(64, int(body.get("vcpus") or 2)))
         ram_mb = max(512, min(262144, int(body.get("ramMb") or 2048)))
-        disk_gb = max(5, min(4096, int(body.get("diskGb") or 40)))
+        disk_gb = max(8, min(4096, int(body.get("diskGb") or 40)))
         iso_path = str(body.get("isoPath") or "").strip()[:300]
-        bridge = re.sub(r"[^A-Za-z0-9._-]", "", str(body.get("bridge") or "default"))[:32] or "default"
+        bridge = re.sub(r"[^A-Za-z0-9._:-]", "", str(body.get("network") or body.get("bridge") or "default"))[:48] or "default"
         uefi = bool(body.get("uefi", True))
+        autostart = bool(body.get("autostart", False))
         ha_replica = bool(body.get("haReplica", False))
         os_variant = re.sub(r"[^A-Za-z0-9._-]", "", str(body.get("osVariant") or "generic"))[:40] or "generic"
 
@@ -2227,23 +2453,29 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
                 "ramMb": ram_mb,
                 "diskGb": disk_gb,
                 "isoPath": iso_path,
+                "network": bridge,
                 "bridge": bridge,
                 "uefi": uefi,
+                "autostart": autostart,
                 "osVariant": os_variant,
             },
-            timeout=120,
+            timeout=180,
         )
+        host_ok = bool(res.get("ok") and res.get("available", True))
         vm_rec = {
             "name": name,
-            "state": "running" if (res.get("ok") and res.get("available", True)) else "defined (pending host)",
+            "state": "running" if host_ok else "defined (pending host)",
             "vcpus": vcpus,
             "ramMb": ram_mb,
             "diskGb": disk_gb,
+            "isoPath": res.get("isoPath") or iso_path,
             "network": bridge,
             "bridge": bridge,
-            "autostart": False,
+            "osVariant": os_variant,
+            "autostart": autostart,
             "haReplica": ha_replica,
-            "source": "libvirt" if (res.get("ok") and res.get("available", True)) else "northstar-spec",
+            "source": "libvirt" if host_ok else "northstar-spec",
+            "lastError": "" if host_ok else str(res.get("error") or "Host Bridge standby"),
         }
         with db_fn() as conn:
             doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
@@ -2255,28 +2487,171 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             vms.append(vm_rec)
             doc["vms"] = vms
             _save_state_doc(conn, "infra_kvm", doc)
-        return jsonify(ok=True, vmName=name, vm=vm_rec, hostAvailable=bool(res.get("available", False)), result=res), 200
+        raw_err = str(res.get("error") or "Host Bridge standby")
+        note = (
+            f"VM '{name}' created and running on Ubuntu KVM!"
+            if host_ok
+            else f"VM '{name}' spec saved (pending host): {raw_err}" + ("" if "setup-host-bridge" in raw_err else " — Run 'sudo bash setup-host-bridge.sh' on Ubuntu host, then click Start.")
+        )
+        return jsonify(
+            ok=True,
+            vmName=name,
+            vm=vm_rec,
+            hostAvailable=bool(res.get("available", False)),
+            provisionedLive=host_ok,
+            note=note,
+            result=res,
+        ), 200
+
+    @app.put("/api/kvm/vms/<vm_name>")
+    @signed_in
+    def kvm_edit_vm(vm_name):
+        body = request.get_json(silent=True) or {}
+        safe_vm = re.sub(r"[^A-Za-z0-9._-]", "", vm_name)[:64]
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "kvm")
+            if guard:
+                return guard
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            vms = list(doc.get("vms") or [])
+            cur = next((v for v in vms if v.get("name") == safe_vm), None) or {"name": safe_vm, "source": "northstar-spec", "state": "defined (pending host)"}
+
+            vcpus = max(1, min(64, int(body.get("vcpus") or cur.get("vcpus") or 2)))
+            ram_mb = max(512, min(262144, int(body.get("ramMb") or cur.get("ramMb") or 2048)))
+            disk_gb = max(8, min(4096, int(body.get("diskGb") or cur.get("diskGb") or 40)))
+            network = re.sub(r"[^A-Za-z0-9._:-]", "", str(body.get("network") or body.get("bridge") or cur.get("network") or "default"))[:48] or "default"
+            autostart = bool(body.get("autostart", cur.get("autostart", False)))
+            eject_iso = bool(body.get("ejectIso", False))
+            iso_path = "" if eject_iso else str(body.get("isoPath") if "isoPath" in body else (cur.get("isoPath") or "")).strip()[:300]
+            os_variant = re.sub(r"[^A-Za-z0-9._-]", "", str(body.get("osVariant") or cur.get("osVariant") or "generic"))[:40] or "generic"
+            ha_replica = bool(body.get("haReplica", cur.get("haReplica", False)))
+
+        host_res = updater_ipc(
+            {
+                "action": "kvm_edit_vm",
+                "name": safe_vm,
+                "vcpus": vcpus,
+                "ramMb": ram_mb,
+                "diskGb": disk_gb,
+                "network": network,
+                "autostart": autostart,
+                "isoPath": iso_path,
+                "ejectIso": eject_iso,
+            },
+            timeout=60,
+        )
+        updated = dict(cur)
+        updated.update({
+            "name": safe_vm,
+            "vcpus": vcpus,
+            "ramMb": ram_mb,
+            "diskGb": disk_gb,
+            "network": network,
+            "bridge": network,
+            "autostart": autostart,
+            "isoPath": iso_path,
+            "osVariant": os_variant,
+            "haReplica": ha_replica,
+        })
+        with db_fn() as conn:
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            vms = [updated if v.get("name") == safe_vm else v for v in (doc.get("vms") or [])]
+            if not any(v.get("name") == safe_vm for v in vms):
+                vms.append(updated)
+            doc["vms"] = vms
+            rmap = dict(doc.get("replicaMap") or {})
+            rmap[safe_vm] = {
+                "enabled": ha_replica,
+                "status": "HA Standby Enabled" if ha_replica else "Local Only",
+                "lastSyncedAt": (rmap.get(safe_vm) or {}).get("lastSyncedAt") or "",
+                "updatedAt": _now_iso(),
+            }
+            doc["replicaMap"] = rmap
+            _save_state_doc(conn, "infra_kvm", doc)
+
+        live_ok = bool(host_res.get("ok"))
+        applied = host_res.get("applied") or []
+        warnings = host_res.get("warnings") or []
+        msg = (
+            f"Updated VM '{safe_vm}' on Ubuntu host ({', '.join(applied) or 'saved'})."
+            if live_ok
+            else f"Updated VM '{safe_vm}' specification in Northstar ({host_res.get('error') or 'pending host provisioning'})."
+        )
+        return jsonify(ok=True, vmName=safe_vm, vm=updated, hostApplied=live_ok, applied=applied, warnings=warnings, message=msg, result=host_res)
+
+    @app.delete("/api/kvm/vms/<vm_name>")
+    @signed_in
+    def kvm_delete_vm(vm_name):
+        safe_vm = re.sub(r"[^A-Za-z0-9._-]", "", vm_name)[:64]
+        with db_fn() as conn:
+            guard = _require_pin_unlocked(conn, "kvm")
+            if guard:
+                return guard
+        res = updater_ipc({"action": "kvm_vm_action", "name": safe_vm, "op": "delete"}, timeout=60)
+        with db_fn() as conn:
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            doc["vms"] = [v for v in (doc.get("vms") or []) if v.get("name") != safe_vm]
+            (doc.get("replicaMap") or {}).pop(safe_vm, None)
+            _save_state_doc(conn, "infra_kvm", doc)
+        msg = f"Deleted VM '{safe_vm}' from Ubuntu libvirt & Northstar." if res.get("ok") else f"Removed pending VM '{safe_vm}' from Northstar."
+        return jsonify(ok=True, vmName=safe_vm, hostDeleted=bool(res.get("ok")), message=msg, result=res)
 
     @app.post("/api/kvm/vms/<vm_name>/action")
     @signed_in
     def kvm_vm_action(vm_name):
         body = request.get_json(silent=True) or {}
         op = str(body.get("op") or "").strip().lower()
-        if op not in ("start", "shutdown", "destroy", "reboot", "suspend", "resume", "autostart_on", "autostart_off", "delete"):
+        if op not in ("start", "provision", "shutdown", "destroy", "reboot", "suspend", "resume", "autostart_on", "autostart_off", "delete"):
             return jsonify(error=f"Unsupported VM action '{op}'."), 400
         safe_vm = re.sub(r"[^A-Za-z0-9._-]", "", vm_name)[:64]
         with db_fn() as conn:
             guard = _require_pin_unlocked(conn, "kvm")
             if guard:
                 return guard
-        res = updater_ipc({"action": "kvm_vm_action", "name": safe_vm, "op": op}, timeout=60)
+            doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+            spec = next((v for v in (doc.get("vms") or []) if v.get("name") == safe_vm), None)
+
         if op == "delete":
+            res = updater_ipc({"action": "kvm_vm_action", "name": safe_vm, "op": "delete"}, timeout=60)
             with db_fn() as conn:
                 doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
                 doc["vms"] = [v for v in (doc.get("vms") or []) if v.get("name") != safe_vm]
                 (doc.get("replicaMap") or {}).pop(safe_vm, None)
                 _save_state_doc(conn, "infra_kvm", doc)
-        return jsonify(ok=bool(res.get("ok", False)), vmName=safe_vm, op=op, result=res)
+            msg = f"Deleted VM '{safe_vm}' from Ubuntu libvirt & Northstar." if res.get("ok") else f"Removed pending VM '{safe_vm}' from Northstar."
+            return jsonify(ok=True, vmName=safe_vm, op=op, message=msg, result=res)
+
+        # If starting/provisioning a pending spec (or domain not found), auto-provision on host first!
+        if op == "provision" or (op == "start" and spec and spec.get("source") == "northstar-spec"):
+            res = updater_ipc(
+                {
+                    "action": "kvm_create_vm",
+                    "name": safe_vm,
+                    "vcpus": int(spec.get("vcpus") or 2) if spec else 2,
+                    "ramMb": int(spec.get("ramMb") or 2048) if spec else 2048,
+                    "diskGb": int(spec.get("diskGb") or 40) if spec else 40,
+                    "isoPath": str(spec.get("isoPath") or "") if spec else "",
+                    "network": str(spec.get("network") or spec.get("bridge") or "default") if spec else "default",
+                    "autostart": bool(spec.get("autostart", False)) if spec else False,
+                    "osVariant": str(spec.get("osVariant") or "generic") if spec else "generic",
+                },
+                timeout=180,
+            )
+            if res.get("ok") and spec:
+                with db_fn() as conn:
+                    doc = _get_state_doc(conn, "infra_kvm", _default_kvm_doc())
+                    for v in (doc.get("vms") or []):
+                        if v.get("name") == safe_vm:
+                            v["state"] = "running"
+                            v["source"] = "libvirt"
+                            v["lastError"] = ""
+                    _save_state_doc(conn, "infra_kvm", doc)
+        else:
+            res = updater_ipc({"action": "kvm_vm_action", "name": safe_vm, "op": op}, timeout=60)
+
+        ok_flag = bool(res.get("ok", False))
+        err_msg = "" if ok_flag else str(res.get("error") or "Host Bridge offline — run 'sudo bash setup-host-bridge.sh' on the Ubuntu server.")
+        return jsonify(ok=ok_flag, vmName=safe_vm, op=op, error=err_msg, message=(f"VM {safe_vm}: {op} completed." if ok_flag else err_msg), result=res)
 
     @app.route("/api/kvm/vms/<vm_name>/snapshots", methods=["GET", "POST", "DELETE"])
     @signed_in
@@ -2290,13 +2665,13 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             res = updater_ipc({"action": "kvm_snapshots", "op": "list", "name": safe_vm}, timeout=20)
             return jsonify(ok=bool(res.get("ok", False)), snapshots=res.get("snapshots") or [], result=res)
         body = request.get_json(silent=True) or {}
-        snap_name = re.sub(r"[^A-Za-z0-9._-]", "-", str(body.get("snapshotName") or f"snap-{int(time.time())}"))[:60]
+        snap_name = re.sub(r"[^A-Za-z0-9._-]", "-", str(body.get("snapshotName") or body.get("snapshot") or f"snap-{int(time.time())}"))[:60]
         if request.method == "POST":
             op = "revert" if str(body.get("op") or "") == "revert" else "create"
             res = updater_ipc({"action": "kvm_snapshots", "op": op, "name": safe_vm, "snapshotName": snap_name}, timeout=90)
-            return jsonify(ok=bool(res.get("ok", False)), result=res)
+            return jsonify(ok=bool(res.get("ok", False)), error="" if res.get("ok") else str(res.get("error") or "Host Bridge offline"), result=res)
         res = updater_ipc({"action": "kvm_snapshots", "op": "delete", "name": safe_vm, "snapshotName": snap_name}, timeout=60)
-        return jsonify(ok=bool(res.get("ok", False)), result=res)
+        return jsonify(ok=bool(res.get("ok", False)), error="" if res.get("ok") else str(res.get("error") or "Host Bridge offline"), result=res)
 
     @app.post("/api/kvm/vms/<vm_name>/replica")
     @signed_in
@@ -2329,7 +2704,15 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
             if guard:
                 return guard
         res = updater_ipc({"action": "kvm_console_token", "name": safe_vm}, timeout=15)
-        return jsonify(ok=bool(res.get("ok", False)), vmName=safe_vm, console=res)
+        return jsonify(
+            ok=bool(res.get("ok", False)),
+            vmName=safe_vm,
+            vncPort=res.get("vncPort"),
+            vncDisplay=res.get("vncDisplay") or "",
+            lanIp=res.get("lanIp") or _detect_host_ip(),
+            error="" if res.get("ok") else str(res.get("error") or "Host Bridge offline or VM not running."),
+            console=res,
+        )
 
     # =========================================================================
     # 5. HIGH-AVAILABILITY (HA) CLUSTER + REAL-TIME REPLICATION + AUTO-UPDATER
@@ -3314,7 +3697,14 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         "endpoint_save_config": endpoint_save_config,
         "endpoint_agent_installer": endpoint_agent_installer,
         "kvm_overview": kvm_overview,
+        "kvm_list_isos": kvm_list_isos,
+        "kvm_upload_iso": kvm_upload_iso,
+        "kvm_register_iso": kvm_register_iso,
+        "kvm_delete_iso": kvm_delete_iso,
         "kvm_create_vm": kvm_create_vm,
+        "kvm_edit_vm": kvm_edit_vm,
+        "kvm_delete_vm": kvm_delete_vm,
+        "kvm_vm_action": kvm_vm_action,
         "kvm_toggle_replica": kvm_toggle_replica,
         "cluster_overview": cluster_overview,
         "cluster_save_config": cluster_save_config,

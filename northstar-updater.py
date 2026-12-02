@@ -15,12 +15,74 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.request import urlopen
 
-INSTALL_DIR = Path(os.environ.get("NORTHSTAR_INSTALL_DIR", "/opt/northstar-it"))
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if os.environ.get("NORTHSTAR_INSTALL_DIR"):
+    INSTALL_DIR = Path(os.environ["NORTHSTAR_INSTALL_DIR"])
+elif (_SCRIPT_DIR / ".env").exists():
+    INSTALL_DIR = _SCRIPT_DIR
+elif Path("/opt/northstar-it/.env").exists():
+    INSTALL_DIR = Path("/opt/northstar-it")
+else:
+    INSTALL_DIR = _SCRIPT_DIR
 RUN_DIR = Path(os.environ.get("NORTHSTAR_UPDATER_RUN", "/run/northstar-updater"))
 SOCK_PATH = RUN_DIR / "updater.sock"
 STATUS_PATH = RUN_DIR / "status.json"
 SOURCE_HINT = INSTALL_DIR / ".source-repo"
 GIT_CACHE = INSTALL_DIR / ".git-updater-cache"
+
+
+def _resolve_host_upload_path(raw_path):
+    """Translate Docker container `/app/uploads/...` paths to real Ubuntu host paths."""
+    p = str(raw_path or "").strip()
+    if not p:
+        return ""
+    norm = p.replace("\\", "/")
+    if norm.startswith("/app/uploads/"):
+        rel = norm[len("/app/uploads/"):].lstrip("/")
+        return str((INSTALL_DIR / "uploads" / rel).resolve())
+    return p
+
+
+def _stage_kvm_iso(raw_path):
+    """Resolve an ISO path (container or host) and ensure libvirt-qemu can read it cleanly."""
+    resolved = _resolve_host_upload_path(raw_path)
+    if not resolved:
+        return ""
+    src = Path(resolved)
+    if not src.is_file():
+        return resolved
+    iso_dir = Path("/var/lib/libvirt/isos")
+    try:
+        iso_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(iso_dir, 0o755)
+        # Ensure parent uploads folders are traversable by libvirt-qemu
+        up_root = INSTALL_DIR / "uploads"
+        if up_root in src.parents:
+            try:
+                os.chmod(up_root, 0o755)
+                for par in src.parents:
+                    if par == up_root:
+                        break
+                    os.chmod(par, 0o755)
+                os.chmod(src, 0o644)
+            except Exception:
+                pass
+        # Stage hardlink or copy into /var/lib/libvirt/isos for Ubuntu AppArmor compatibility
+        if iso_dir not in src.parents and src.parent != Path("/var/lib/libvirt/images") and src.parent != Path("/var/lib/libvirt/boot"):
+            safe_fn = re.sub(r"[^A-Za-z0-9._-]+", "_", src.name)[:120]
+            staged = iso_dir / safe_fn
+            if not staged.exists() or staged.stat().st_size != src.stat().st_size:
+                if staged.exists() or staged.is_symlink():
+                    staged.unlink(missing_ok=True)
+                try:
+                    os.link(src, staged)
+                except OSError:
+                    shutil.copy2(src, staged)
+                os.chmod(staged, 0o644)
+            return str(staged)
+    except Exception:
+        pass
+    return str(src)
 
 _lock = threading.Lock()
 _worker = None
@@ -1043,15 +1105,26 @@ def _kvm_info():
     bridges = ["default"]
     if has_virsh:
         try:
-            out = subprocess.check_output(["virsh", "net-list", "--name"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            out = subprocess.check_output(["virsh", "net-list", "--all", "--name"], text=True, stderr=subprocess.DEVNULL, timeout=5)
             found = [x.strip() for x in out.splitlines() if x.strip()]
             if found:
                 bridges = found
         except Exception:
             pass
+    try:
+        sys_net = Path("/sys/class/net")
+        if sys_net.is_dir():
+            for entry in sorted(sys_net.iterdir()):
+                if (entry / "bridge").is_dir() and not entry.name.startswith(("docker", "br-", "virbr")):
+                    bname = f"bridge:{entry.name}"
+                    if bname not in bridges:
+                        bridges.append(bname)
+    except Exception:
+        pass
     return {
         "ok": True,
         "available": has_virsh,
+        "libvirtdRunning": _svc_active("libvirtd"),
         "kvmHardwareAccel": has_kvm,
         "cpuCores": cpu_cores,
         "memTotalMb": mem_total_mb,
@@ -1059,8 +1132,54 @@ def _kvm_info():
         "diskTotalGb": disk_total_gb,
         "diskFreeGb": disk_free_gb,
         "networks": bridges,
+        "installDir": str(INSTALL_DIR),
+        "isoDir": "/var/lib/libvirt/isos",
         "lanIp": _detect_server_lan_ip(),
     }
+
+
+def _kvm_vm_block_details(vm_name):
+    disk_path, disk_gb, iso_path, cdrom_target, net_name = "", 0, "", "", "default"
+    try:
+        blk = subprocess.check_output(["virsh", "domblklist", vm_name, "--details"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        for ln in blk.splitlines()[2:]:
+            cols = ln.strip().split(None, 3)
+            if len(cols) < 3:
+                continue
+            dev_type, target = cols[1].lower(), cols[2]
+            src = cols[3].strip() if len(cols) >= 4 else ""
+            if src == "-":
+                src = ""
+            if dev_type == "cdrom":
+                cdrom_target = target
+                if src:
+                    iso_path = src
+            elif dev_type == "disk" and src and not disk_path:
+                disk_path = src
+                if shutil.which("qemu-img") and Path(src).is_file():
+                    try:
+                        qout = subprocess.check_output(["qemu-img", "info", "--output=json", src], text=True, stderr=subprocess.DEVNULL, timeout=5)
+                        qdata = json.loads(qout)
+                        vsize = int(qdata.get("virtual-size") or 0)
+                        if vsize > 0:
+                            disk_gb = max(1, round(vsize / (1024 ** 3)))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    try:
+        ifl = subprocess.check_output(["virsh", "domiflist", vm_name], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        for ln in ifl.splitlines()[2:]:
+            cols = ln.strip().split()
+            if len(cols) >= 3:
+                if cols[1] == "bridge":
+                    net_name = f"bridge:{cols[2]}"
+                else:
+                    net_name = cols[2]
+                break
+    except Exception:
+        pass
+    return disk_path, disk_gb, iso_path, cdrom_target, net_name
 
 
 def _kvm_list_vms():
@@ -1086,12 +1205,18 @@ def _kvm_list_vms():
                         autostart = "enable" in il.lower()
             except Exception:
                 pass
+            disk_path, disk_gb, iso_path, cdrom_target, net_name = _kvm_vm_block_details(vm_name)
             vms.append({
                 "id": vm_id,
                 "name": vm_name,
                 "state": vm_state,
                 "vcpus": vcpus,
                 "ramMb": mem_mb,
+                "diskGb": disk_gb,
+                "diskPath": disk_path,
+                "isoPath": iso_path,
+                "cdromTarget": cdrom_target,
+                "network": net_name,
                 "autostart": autostart,
                 "source": "libvirt",
             })
@@ -1104,7 +1229,41 @@ def _kvm_vm_action(vm_name, op):
     if not _SAFE_VM_RE.match(str(vm_name or "")):
         return {"ok": False, "error": "Invalid VM name."}
     if not shutil.which("virsh"):
-        return {"ok": False, "error": "virsh / libvirtd is not installed on Ubuntu host. Run: sudo apt install -y qemu-kvm libvirt-daemon-system virtinst"}
+        return {"ok": False, "error": "virsh / libvirtd is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh"}
+    if op == "delete":
+        try:
+            # Force stop if currently running before undefining
+            subprocess.run(["virsh", "destroy", vm_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            out = ""
+            undef_ok = False
+            last_err = ""
+            for cmd in (
+                ["virsh", "undefine", vm_name, "--remove-all-storage", "--nvram"],
+                ["virsh", "undefine", vm_name, "--remove-all-storage"],
+                ["virsh", "undefine", vm_name, "--nvram"],
+                ["virsh", "undefine", vm_name],
+            ):
+                proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+                if proc.returncode == 0:
+                    out = (proc.stdout or "").strip()
+                    undef_ok = True
+                    break
+                last_err = (proc.stdout or "").strip()
+                if "failed to get domain" in last_err.lower() or "domain not found" in last_err.lower():
+                    undef_ok = True
+                    out = "Domain was not present in libvirt; cleaned local artifacts."
+                    break
+            orphan_disk = Path("/var/lib/libvirt/images") / f"{vm_name}.qcow2"
+            if orphan_disk.is_file():
+                try:
+                    orphan_disk.unlink()
+                except Exception:
+                    pass
+            if undef_ok:
+                return {"ok": True, "output": out or f"Deleted VM {vm_name}"}
+            return {"ok": False, "error": last_err or "Failed to undefine VM."}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
     cmd_map = {
         "start": ["virsh", "start", vm_name],
         "shutdown": ["virsh", "shutdown", vm_name],
@@ -1114,7 +1273,6 @@ def _kvm_vm_action(vm_name, op):
         "resume": ["virsh", "resume", vm_name],
         "autostart_on": ["virsh", "autostart", vm_name],
         "autostart_off": ["virsh", "autostart", "--disable", vm_name],
-        "delete": ["virsh", "undefine", vm_name, "--remove-all-storage"],
     }
     cmd = cmd_map.get(op)
     if not cmd:
@@ -1131,24 +1289,44 @@ def _kvm_create_vm(req):
     if not _SAFE_VM_RE.match(name):
         return {"ok": False, "error": "Invalid VM name."}
     if not shutil.which("virt-install"):
-        return {"ok": False, "error": "virt-install is not installed on Ubuntu host. Run: sudo apt install -y qemu-kvm libvirt-daemon-system virtinst"}
+        return {"ok": False, "error": "virt-install is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh"}
     vcpus = max(1, min(64, int(req.get("vcpus") or 2)))
-    ram_mb = max(512, min(131072, int(req.get("ramMb") or 2048)))
+    ram_mb = max(512, min(262144, int(req.get("ramMb") or 2048)))
     disk_gb = max(8, min(4096, int(req.get("diskGb") or 40)))
-    network = re.sub(r"[^A-Za-z0-9._-]", "", str(req.get("network") or "default")) or "default"
-    iso_path = str(req.get("isoPath") or "").strip()
+    raw_net = str(req.get("network") or req.get("bridge") or "default").strip()
+    if raw_net.startswith("bridge:"):
+        br_name = re.sub(r"[^A-Za-z0-9._-]", "", raw_net.split(":", 1)[1]) or "br0"
+        net_arg = f"bridge={br_name}"
+    else:
+        net_name = re.sub(r"[^A-Za-z0-9._-]", "", raw_net) or "default"
+        subprocess.run(["virsh", "net-start", net_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        net_arg = f"network={net_name}"
+    raw_iso = str(req.get("isoPath") or "").strip()
+    iso_path = _stage_kvm_iso(raw_iso) if raw_iso else ""
+    os_variant = re.sub(r"[^A-Za-z0-9._-]", "", str(req.get("osVariant") or "generic"))[:40] or "generic"
     img_dir = Path("/var/lib/libvirt/images")
     img_dir.mkdir(parents=True, exist_ok=True)
     disk_file = img_dir / f"{name}.qcow2"
+    # Clean orphaned disk if domain does not exist in libvirt
+    dom_exists = subprocess.run(["virsh", "dominfo", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    if dom_exists:
+        return {"ok": False, "error": f"VM '{name}' already exists in libvirt. Edit or delete it first."}
+    if disk_file.is_file():
+        try:
+            disk_file.unlink()
+        except Exception:
+            pass
+    virt_type = "kvm" if Path("/dev/kvm").exists() else "qemu"
     cmd = [
         "virt-install",
+        "--virt-type", virt_type,
         "--name", name,
         "--vcpus", str(vcpus),
         "--memory", str(ram_mb),
         "--disk", f"path={disk_file},size={disk_gb},format=qcow2",
-        "--network", f"network={network}",
-        "--graphics", "vnc,listen=127.0.0.1",
-        "--os-variant", "generic",
+        "--network", net_arg,
+        "--graphics", "vnc,listen=0.0.0.0",
+        "--os-variant", os_variant,
         "--noautoconsole",
     ]
     if iso_path and Path(iso_path).is_file():
@@ -1157,9 +1335,125 @@ def _kvm_create_vm(req):
         cmd.append("--pxe")
     try:
         out = run_cmd(cmd, timeout=180)
-        return {"ok": True, "output": out, "diskPath": str(disk_file)}
+        if req.get("autostart"):
+            subprocess.run(["virsh", "autostart", name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        return {"ok": True, "available": True, "output": out, "diskPath": str(disk_file), "isoPath": iso_path, "virtType": virt_type}
     except Exception as exc:
-        return {"ok": False, "error": str(exc)}
+        return {"ok": False, "available": True, "error": str(exc)}
+
+
+def _kvm_edit_vm(req):
+    name = str(req.get("name") or "").strip()
+    if not _SAFE_VM_RE.match(name):
+        return {"ok": False, "error": "Invalid VM name."}
+    if not shutil.which("virsh"):
+        return {"ok": False, "error": "virsh / libvirtd is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh"}
+    dom_check = subprocess.run(["virsh", "dominfo", name], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=6)
+    if dom_check.returncode != 0:
+        return {"ok": False, "notFound": True, "error": f"VM '{name}' is not provisioned on Ubuntu libvirt yet."}
+    applied = []
+    warnings = []
+    disk_path, cur_disk_gb, cur_iso, cdrom_target, _ = _kvm_vm_block_details(name)
+    if req.get("vcpus") is not None:
+        vcpus = max(1, min(64, int(req["vcpus"])))
+        try:
+            subprocess.run(["virsh", "setvcpus", name, str(vcpus), "--config", "--maximum"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=15)
+            run_cmd(["virsh", "setvcpus", name, str(vcpus), "--config"], timeout=15)
+            applied.append(f"vCPUs={vcpus}")
+        except Exception as exc:
+            warnings.append(f"vCPUs: {exc}")
+    if req.get("ramMb") is not None:
+        ram_kb = max(512, min(262144, int(req["ramMb"]))) * 1024
+        try:
+            run_cmd(["virsh", "setmaxmem", name, str(ram_kb), "--config"], timeout=15)
+            run_cmd(["virsh", "setmem", name, str(ram_kb), "--config"], timeout=15)
+            applied.append(f"RAM={ram_kb // 1024} MB")
+        except Exception as exc:
+            warnings.append(f"RAM: {exc}")
+    if req.get("diskGb") is not None and disk_path and Path(disk_path).is_file():
+        want_gb = max(8, min(4096, int(req["diskGb"])))
+        if want_gb > (cur_disk_gb or 0) and shutil.which("qemu-img"):
+            try:
+                run_cmd(["qemu-img", "resize", disk_path, f"{want_gb}G"], timeout=45)
+                applied.append(f"Disk resized to {want_gb} GB")
+            except Exception as exc:
+                warnings.append(f"Disk resize: {exc}")
+    if "autostart" in req:
+        try:
+            cmd = ["virsh", "autostart", name] if req.get("autostart") else ["virsh", "autostart", "--disable", name]
+            run_cmd(cmd, timeout=10)
+            applied.append(f"Autostart={'ON' if req.get('autostart') else 'OFF'}")
+        except Exception as exc:
+            warnings.append(f"Autostart: {exc}")
+    if req.get("ejectIso"):
+        if cdrom_target:
+            try:
+                run_cmd(["virsh", "change-media", name, cdrom_target, "--eject", "--config"], timeout=20)
+                applied.append("ISO ejected")
+            except Exception as exc:
+                warnings.append(f"ISO eject: {exc}")
+    elif req.get("isoPath"):
+        staged = _stage_kvm_iso(req.get("isoPath"))
+        if staged and Path(staged).is_file():
+            try:
+                if cdrom_target:
+                    proc = subprocess.run(["virsh", "change-media", name, cdrom_target, staged, "--update", "--config"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
+                    if proc.returncode != 0:
+                        run_cmd(["virsh", "change-media", name, cdrom_target, staged, "--insert", "--config"], timeout=20)
+                else:
+                    run_cmd(["virsh", "attach-disk", name, staged, "sdb", "--type", "cdrom", "--mode", "readonly", "--config"], timeout=20)
+                applied.append(f"ISO={Path(staged).name}")
+            except Exception as exc:
+                warnings.append(f"ISO attach: {exc}")
+        else:
+            warnings.append(f"ISO file not found on host: {staged}")
+    return {"ok": True, "available": True, "applied": applied, "warnings": warnings}
+
+
+def _kvm_list_isos():
+    scan_dirs = [
+        ("libvirt-isos", Path("/var/lib/libvirt/isos")),
+        ("libvirt-images", Path("/var/lib/libvirt/images")),
+        ("libvirt-boot", Path("/var/lib/libvirt/boot")),
+        ("northstar-kvm", INSTALL_DIR / "uploads" / "kvm_isos"),
+        ("northstar-pxe", INSTALL_DIR / "uploads" / "pxe_images"),
+        ("host-isos", Path("/srv/isos")),
+    ]
+    seen = set()
+    items = []
+    exts = {".iso", ".img"}
+    for src_label, root in scan_dirs:
+        if not root.is_dir():
+            continue
+        try:
+            for p in root.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in exts:
+                    continue
+                rp = str(p.resolve())
+                if rp in seen:
+                    continue
+                seen.add(rp)
+                st = p.stat()
+                items.append({
+                    "name": p.stem,
+                    "filename": p.name,
+                    "path": rp,
+                    "sizeBytes": st.st_size,
+                    "source": src_label,
+                    "modifiedAt": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                })
+        except Exception:
+            pass
+    items.sort(key=lambda x: x["filename"].lower())
+    return {"ok": True, "available": True, "isos": items, "installDir": str(INSTALL_DIR)}
+
+
+def _kvm_sync_iso(req):
+    raw_path = str(req.get("path") or "").strip()
+    if not raw_path:
+        return {"ok": False, "error": "ISO path is required."}
+    staged = _stage_kvm_iso(raw_path)
+    return {"ok": bool(staged and Path(staged).is_file()), "hostPath": staged}
 
 
 def _kvm_snapshots(vm_name, op, snap_name):
@@ -1381,6 +1675,18 @@ def _svc_active(name):
         return False
 
 
+def _detect_samba_version():
+    if not shutil.which("smbd"):
+        return "", (0, 0)
+    try:
+        v = subprocess.check_output(["smbd", "--version"], text=True, stderr=subprocess.DEVNULL, timeout=5).strip()
+        m = re.search(r"(\d+)\.(\d+)", v)
+        ver_t = (int(m.group(1)), int(m.group(2))) if m else (4, 19)
+        return v, ver_t
+    except Exception:
+        return "4.x", (4, 19)
+
+
 def _nas_host_status():
     zfs_ok = bool(shutil.which("zfs") and shutil.which("zpool"))
     pools = []
@@ -1411,11 +1717,14 @@ def _nas_host_status():
                     smb_users.append(ln.split(":", 1)[0].strip())
         except Exception:
             pass
+    smb_ver_str, _ = _detect_samba_version()
     return {
         "ok": True,
         "available": True,
+        "installDir": str(INSTALL_DIR),
         "zfsInstalled": zfs_ok,
         "sambaInstalled": bool(shutil.which("smbd")),
+        "sambaVersion": smb_ver_str,
         "sambaRunning": _svc_active("smbd"),
         "winbindRunning": _svc_active("winbind"),
         "lsyncdInstalled": bool(shutil.which("lsyncd")),
@@ -1426,26 +1735,57 @@ def _nas_host_status():
     }
 
 
-def _strip_shadow_for_non_zfs(smb_conf, non_zfs_share_names):
-    if not non_zfs_share_names:
-        return smb_conf
+def _adapt_smb_conf_for_host(smb_conf, non_zfs_share_names, share_path_overrides, samba_ver_tuple):
+    """Adapt generated smb.conf cleanly to the real Ubuntu host (non-ZFS path unification, Samba 4.11-4.20 compatibility)."""
+    is_ads = "security = ADS" in smb_conf
+    # Pre-scan which share sections define explicit valid users
+    sec_has_valid_users = set()
+    scan_sec = ""
+    for ln in smb_conf.splitlines():
+        st = ln.strip()
+        if st.startswith("[") and st.endswith("]"):
+            scan_sec = st[1:-1].strip()
+        elif scan_sec and scan_sec != "global" and st.lower().startswith("valid users"):
+            sec_has_valid_users.add(scan_sec)
+
     out = []
-    in_non_zfs = False
+    cur_sec = ""
+    is_non_zfs = False
+    is_old_samba = samba_ver_tuple != (0, 0) and samba_ver_tuple < (4, 14)
     for line in smb_conf.splitlines():
         s = line.strip()
         if s.startswith("[") and s.endswith("]"):
-            sec = s[1:-1].strip()
-            in_non_zfs = sec in non_zfs_share_names
+            cur_sec = s[1:-1].strip()
+            is_non_zfs = cur_sec in non_zfs_share_names
             out.append(line)
             continue
-        if in_non_zfs:
-            if s.startswith("shadow:"):
+        if cur_sec == "global":
+            # smb3 unix extensions only exists in Samba 4.18+; skip cleanly on older Samba
+            if s.lower().startswith("smb3 unix extensions") and samba_ver_tuple < (4, 18):
                 continue
-            if s.startswith("vfs objects"):
-                parts = [tok for tok in s.split("=", 1)[1].split() if tok != "shadow_copy2"]
-                if parts:
-                    out.append("    vfs objects = " + " ".join(parts))
+        if cur_sec and cur_sec != "global":
+            if s.lower().startswith("path =") and cur_sec in share_path_overrides:
+                out.append(f"    path = {share_path_overrides[cur_sec]}")
                 continue
+            # In Standalone mode without explicit valid users, avoid share_info.tdb extended error on Windows 11 root browse
+            if (not is_ads) and (cur_sec not in sec_has_valid_users) and s.lower().startswith("access based share enum"):
+                out.append("    access based share enum = no")
+                continue
+            if is_non_zfs:
+                if s.startswith("shadow:"):
+                    continue
+                if s.startswith("vfs objects"):
+                    parts = [tok for tok in s.split("=", 1)[1].split() if tok != "shadow_copy2"]
+                    if parts:
+                        out.append("    vfs objects = " + " ".join(parts))
+                    continue
+            if is_old_samba and s.startswith("full_audit:"):
+                line = (
+                    line.replace("mkdirat", "mkdir")
+                    .replace("unlinkat", "unlink")
+                    .replace("renameat", "rename")
+                    .replace("openat", "open")
+                )
         out.append(line)
     return "\n".join(out) + "\n"
 
@@ -1453,11 +1793,17 @@ def _strip_shadow_for_non_zfs(smb_conf, non_zfs_share_names):
 def _nas_smb_apply(req):
     smb_conf = str(req.get("smbConf") or "")
     shares = req.get("shares") or []
-    zfs_ok = bool(shutil.which("zfs"))
+    zfs_ok = bool(shutil.which("zfs") and shutil.which("zpool"))
     created_ds = []
     non_zfs_names = set()
     zfs_mounts = set()
+    zfs_pools = set()
     if zfs_ok:
+        try:
+            pout = subprocess.check_output(["zpool", "list", "-H", "-o", "name"], text=True, stderr=subprocess.DEVNULL, timeout=6)
+            zfs_pools = {ln.strip() for ln in pout.splitlines() if ln.strip()}
+        except Exception:
+            pass
         try:
             mout = subprocess.check_output(["zfs", "list", "-H", "-o", "mountpoint"], text=True, stderr=subprocess.DEVNULL, timeout=6)
             zfs_mounts = {ln.strip() for ln in mout.splitlines() if ln.strip().startswith("/")}
@@ -1465,18 +1811,32 @@ def _nas_smb_apply(req):
             pass
 
     subprocess.run(["groupadd", "-f", "sambashare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+    # Ensure unified uploads/nas_shares is traversable by smbd and Docker UID 10001
+    nas_unified_root = INSTALL_DIR / "uploads" / "nas_shares"
+    try:
+        nas_unified_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(INSTALL_DIR / "uploads", 0o755)
+        os.chmod(nas_unified_root, 0o775)
+        subprocess.run(["chgrp", "sambashare", str(nas_unified_root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+    except Exception:
+        pass
+
+    share_path_overrides = {}
+    applied_paths = {}
     for sh in shares:
         if not isinstance(sh, dict):
             continue
         sname = str(sh.get("name") or "").strip()
+        sid = re.sub(r"[^A-Za-z0-9._-]+", "-", str(sh.get("id") or sname or "share").strip()).strip("-.")[:48] or "share"
         ds = str(sh.get("dataset") or "").strip()
         p = str(sh.get("path") or "").strip()
         quota = int(sh.get("quotaGb") or 0)
         comp = str(sh.get("compression") or "lz4").strip().lower()
         if comp not in ("lz4", "zstd", "gzip", "off"):
             comp = "lz4"
+        pool_name = ds.split("/", 1)[0] if "/" in ds else ds
         is_zfs_share = False
-        if zfs_ok and ds and _SAFE_ZFS_RE.match(ds):
+        if zfs_ok and pool_name and pool_name in zfs_pools and _SAFE_ZFS_RE.match(ds):
             try:
                 rc = subprocess.run(["zfs", "create", "-p", ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15).returncode
                 if rc == 0:
@@ -1489,19 +1849,36 @@ def _nas_smb_apply(req):
                 pass
         if p and (p in zfs_mounts or (Path(p) / ".zfs").exists()):
             is_zfs_share = True
-        if not is_zfs_share and sname:
-            non_zfs_names.add(sname)
-        if p.startswith(("/tank/", "/srv/", "/mnt/")) and ".." not in p:
+
+        # Unify non-ZFS shares directly with Northstar GUI folder ($INSTALL_DIR/uploads/nas_shares/<sid>)
+        # so files uploaded in Northstar Web UI appear immediately in Windows \\<server>\<Share> and vice versa!
+        real_path = p
+        if not is_zfs_share:
+            if sname:
+                non_zfs_names.add(sname)
+            unified_dir = nas_unified_root / sid
+            real_path = str(unified_dir)
+            if sname:
+                share_path_overrides[sname] = real_path
+        if real_path and ".." not in real_path:
             try:
-                Path(p).mkdir(parents=True, exist_ok=True)
-                subprocess.run(["chgrp", "-R", "sambashare", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                subprocess.run(["chmod", "2775", p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                Path(real_path).mkdir(parents=True, exist_ok=True)
+                subprocess.run(["chgrp", "-R", "sambashare", real_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                subprocess.run(["chmod", "2775", real_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+                if shutil.which("setfacl"):
+                    subprocess.run(
+                        ["setfacl", "-R", "-m", "g:sambashare:rwx", "-m", "d:g:sambashare:rwx", "-m", "u:10001:rwx", "-m", "d:u:10001:rwx", real_path],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
+                    )
             except Exception:
                 pass
+        if sname:
+            applied_paths[sname] = real_path
 
-    smb_conf = _strip_shadow_for_non_zfs(smb_conf, non_zfs_names)
+    smb_ver_str, smb_ver_tuple = _detect_samba_version()
+    smb_conf = _adapt_smb_conf_for_host(smb_conf, non_zfs_names, share_path_overrides, smb_ver_tuple)
     if not shutil.which("smbd"):
-        return {"ok": False, "error": "Samba (smbd) is not installed on Ubuntu host. Run: sudo apt install -y samba winbind acl zfsutils-linux", "datasets": created_ds}
+        return {"ok": False, "error": "Samba (smbd) is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh", "datasets": created_ds}
 
     conf_path = Path("/etc/samba/smb.conf")
     backup_path = Path("/etc/samba/smb.conf.northstar.bak")
@@ -1514,21 +1891,92 @@ def _nas_smb_apply(req):
             chk = subprocess.run(["testparm", "-s", str(tmp)], capture_output=True, text=True, timeout=15)
             if chk.returncode != 0:
                 tmp.unlink(missing_ok=True)
-                return {"ok": False, "error": "testparm rejected smb.conf: " + (chk.stderr or chk.stdout)[:300]}
+                return {"ok": False, "error": "testparm rejected smb.conf: " + (chk.stderr or chk.stdout)[:350]}
         tmp.replace(conf_path)
         if shutil.which("ufw"):
-            subprocess.run(["ufw", "allow", "Samba"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
-        for svc in ("smbd", "nmbd", "winbind"):
+            for rule in ("137/udp", "138/udp", "139/tcp", "445/tcp"):
+                subprocess.run(["ufw", "allow", rule], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        is_ads = "security = ADS" in smb_conf
+        svcs = ("smbd", "nmbd", "winbind") if is_ads else ("smbd", "nmbd")
+        for svc in svcs:
             subprocess.run(["systemctl", "enable", "--now", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-            subprocess.run(["systemctl", "reload-or-restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+            subprocess.run(["systemctl", "restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        smbd_up = _svc_active("smbd")
+        smb_users = []
+        if shutil.which("pdbedit"):
+            try:
+                uout = subprocess.check_output(["pdbedit", "-L"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+                smb_users = [ln.split(":", 1)[0].strip() for ln in uout.splitlines() if ":" in ln]
+            except Exception:
+                pass
+        warn = ""
+        if not is_ads and not smb_users:
+            warn = " Note: Create at least 1 Local SMB User below before connecting from Windows Explorer!"
         return {
-            "ok": True,
+            "ok": smbd_up,
+            "error": "" if smbd_up else "smbd failed to stay active after restart. Check: journalctl -u smbd -n 30",
             "datasets": created_ds,
+            "appliedPaths": applied_paths,
             "nonZfsFallback": sorted(non_zfs_names),
-            "message": "Applied smb.conf, verified with testparm, and restarted Samba (smbd) cleanly.",
+            "sambaVersion": smb_ver_str,
+            "sambaRunning": smbd_up,
+            "smbUsers": smb_users,
+            "message": f"Applied /etc/samba/smb.conf ({len(applied_paths)} share(s)), verified via testparm, and restarted smbd.{warn}",
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+def _nas_smb_diagnose():
+    smb_ver_str, _ = _detect_samba_version()
+    smbd_installed = bool(shutil.which("smbd"))
+    smbd_running = _svc_active("smbd")
+    testparm_ok, testparm_out = False, ""
+    if shutil.which("testparm"):
+        try:
+            chk = subprocess.run(["testparm", "-s"], capture_output=True, text=True, timeout=10)
+            testparm_ok = chk.returncode == 0
+            testparm_out = ((chk.stderr or "") + "\n" + (chk.stdout or ""))[:1500]
+        except Exception as exc:
+            testparm_out = str(exc)
+    port445 = False
+    try:
+        ss = subprocess.check_output(["ss", "-tln"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+        port445 = ":445 " in ss or ":445\n" in ss
+    except Exception:
+        pass
+    smb_users = []
+    if shutil.which("pdbedit"):
+        try:
+            uout = subprocess.check_output(["pdbedit", "-L"], text=True, stderr=subprocess.DEVNULL, timeout=5)
+            smb_users = [ln.split(":", 1)[0].strip() for ln in uout.splitlines() if ":" in ln]
+        except Exception:
+            pass
+    recs = []
+    if not smbd_installed:
+        recs.append("Samba (smbd) is not installed on Ubuntu. Run: sudo bash setup-host-bridge.sh")
+    elif not smbd_running:
+        recs.append("Samba service (smbd) is stopped. Click 'Apply & Reload Samba' to start it.")
+    if not port445 and smbd_installed:
+        recs.append("TCP Port 445 is not listening. Verify smbd started and UFW allows 445/tcp.")
+    if not smb_users:
+        recs.append("No local Samba user exists yet (pdbedit -L is empty). Create a Local SMB User in the panel below so Windows Explorer can authenticate without 'An extended error has occurred.'")
+    if smbd_running and port445 and testparm_ok and smb_users:
+        recs.append(f"Samba is healthy! Connect on Windows via \\\\{_detect_server_lan_ip()}\\<ShareName> with user '{smb_users[0]}'.")
+    return {
+        "ok": True,
+        "available": True,
+        "installDir": str(INSTALL_DIR),
+        "lanIp": _detect_server_lan_ip(),
+        "sambaInstalled": smbd_installed,
+        "sambaRunning": smbd_running,
+        "sambaVersion": smb_ver_str,
+        "port445Open": port445,
+        "testparmOk": testparm_ok,
+        "testparmOutput": testparm_out,
+        "smbUsers": smb_users,
+        "recommendations": recs,
+    }
 
 
 def _nas_smb_user_set(req):
@@ -1824,6 +2272,12 @@ def handle_conn(conn):
             resp = _kvm_vm_action(req.get("vm") or req.get("name"), str(req.get("op") or ""))
         elif action == "kvm_create_vm":
             resp = _kvm_create_vm(req)
+        elif action == "kvm_edit_vm":
+            resp = _kvm_edit_vm(req)
+        elif action == "kvm_list_isos":
+            resp = _kvm_list_isos()
+        elif action == "kvm_sync_iso":
+            resp = _kvm_sync_iso(req)
         elif action == "kvm_snapshots":
             resp = _kvm_snapshots(req.get("vm") or req.get("name"), str(req.get("op") or "list"), req.get("snapshot") or req.get("snapshotName"))
         elif action == "kvm_console_token":
@@ -1840,6 +2294,8 @@ def handle_conn(conn):
             resp = _nas_host_status()
         elif action == "nas_smb_apply":
             resp = _nas_smb_apply(req)
+        elif action == "nas_smb_diagnose":
+            resp = _nas_smb_diagnose()
         elif action == "nas_smb_user_set":
             resp = _nas_smb_user_set(req)
         elif action == "nas_ad_join":

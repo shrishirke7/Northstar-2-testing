@@ -106,7 +106,7 @@ app.config.update(
 
 @app.before_request
 def pause_api_during_restore():
-    if request.path == "/api/pxe/images/upload" or request.path == "/api/docs/upload" or (request.path.startswith("/api/nas/shares/") and request.path.endswith("/upload")):
+    if request.path in ("/api/pxe/images/upload", "/api/kvm/isos/upload", "/api/docs/upload") or (request.path.startswith("/api/nas/shares/") and request.path.endswith("/upload")):
         request.max_content_length = 8 * 1024 * 1024 * 1024
     elif request.path == "/api/backups/restore":
         request.max_content_length = 1024 * 1024 * 1024

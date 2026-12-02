@@ -511,7 +511,9 @@ def render_share_smb_conf(share: dict, ad_joined: bool = False, zfs_backed: bool
         f"    hide dot files = {'yes' if share.get('hideDotFiles', True) else 'no'}",
         "    force group = sambashare",
         "    create mask = 0664",
+        "    force create mode = 0664",
         "    directory mask = 2775",
+        "    force directory mode = 2775",
     ]
     if vfs:
         lines.append(f"    vfs objects = {' '.join(vfs)}")
@@ -615,8 +617,10 @@ def render_full_smb_conf(nas_doc: dict) -> str:
         f"    server string = {cfg.get('serverString') or 'Northstar Enterprise ZFS NAS (%h)'}",
         f"    server min protocol = {min_proto}",
         "    server max protocol = SMB3",
+        f"    client min protocol = {min_proto}",
+        "    server signing = auto",
         "    server multi channel support = no",
-        "    smb3 unix extensions = no",
+        "    unix extensions = no",
         "    usershare max shares = 0",
         "    ntlm auth = ntlmv2-only",
         "    dns proxy = no",
@@ -1126,6 +1130,29 @@ def register_nas_office_routes(app, deps: dict):
         except Exception as exc:
             res = {"ok": False, "error": str(exc)}
         return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), hostApply=res, smbConfPreview=smb_conf)
+
+    @app.post("/api/nas/diagnose")
+    @admin_only
+    def nas_diagnose_host():
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+        try:
+            res = updater_ipc({"action": "nas_smb_diagnose"}, timeout=20)
+        except Exception as exc:
+            res = {"ok": False, "available": False, "error": str(exc)}
+        if not isinstance(res, dict) or not res.get("ok"):
+            return jsonify(
+                ok=False,
+                available=False,
+                error=(res or {}).get("error") or "Host Bridge (northstar-updater.service) is not connected on Ubuntu.",
+                recommendations=[
+                    "Run 'sudo bash setup-host-bridge.sh' once on the Ubuntu server to connect Northstar to native Samba & QEMU-KVM.",
+                    "After connecting, click 'Apply & Reload Samba' and create at least 1 Local SMB User below.",
+                ],
+            )
+        return jsonify(**res)
 
     @app.post("/api/nas/smb-users")
     @admin_only
@@ -2942,6 +2969,7 @@ def register_nas_office_routes(app, deps: dict):
         "nas_upsert_share": nas_upsert_share,
         "nas_delete_share": nas_delete_share,
         "nas_apply_host": nas_apply_host,
+        "nas_diagnose_host": nas_diagnose_host,
         "nas_set_smb_user": nas_set_smb_user,
         "nas_share_smbconf": nas_share_smbconf,
         "nas_share_map_script": nas_share_map_script,

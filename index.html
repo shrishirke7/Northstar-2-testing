@@ -43535,59 +43535,157 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     } catch (e) { if (!e.pinLocked) root.innerHTML = `<div class="ns-inf-card">${escH(e.message)}</div>`; }
   }
 
+  function fmtIsoSize(bytes) {
+    const n = Number(bytes || 0);
+    if (!n) return '—';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+  function copyHostCmd(cmd) {
+    try { navigator.clipboard?.writeText(cmd); } catch (_) {}
+    toast('Copied command: ' + cmd);
+  }
+
   function renderKvm() {
     const d = state.kvm; const root = document.getElementById('nsKvmRoot');
     if (!d || !root) return;
-    const h = d.host || {}; const sum = d.summary || {}; const tab = state.tabs.kvm;
-    const vms = d.vms || []; const isos = d.pxeIsos || [];
+    const h = d.host || {}; const sum = d.summary || {}; const tab = state.tabs.kvm || 'vms';
+    const vms = d.vms || []; const isos = d.isos || d.availableIsos || d.pxeIsos || [];
+    const preIso = state.kvmPrefillIso || '';
+    const nets = (Array.isArray(h.networks) && h.networks.length) ? h.networks : ['default'];
+    const bridgeBanner = !h.available ? `
+      <div class="ns-inf-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12.5px;line-height:1.5">
+            <b>⚠️ Ubuntu Host Bridge Standby (libvirt not connected yet):</b>
+            VMs created while standby are saved as <b>defined (pending host)</b>. Run this 1-command setup once on your Ubuntu server to activate live native QEMU-KVM, libvirt, and Samba NAS:
+            <div style="margin-top:6px"><code style="background:#fef3c7;padding:4px 8px;border-radius:6px;font-weight:700;color:#78350f">sudo bash setup-host-bridge.sh</code></div>
+          </div>
+          <button type="button" class="btn primary" onclick="window.nsInfraSuite.copyHostCmd('sudo bash setup-host-bridge.sh')">📋 Copy Setup Command</button>
+        </div>
+      </div>` : '';
+
     root.innerHTML = `
       <div class="ns-inf-kpis">
-        <div class="ns-inf-kpi" style="--acc:#0f766e"><div class="ns-inf-kpi-top"><span>Ubuntu KVM Host</span><span>🧩</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${h.available?'Connected (libvirt)':'Host Bridge Standby'}</div><div class="ns-inf-kpi-sub">${h.cpuCores||'—'} vCPU · ${h.memTotalMb?Math.round(h.memTotalMb/1024)+' GB RAM':'Run on Ubuntu Host'} · ${h.kvmHardwareAccel?'KVM Accel ON':'Soft'}</div></div>
+        <div class="ns-inf-kpi" style="--acc:#0f766e"><div class="ns-inf-kpi-top"><span>Ubuntu KVM Host</span><span>🧩</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${h.available?'Connected (libvirt)':'Host Bridge Standby'}</div><div class="ns-inf-kpi-sub">${h.cpuCores||'—'} vCPU · ${h.memTotalMb?Math.round(h.memTotalMb/1024)+' GB RAM':'Run setup-host-bridge.sh'} · ${h.kvmHardwareAccel?'KVM Accel ON':'QEMU Soft'}</div></div>
         <div class="ns-inf-kpi" style="--acc:#2563eb"><div class="ns-inf-kpi-top"><span>Total Virtual Machines</span><span>💻</span></div><div class="ns-inf-kpi-val">${sum.totalVms||0}</div><div class="ns-inf-kpi-sub">${sum.runningVms||0} running · ${sum.stoppedVms||0} stopped</div></div>
-        <div class="ns-inf-kpi" style="--acc:#7c3aed"><div class="ns-inf-kpi-top"><span>HA Standby Replicas</span><span>🔄</span></div><div class="ns-inf-kpi-val">${sum.haReplicaCount||0}</div><div class="ns-inf-kpi-sub">Disk-synced to cluster peer</div></div>
+        <div class="ns-inf-kpi" style="--acc:#d97706"><div class="ns-inf-kpi-top"><span>ISO Library Images</span><span>💿</span></div><div class="ns-inf-kpi-val">${isos.length}</div><div class="ns-inf-kpi-sub">KVM Uploads · PXE · Host ISOs</div></div>
         <div class="ns-inf-kpi" style="--acc:#0284c7"><div class="ns-inf-kpi-top"><span>Storage Free</span><span>💾</span></div><div class="ns-inf-kpi-val">${h.diskFreeGb||0} GB</div><div class="ns-inf-kpi-sub">of ${h.diskTotalGb||0} GB (/var/lib/libvirt)</div></div>
       </div>
+      ${bridgeBanner}
       <div class="ns-inf-tabs">
         <button class="ns-inf-tab ${tab==='vms'?'active':''}" onclick="window.nsInfraSuite.setTab('kvm','vms')">💻 Virtual Machines (${vms.length})</button>
         <button class="ns-inf-tab ${tab==='create'?'active':''}" onclick="window.nsInfraSuite.setTab('kvm','create')">＋ Create New VM</button>
+        <button class="ns-inf-tab ${tab==='isos'?'active':''}" onclick="window.nsInfraSuite.setTab('kvm','isos')">💿 ISO Library &amp; Upload (${isos.length})</button>
         <button class="ns-inf-tab ${tab==='ha'?'active':''}" onclick="window.nsInfraSuite.setTab('kvm','ha')">🔄 HA Standby VM Replication</button>
       </div>
       ${tab==='vms' ? `
         <div class="ns-inf-card">
-          <h3>QEMU-KVM Virtual Machines (Single-Glass Browser Control)</h3>
-          <div class="table-wrap"><table><thead><tr><th>VM NAME</th><th>STATE</th><th>RESOURCES</th><th>HA REPLICA</th><th>LIFECYCLE ACTIONS</th></tr></thead><tbody>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+            <h3 style="margin:0">QEMU-KVM Virtual Machines (Single-Glass Browser Control)</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('kvm','isos')">💿 Upload / Manage ISOs</button>
+              <button type="button" class="btn primary" onclick="window.nsInfraSuite.setTab('kvm','create')">＋ Create New VM</button>
+            </div>
+          </div>
+          <div class="table-wrap"><table><thead><tr><th>VM NAME &amp; MEDIA</th><th>STATE</th><th>RESOURCES</th><th>HA REPLICA</th><th>LIFECYCLE ACTIONS</th></tr></thead><tbody>
             ${vms.length ? vms.map(v => {
               const running = String(v.state||'').toLowerCase().includes('run');
+              const isPending = v.source === 'northstar-spec' || String(v.state||'').toLowerCase().includes('pending');
+              const isoLeaf = v.isoPath ? String(v.isoPath).split('/').pop() : '';
               return `<tr>
-                <td><b>${escH(v.name)}</b><div class="asset-id">${escH(v.network||'default')} · ${escH(v.source||'libvirt')}</div></td>
-                <td><span class="ns-inf-pill ${running?'ok':'warn'}">${escH(v.state||'shut off')}</span></td>
+                <td>
+                  <b>${escH(v.name)}</b>
+                  <div class="asset-id">${escH(v.network||v.bridge||'default')} · ${escH(v.source||'libvirt')}${v.autostart?' · Autostart ON':''}</div>
+                  ${isoLeaf ? `<div style="font-size:11px;color:#0f766e;margin-top:2px">💿 ${escH(isoLeaf)}</div>` : ''}
+                </td>
+                <td>
+                  <span class="ns-inf-pill ${running?'ok':'warn'}">${escH(v.state||'shut off')}</span>
+                  ${isPending && v.lastError ? `<div style="font-size:10.5px;color:#b45309;max-width:210px;margin-top:3px">${escH(v.lastError)}</div>` : ''}
+                </td>
                 <td>${v.vcpus||2} vCPU · ${v.ramMb||2048} MB RAM${v.diskGb?` · ${v.diskGb} GB`:''}</td>
                 <td><button class="btn" style="${v.haReplica?'background:#ecfdf5;border-color:#6ee7b7;color:#047857;font-weight:700':''}" onclick="window.nsInfraSuite.kvmToggleHa('${escH(v.name)}',${!v.haReplica})">${v.haReplica?'🔄 HA Enabled':'Enable HA'}</button></td>
-                <td class="row-actions">
-                  ${running ? `<button class="btn" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','shutdown')">Shutdown</button> <button class="btn" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','reboot')">Reboot</button>` : `<button class="btn primary" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','start')">▶ Start</button>`}
+                <td class="row-actions" style="white-space:nowrap">
+                  ${running
+                    ? `<button class="btn" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','shutdown')">⏹ Shutdown</button> <button class="btn" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','reboot')">↻ Reboot</button> <button class="btn" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','destroy')" title="Force power off">⚡ Off</button>`
+                    : `<button class="btn primary" onclick="window.nsInfraSuite.kvmOp('${escH(v.name)}','${isPending?'provision':'start'}')">${isPending?'🚀 Provision & Start':'▶ Start'}</button>`}
+                  <button class="btn" onclick="window.nsInfraSuite.openKvmEditModal('${escH(v.name)}')">✏️ Edit</button>
                   <button class="btn" onclick="window.nsInfraSuite.kvmSnap('${escH(v.name)}')">📸 Snapshot</button>
                   <button class="btn" onclick="window.nsInfraSuite.kvmConsole('${escH(v.name)}')">🖥️ VNC</button>
+                  <button class="btn" style="color:#dc2626;border-color:#fecaca" onclick="window.nsInfraSuite.kvmDelete('${escH(v.name)}')">🗑 Delete</button>
                 </td>
               </tr>`;
-            }).join('') : '<tr><td colspan="5" class="empty-state">No QEMU-KVM VMs found yet. Click <b>＋ Create New VM</b> to provision a virtual machine via Ubuntu native libvirt.</td></tr>'}
+            }).join('') : '<tr><td colspan="5" class="empty-state">No QEMU-KVM VMs found yet. Upload an ISO in <b>💿 ISO Library &amp; Upload</b> or click <b>＋ Create New VM</b> to provision a virtual machine.</td></tr>'}
           </tbody></table></div>
         </div>
       ` : tab==='create' ? `
         <div class="ns-inf-card">
-          <h3>Create New QEMU-KVM Virtual Machine</h3>
-          <div class="ns-inf-sub">Creates a real native Ubuntu KVM virtual machine (<code>qcow2</code> disk + VNC graphics) using either an uploaded PXE ISO or network PXE boot.</div>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <h3 style="margin:0">Create New QEMU-KVM Virtual Machine</h3>
+            <button type="button" class="btn" onclick="window.nsInfraSuite.setTab('kvm','isos')">💿 Upload New ISO First</button>
+          </div>
+          <div class="ns-inf-sub" style="margin-top:4px">Creates a real native Ubuntu KVM virtual machine (<code>qcow2</code> disk + VNC graphics) using an uploaded KVM ISO, PXE ISO, custom host ISO path, or network PXE boot.</div>
           <div class="ns-inf-form-grid">
             <div class="ns-inf-field"><label>VM Name *</label><input id="kvmName" placeholder="e.g. ubuntu-erp-01" /></div>
             <div class="ns-inf-field"><label>vCPUs</label><input id="kvmCpu" type="number" value="2" min="1" max="64" /></div>
             <div class="ns-inf-field"><label>RAM (MB)</label><input id="kvmRam" type="number" value="4096" min="512" /></div>
             <div class="ns-inf-field"><label>Disk Size (GB qcow2)</label><input id="kvmDisk" type="number" value="40" min="8" /></div>
-            <div class="ns-inf-field"><label>Virtual Network / Bridge</label><select id="kvmNet">${(h.networks||['default']).map(n=>`<option value="${escH(n)}">${escH(n)}</option>`).join('')}</select></div>
-            <div class="ns-inf-field"><label>Boot ISO (from PXE Store or leave blank for PXE)</label><select id="kvmIso"><option value="">Boot via Network PXE</option>${isos.map(i=>`<option value="${escH(i.path)}">${escH(i.name)}</option>`).join('')}</select></div>
+            <div class="ns-inf-field"><label>Virtual Network / Bridge</label><select id="kvmNet">${nets.map(n=>`<option value="${escH(n)}">${escH(n)}</option>`).join('')}</select></div>
+            <div class="ns-inf-field"><label>Boot ISO (Uploaded KVM / PXE / Host Library)</label><select id="kvmIso"><option value="">Boot via Network PXE (no ISO)</option>${isos.map(i=>`<option value="${escH(i.path)}" ${preIso && preIso===i.path?'selected':''}>💿 ${escH(i.name)} (${escH(i.filename)}${i.fileSize?' · '+fmtIsoSize(i.fileSize):''})</option>`).join('')}</select></div>
+            <div class="ns-inf-field" style="grid-column:1 / -1"><label>Or Custom Ubuntu Host ISO Path (optional — overrides dropdown if filled)</label><input id="kvmCustomIso" placeholder="e.g. /var/lib/libvirt/isos/ubuntu-24.04-live-server-amd64.iso" /></div>
           </div>
-          <div style="margin-top:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmHaCheck" checked /> Enable HA Standby Disk Replication to Cluster Replica</label>
+          <div style="margin-top:12px;display:flex;gap:14px;align-items:center;flex-wrap:wrap">
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmAutoCheck" /> Autostart VM on Ubuntu host boot</label>
+            <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmHaCheck" checked /> Enable HA Standby Disk Replication</label>
             <button type="button" class="btn primary" onclick="window.nsInfraSuite.kvmCreate()">🚀 Provision KVM VM</button>
           </div>
+        </div>
+      ` : tab==='isos' ? `
+        <div class="ns-inf-card">
+          <h3>⬆ Manual ISO Upload (Up to 8 GB — Ubuntu, Windows, Proxmox, Utilities)</h3>
+          <div class="ns-inf-sub">Upload any <code>.iso</code>, <code>.img</code>, <code>.qcow2</code>, or <code>.raw</code> file from your browser. Northstar streams it directly into the server's ISO store and stages it into <code>/var/lib/libvirt/isos/</code> for instant KVM boot.</div>
+          <div class="ns-inf-form-grid">
+            <div class="ns-inf-field"><label>Select ISO / Disk Image File *</label><input id="kvmIsoFile" type="file" accept=".iso,.img,.qcow2,.raw" /></div>
+            <div class="ns-inf-field"><label>Display Name (optional)</label><input id="kvmIsoName" placeholder="e.g. Ubuntu Server 24.04 LTS" /></div>
+            <div class="ns-inf-field"><label>OS Family</label><select id="kvmIsoOs"><option value="linux">🐧 Ubuntu / Linux</option><option value="windows">🪟 Windows Server / 10 / 11</option><option value="utility">🛠️ Recovery / Utility / Appliance</option></select></div>
+          </div>
+          <div id="kvmIsoProgWrap" style="display:none;margin-top:10px">
+            <div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:4px"><span id="kvmIsoProgLbl">Uploading ISO…</span><span id="kvmIsoProgPct">0%</span></div>
+            <div style="height:10px;background:#e2e8f0;border-radius:99px;overflow:hidden"><div id="kvmIsoProgBar" style="height:100%;width:0%;background:linear-gradient(90deg,#0f766e,#2563eb);transition:width .15s"></div></div>
+          </div>
+          <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+            <button type="button" class="btn primary" id="kvmIsoUploadBtn" onclick="window.nsInfraSuite.kvmUploadIso()">⬆ Upload ISO to KVM Library</button>
+          </div>
+        </div>
+
+        <div class="ns-inf-card">
+          <h3>📂 Register Existing Ubuntu Host ISO Path (Zero-Copy)</h3>
+          <div class="ns-inf-form-grid">
+            <div class="ns-inf-field"><label>Ubuntu Host ISO Absolute Path *</label><input id="kvmRegIsoPath" placeholder="/var/lib/libvirt/images/ubuntu-24.04.iso" /></div>
+            <div class="ns-inf-field"><label>Display Name</label><input id="kvmRegIsoName" placeholder="e.g. Windows Server 2022" /></div>
+            <div class="ns-inf-field"><label>OS Family</label><select id="kvmRegIsoOs"><option value="linux">🐧 Linux</option><option value="windows">🪟 Windows</option><option value="utility">🛠️ Utility</option></select></div>
+          </div>
+          <div style="margin-top:10px"><button type="button" class="btn" onclick="window.nsInfraSuite.kvmRegisterIso()">＋ Register Host ISO Path</button></div>
+        </div>
+
+        <div class="ns-inf-card">
+          <h3>💿 Managed ISO Library (${isos.length})</h3>
+          <div class="table-wrap"><table><thead><tr><th>ISO NAME &amp; FILE</th><th>SOURCE</th><th>SIZE</th><th>HOST PATH</th><th>ACTIONS</th></tr></thead><tbody>
+            ${isos.length ? isos.map(iso => `
+              <tr>
+                <td><b>${escH(iso.name || iso.filename)}</b><div class="asset-id">${escH(iso.filename)} · ${escH((iso.osFamily||'linux').toUpperCase())}</div></td>
+                <td><span class="ns-inf-pill ok">${escH(iso.source||'kvm-upload')}</span></td>
+                <td>${fmtIsoSize(iso.fileSize)}</td>
+                <td style="font-family:monospace;font-size:11.5px;max-width:290px;word-break:break-all">${escH(iso.path)}</td>
+                <td class="row-actions" style="white-space:nowrap">
+                  <button type="button" class="btn primary" onclick="window.nsInfraSuite.kvmUseIsoInCreate('${escH(iso.path)}')">🚀 Use in New VM</button>
+                  <button type="button" class="btn" onclick="window.nsInfraSuite.copyHostCmd('${escH(iso.path)}')">📋 Path</button>
+                  ${iso.deletable ? `<button type="button" class="btn" style="color:#dc2626;border-color:#fecaca" onclick="window.nsInfraSuite.kvmDeleteIso('${escH(iso.id)}','${escH(iso.name||iso.filename)}')">🗑 Delete</button>` : ''}
+                </td>
+              </tr>
+            `).join('') : '<tr><td colspan="5" class="empty-state">No ISO images uploaded or discovered yet. Use <b>Manual ISO Upload</b> above to add your first Ubuntu or Windows ISO!</td></tr>'}
+          </tbody></table></div>
         </div>
       ` : `
         <div class="ns-inf-card">
@@ -43597,26 +43695,186 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
       `}
     `;
   }
+
+  function kvmUseIsoInCreate(isoPath) {
+    state.kvmPrefillIso = isoPath || '';
+    state.tabs.kvm = 'create';
+    renderKvm();
+    toast('Selected ISO in Create New VM wizard.');
+  }
+
+  function openKvmEditModal(vmName) {
+    const d = state.kvm || {};
+    const v = (d.vms || []).find(x => x.name === vmName);
+    if (!v) return toast('VM not found.');
+    const h = d.host || {};
+    const nets = (Array.isArray(h.networks) && h.networks.length) ? h.networks : ['default'];
+    const curNet = v.network || v.bridge || 'default';
+    if (!nets.includes(curNet)) nets.unshift(curNet);
+    const isos = d.isos || d.availableIsos || d.pxeIsos || [];
+    const modal = document.getElementById('nsKvmEditModal');
+    const body = document.getElementById('nsKvmEditModalBody');
+    if (!modal || !body) return;
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div class="ns-w24-card-title">✏️ Edit QEMU-KVM Virtual Machine: <code>${escH(v.name)}</code></div>
+        <button type="button" class="btn" onclick="window.nsInfraSuite.closeKvmEditModal()">✕</button>
+      </div>
+      <div class="ns-inf-sub" style="margin-bottom:10px">Modify vCPUs, RAM, grow disk size (<code>qcow2</code>), attach/swap/eject a CD-ROM ISO, or update Autostart &amp; HA replication. Live resource changes apply immediately on next VM boot if currently running.</div>
+      <div class="ns-inf-form-grid">
+        <div class="ns-inf-field"><label>vCPUs</label><input id="kvmEditCpu" type="number" min="1" max="64" value="${Number(v.vcpus || 2)}" /></div>
+        <div class="ns-inf-field"><label>RAM (MB)</label><input id="kvmEditRam" type="number" min="512" value="${Number(v.ramMb || 4096)}" /></div>
+        <div class="ns-inf-field"><label>Disk Size (GB — grow only)</label><input id="kvmEditDisk" type="number" min="8" value="${Number(v.diskGb || 40)}" /></div>
+        <div class="ns-inf-field"><label>Network / Bridge</label><select id="kvmEditNet">${nets.map(n => `<option value="${escH(n)}" ${n===curNet?'selected':''}>${escH(n)}</option>`).join('')}</select></div>
+        <div class="ns-inf-field" style="grid-column:1 / -1"><label>Attached CD-ROM / Boot ISO</label>
+          <select id="kvmEditIso">
+            <option value="">(Keep current / No change)</option>
+            ${isos.map(i => `<option value="${escH(i.path)}" ${v.isoPath===i.path?'selected':''}>💿 ${escH(i.name)} (${escH(i.filename)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="ns-inf-field" style="grid-column:1 / -1"><label>Or Custom Host ISO Path</label><input id="kvmEditIsoCustom" value="${escH(v.isoPath || '')}" placeholder="/var/lib/libvirt/isos/..." /></div>
+      </div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:12px">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmEditEject" /> ⏏ Eject CD-ROM ISO</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmEditAuto" ${v.autostart?'checked':''} /> Autostart on Host Boot</label>
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:13px;font-weight:700"><input type="checkbox" id="kvmEditHa" ${v.haReplica?'checked':''} /> HA Standby Replica</label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="btn" onclick="window.nsInfraSuite.closeKvmEditModal()">Cancel</button>
+        <button type="button" class="btn primary" onclick="window.nsInfraSuite.kvmSaveEdit('${escH(v.name)}')">💾 Save VM Changes</button>
+      </div>
+    `;
+    modal.classList.add('open');
+  }
+
+  function closeKvmEditModal() {
+    document.getElementById('nsKvmEditModal')?.classList.remove('open');
+  }
+
+  async function kvmSaveEdit(vmName) {
+    const ejectIso = !!document.getElementById('kvmEditEject')?.checked;
+    const selIso = document.getElementById('kvmEditIso')?.value || '';
+    const custIso = document.getElementById('kvmEditIsoCustom')?.value.trim() || '';
+    const payload = {
+      vcpus: parseInt(document.getElementById('kvmEditCpu')?.value || '2', 10),
+      ramMb: parseInt(document.getElementById('kvmEditRam')?.value || '4096', 10),
+      diskGb: parseInt(document.getElementById('kvmEditDisk')?.value || '40', 10),
+      network: document.getElementById('kvmEditNet')?.value || 'default',
+      autostart: !!document.getElementById('kvmEditAuto')?.checked,
+      haReplica: !!document.getElementById('kvmEditHa')?.checked,
+      ejectIso,
+      isoPath: ejectIso ? '' : (selIso || custIso),
+    };
+    try {
+      const r = await req(`/api/kvm/vms/${encodeURIComponent(vmName)}`, { method: 'PUT', body: JSON.stringify(payload) });
+      closeKvmEditModal();
+      toast(r.message || `Updated VM "${vmName}"!`);
+      await loadKvm(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function kvmDelete(vmName) {
+    if (!confirm(`Delete VM "${vmName}" and remove its virtual disk storage? This cannot be undone.`)) return;
+    try {
+      const r = await req(`/api/kvm/vms/${encodeURIComponent(vmName)}`, { method: 'DELETE' });
+      toast(r.message || `Deleted VM "${vmName}"!`);
+      await loadKvm(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  function kvmUploadIso() {
+    const inp = document.getElementById('kvmIsoFile');
+    const file = inp?.files?.[0];
+    if (!file) return toast('Select an .iso, .img, .qcow2, or .raw file first.');
+    const btn = document.getElementById('kvmIsoUploadBtn');
+    const wrap = document.getElementById('kvmIsoProgWrap');
+    const bar = document.getElementById('kvmIsoProgBar');
+    const pctEl = document.getElementById('kvmIsoProgPct');
+    const lblEl = document.getElementById('kvmIsoProgLbl');
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('name', document.getElementById('kvmIsoName')?.value.trim() || file.name.replace(/\.[^.]+$/, ''));
+    fd.append('osFamily', document.getElementById('kvmIsoOs')?.value || 'linux');
+    if (btn) btn.disabled = true;
+    if (wrap) wrap.style.display = 'block';
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/api/kvm/isos/upload', true);
+    xhr.setRequestHeader('X-Requested-With', 'NorthstarIT');
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        const pct = Math.min(100, Math.round((ev.loaded / ev.total) * 100));
+        if (bar) bar.style.width = pct + '%';
+        if (pctEl) pctEl.textContent = pct + '%';
+        if (lblEl) lblEl.textContent = `Uploading ${file.name} (${fmtIsoSize(ev.loaded)} / ${fmtIsoSize(ev.total)})…`;
+      }
+    };
+    xhr.onload = async () => {
+      if (btn) btn.disabled = false;
+      let res = {};
+      try { res = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300 && res.ok) {
+        toast(`ISO "${res.iso?.name || file.name}" uploaded cleanly!`);
+        if (wrap) wrap.style.display = 'none';
+        await loadKvm(true);
+      } else {
+        toast(res.error || `Upload failed (HTTP ${xhr.status})`);
+      }
+    };
+    xhr.onerror = () => { if (btn) btn.disabled = false; toast('Network error while uploading ISO.'); };
+    xhr.send(fd);
+  }
+
+  async function kvmRegisterIso() {
+    const path = document.getElementById('kvmRegIsoPath')?.value.trim();
+    if (!path) return toast('Enter an Ubuntu host ISO path (e.g. /var/lib/libvirt/images/ubuntu.iso).');
+    try {
+      const r = await req('/api/kvm/isos/register', { method: 'POST', body: JSON.stringify({
+        path,
+        name: document.getElementById('kvmRegIsoName')?.value.trim() || '',
+        osFamily: document.getElementById('kvmRegIsoOs')?.value || 'linux',
+      }) });
+      toast(`Registered ISO "${r.iso?.name || path}"!`);
+      await loadKvm(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function kvmDeleteIso(isoId, isoName) {
+    if (!confirm(`Delete ISO "${isoName}" from the KVM ISO library?`)) return;
+    try {
+      await req(`/api/kvm/isos/${encodeURIComponent(isoId)}`, { method: 'DELETE' });
+      toast(`Deleted ISO "${isoName}".`);
+      await loadKvm(true);
+    } catch (e) { toast(e.message); }
+  }
+
   async function kvmCreate() {
     const name = document.getElementById('kvmName')?.value.trim();
     if (!name) return toast('Enter a VM name.');
+    const customIso = document.getElementById('kvmCustomIso')?.value.trim() || '';
+    const dropIso = document.getElementById('kvmIso')?.value || '';
     try {
       const r = await req('/api/kvm/vms/create', { method: 'POST', body: JSON.stringify({
         name, vcpus: parseInt(document.getElementById('kvmCpu').value||'2',10),
         ramMb: parseInt(document.getElementById('kvmRam').value||'4096',10),
         diskGb: parseInt(document.getElementById('kvmDisk').value||'40',10),
         network: document.getElementById('kvmNet').value,
-        isoPath: document.getElementById('kvmIso').value,
-        haReplica: document.getElementById('kvmHaCheck').checked,
+        isoPath: customIso || dropIso,
+        autostart: !!document.getElementById('kvmAutoCheck')?.checked,
+        haReplica: !!document.getElementById('kvmHaCheck')?.checked,
       }) });
+      state.kvmPrefillIso = '';
       toast(r.note || `VM "${name}" created!`);
       state.tabs.kvm = 'vms';
       await loadKvm(true);
     } catch (e) { toast(e.message); }
   }
   async function kvmOp(vm, op) {
-    try { const r = await req(`/api/kvm/vms/${encodeURIComponent(vm)}/action`, { method: 'POST', body: JSON.stringify({ op }) }); toast(r.ok ? `VM ${vm}: ${op} done` : (r.error || 'Failed')); await loadKvm(true); }
-    catch (e) { toast(e.message); }
+    try {
+      const r = await req(`/api/kvm/vms/${encodeURIComponent(vm)}/action`, { method: 'POST', body: JSON.stringify({ op }) });
+      const errMsg = r.error || r.result?.error || 'Host Bridge offline — run sudo bash setup-host-bridge.sh on Ubuntu server.';
+      toast(r.ok ? (r.message || `VM ${vm}: ${op} done`) : errMsg);
+      await loadKvm(true);
+    } catch (e) { toast(e.message); }
   }
   async function kvmToggleHa(vm, enabled) {
     await req(`/api/kvm/vms/${encodeURIComponent(vm)}/replica`, { method: 'POST', body: JSON.stringify({ enabled }) });
@@ -43625,14 +43883,16 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
   async function kvmSnap(vm) {
     const sn = prompt(`Enter snapshot name for VM "${vm}":`, `snap-${new Date().toISOString().slice(0,10)}`);
     if (!sn) return;
-    try { const r = await req(`/api/kvm/vms/${encodeURIComponent(vm)}/snapshots`, { method: 'POST', body: JSON.stringify({ op: 'create', snapshot: sn }) }); toast(r.ok ? `Snapshot "${sn}" created!` : (r.error || 'Failed')); }
-    catch (e) { toast(e.message); }
+    try {
+      const r = await req(`/api/kvm/vms/${encodeURIComponent(vm)}/snapshots`, { method: 'POST', body: JSON.stringify({ op: 'create', snapshotName: sn }) });
+      toast(r.ok ? `Snapshot "${sn}" created!` : (r.error || r.result?.error || 'Host Bridge offline'));
+    } catch (e) { toast(e.message); }
   }
   async function kvmConsole(vm) {
     try {
       const r = await req(`/api/kvm/vms/${encodeURIComponent(vm)}/console`, { method: 'POST', body: '{}' });
       if (r.vncPort) window.open(`/remote-desk?ip=${encodeURIComponent(r.lanIp||'127.0.0.1')}&mode=browser`, '_blank', 'noopener');
-      else toast(r.error || 'VM VNC console requires running VM on Ubuntu host');
+      else toast(r.error || r.console?.error || 'VM VNC console requires running VM on Ubuntu host');
     } catch (e) { toast(e.message); }
   }
 
@@ -44227,6 +44487,8 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     rdSavePeer, rdDelPeer, rdSaveConfig, rdHostOp,
     epSaveConfig, epSync, epAction, epHostOp,
     kvmCreate, kvmOp, kvmToggleHa, kvmSnap, kvmConsole,
+    openKvmEditModal, closeKvmEditModal, kvmSaveEdit, kvmDelete,
+    kvmUploadIso, kvmRegisterIso, kvmDeleteIso, kvmUseIsoInCreate, copyHostCmd,
     sshSaveProfile, sshDelProfile,
     clusterSaveCfg, clusterSyncNow, clusterJoin, updatesCheckNow, updatesSavePolicy, updatesApply,
     mountSettingsClusterCard,
@@ -44338,6 +44600,9 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
 </style>
 
 <!-- Wave 24 Modals: NAS Share Builder, smb.conf Preview, Cloud Share, Version History, ONLYOFFICE Server Settings -->
+<div class="ns-w24-modal-wrap" id="nsKvmEditModal" onclick="if(event.target===this)this.classList.remove('open')">
+  <div class="ns-w24-modal" id="nsKvmEditModalBody"></div>
+</div>
 <div class="ns-w24-modal-wrap" id="nsNasShareModal" onclick="if(event.target===this)this.classList.remove('open')">
   <div class="ns-w24-modal" id="nsNasShareModalBody"></div>
 </div>
@@ -44509,15 +44774,22 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     const smbUsers = hs.smbUsers || [];
     return `
       ${!hs.available ? `<div class="ns-w24-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e;font-size:12.5px">
-        <b>⚠️ Ubuntu Host Updater Daemon Offline:</b> Shares created here are saved in Northstar DB, but to auto-write <code>/etc/samba/smb.conf</code> &amp; start <code>smbd</code> on Ubuntu, run <code>sudo bash update.sh</code> once on the Ubuntu host (so <code>northstar-updater</code> connects).
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div>
+            <b>⚠️ Ubuntu Host Bridge Offline (Samba not synced locally yet):</b> Shares created here are saved in Northstar DB, but to auto-write <code>/etc/samba/smb.conf</code>, unify Web UI files with Windows <code>\\\\${esc(location.hostname||'server')}</code>, and start <code>smbd</code> locally on Ubuntu, run once on your Ubuntu host:
+            <div style="margin-top:6px"><code style="background:#fef3c7;padding:4px 8px;border-radius:6px;font-weight:700;color:#78350f">sudo bash setup-host-bridge.sh</code></div>
+          </div>
+          <button type="button" class="btn primary" onclick="window.nsInfraSuite?.copyHostCmd?.('sudo bash setup-host-bridge.sh')">📋 Copy Setup Command</button>
+        </div>
       </div>` : ''}
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
             <div class="ns-w24-card-title">Samba &amp; ZFS Shared Folders</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Changes automatically generate Ubuntu ZFS datasets, quotas, ACLs, and reload <code>/etc/samba/smb.conf</code> in real time (Samba 4.19 / Windows 11 compatible).</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Changes automatically generate Ubuntu ZFS datasets (or unified local folders on non-ZFS hosts), quotas, ACLs, and reload <code>/etc/samba/smb.conf</code> in real time (Samba 4.15–4.20 / Windows 11 compatible).</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" onclick="window.nsNasDocsModule.diagnoseNasSmb()">🩺 Diagnose SMB</button>
             <button type="button" class="btn" onclick="window.nsNasDocsModule.applyNasHostNow()">⚡ Apply &amp; Reload Samba</button>
             <button type="button" class="btn" onclick="window.nsNasDocsModule.showFullSmbConf()">📄 View Full smb.conf</button>
             <button type="button" class="btn primary" onclick="window.nsNasDocsModule.openShareModal()">＋ Create Shared Folder</button>
@@ -45824,8 +46096,40 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     toast('Applying smb.conf & reloading Samba on Ubuntu host…');
     try {
       const r = await req('/api/nas/apply-host', { method: 'POST', body: '{}' });
-      toast(r.ok ? (r.hostApply?.message || 'Samba reloaded cleanly!') : (r.hostApply?.error || 'Host daemon offline — run sudo bash update.sh once on Ubuntu host.'));
+      toast(r.ok ? (r.hostApply?.message || 'Samba reloaded cleanly!') : (r.hostApply?.error || 'Host Bridge offline — run sudo bash setup-host-bridge.sh once on Ubuntu host.'));
       await loadNas(true);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function diagnoseNasSmb() {
+    toast('Running live Ubuntu Samba SMB diagnostics…');
+    try {
+      const r = await req('/api/nas/diagnose', { method: 'POST', body: '{}' });
+      const body = document.getElementById('nsW24InfoModalBody');
+      if (!body) return;
+      const recs = Array.isArray(r.recommendations) ? r.recommendations : [];
+      const users = Array.isArray(r.smbUsers) ? r.smbUsers : [];
+      body.innerHTML = `
+        <div class="ns-w24-card-head">
+          <div class="ns-w24-card-title">🩺 Live Ubuntu Samba SMB Diagnostics</div>
+          <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+        </div>
+        <div class="ns-w24-kpi-grid" style="margin-bottom:12px">
+          <div class="ns-w24-kpi" style="border-top-color:${r.available?'#059669':'#dc2626'}"><div class="k-lbl">Host Bridge</div><div class="k-val" style="font-size:15px">${r.available?'🟢 Connected':'🔴 Standby'}</div></div>
+          <div class="ns-w24-kpi" style="border-top-color:${r.sambaRunning?'#059669':'#dc2626'}"><div class="k-lbl">Samba (smbd)</div><div class="k-val" style="font-size:15px">${r.sambaRunning?'🟢 Running':'🔴 Stopped'}</div><div class="k-sub">${esc(r.sambaVersion||'—')}</div></div>
+          <div class="ns-w24-kpi" style="border-top-color:${r.port445Open?'#059669':'#f59e0b'}"><div class="k-lbl">TCP Port 445</div><div class="k-val" style="font-size:15px">${r.port445Open?'🟢 Listening':'⚠️ Closed'}</div></div>
+          <div class="ns-w24-kpi" style="border-top-color:${users.length?'#059669':'#f59e0b'}"><div class="k-lbl">Local SMB Users</div><div class="k-val" style="font-size:15px">${users.length}</div><div class="k-sub">${esc(users.join(', ')||'None yet')}</div></div>
+        </div>
+        ${r.error ? `<div style="padding:10px 12px;border-radius:10px;background:#fef2f2;color:#b91c1c;font-size:12.5px;margin-bottom:10px"><b>Status:</b> ${esc(r.error)}</div>` : ''}
+        <div style="font-size:12px;font-weight:800;color:#0f766e;margin-bottom:6px">RECOMMENDATIONS &amp; FIX STEPS</div>
+        <ul style="margin:0 0 12px 18px;font-size:12.5px;line-height:1.6">${recs.map(x => `<li>${esc(x)}</li>`).join('') || '<li>No issues detected.</li>'}</ul>
+        ${r.testparmOutput ? `<div style="font-size:12px;font-weight:800;margin-bottom:4px">testparm -s (${r.testparmOk ? 'PASS' : 'WARN/FAIL'})</div><pre class="ns-w24-pre" style="max-height:180px">${esc(r.testparmOutput)}</pre>` : ''}
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+          <button type="button" class="btn" onclick="window.nsInfraSuite?.copyHostCmd?.('sudo bash setup-host-bridge.sh')">📋 Copy setup-host-bridge.sh</button>
+          <button type="button" class="btn primary" onclick="document.getElementById('nsW24InfoModal').classList.remove('open');window.nsNasDocsModule.applyNasHostNow()">⚡ Apply &amp; Reload Samba</button>
+        </div>
+      `;
+      document.getElementById('nsW24InfoModal').classList.add('open');
     } catch (e) { if (!e.pinLocked) toast(e.message); }
   }
 
@@ -45835,14 +46139,14 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     if (!username || password.length < 4) return toast('Enter lowercase username and password (min 4 chars).');
     try {
       const r = await req('/api/nas/smb-users', { method: 'POST', body: JSON.stringify({ username, password }) });
-      toast(r.ok ? (r.result?.message || ('Samba user ' + username + ' ready!')) : (r.result?.error || 'Saved audit; run sudo bash update.sh on host to apply smbpasswd.'));
+      toast(r.ok ? (r.result?.message || ('Samba user ' + username + ' ready!')) : (r.result?.error || 'Host Bridge offline — run sudo bash setup-host-bridge.sh on Ubuntu host to apply smbpasswd.'));
       if (document.getElementById('nsSmbPassInp')) document.getElementById('nsSmbPassInp').value = '';
       await loadNas(true);
     } catch (e) { if (!e.pinLocked) toast(e.message); }
   }
 
   window.nsNasDocsModule = {
-    loadNas, setNasTab, openShareModal, saveShareFromModal, deleteShare, applyNasHostNow, createSmbUser, showFullSmbConf, openMapDriveModal,
+    loadNas, setNasTab, openShareModal, saveShareFromModal, deleteShare, applyNasHostNow, diagnoseNasSmb, createSmbUser, showFullSmbConf, openMapDriveModal,
     openShareBrowser, browseGo, toggleBrowseHidden, nasMkdir, nasNewOfficeDoc, triggerNasUpload, nasDeleteItem,
     loadNasRecycle, restoreRecycle, purgeRecycle, quickSnapshot, rollbackSnap, deleteSnap, addCronRow, saveCronJobs,
     toggleImmutable, lockImmutableFromBar, saveNasGlobalConfig, joinNasAd, addReplicaPeerRow, saveClusterReplication,

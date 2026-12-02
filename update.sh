@@ -2,8 +2,14 @@
 set -euo pipefail
 if [[ "$(id -u)" -ne 0 ]]; then echo "Run with: sudo bash update.sh" >&2; exit 1; fi
 SOURCE_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
-INSTALL_DIR="/opt/northstar-it"
-[[ -f "$INSTALL_DIR/.env" ]] || { echo "No installed Northstar configuration was found." >&2; exit 1; }
+if [[ -f "/opt/northstar-it/.env" ]]; then
+  INSTALL_DIR="/opt/northstar-it"
+elif [[ -f "$SOURCE_DIR/.env" ]]; then
+  INSTALL_DIR="$SOURCE_DIR"
+else
+  echo "No installed Northstar configuration (.env) was found in /opt/northstar-it or $SOURCE_DIR." >&2
+  exit 1
+fi
 if [[ "$SOURCE_DIR" != "$INSTALL_DIR" ]]; then
   tar -C "$SOURCE_DIR" --exclude='./.git' --exclude='./.env' --exclude='./secrets' --exclude='./uploads' --exclude='./backups' --exclude='./__pycache__' -cf - . | tar -C "$INSTALL_DIR" -xf -
 fi
@@ -11,14 +17,33 @@ if [[ -d "$SOURCE_DIR/.git" ]]; then
   echo "$SOURCE_DIR" > "$INSTALL_DIR/.source-repo"
   git config --system --add safe.directory "$SOURCE_DIR" 2>/dev/null || git config --global --add safe.directory "$SOURCE_DIR" 2>/dev/null || true
 fi
-mkdir -p /run/northstar-updater
+mkdir -p /run/northstar-updater "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images"
+chmod 755 /run/northstar-updater "$INSTALL_DIR/uploads" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" 2>/dev/null || true
+groupadd -f sambashare 2>/dev/null || true
+chgrp -R sambashare "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
+chmod -R 2775 "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
 chmod +x "$INSTALL_DIR"/*.sh "$INSTALL_DIR/northstar-updater.py" 2>/dev/null || true
-if [[ -f "$INSTALL_DIR/systemd/northstar-updater.service" ]]; then
-  install -m 0644 "$INSTALL_DIR/systemd/northstar-updater.service" /etc/systemd/system/northstar-updater.service
-  systemctl daemon-reload
-  systemctl enable northstar-updater.service >/dev/null 2>&1 || true
-  systemctl restart northstar-updater.service || true
-fi
+cat > /etc/systemd/system/northstar-updater.service <<EOF
+[Unit]
+Description=Northstar IT Host Bridge & Auto-Updater (KVM, Samba NAS, Docker, SSL)
+After=network-online.target docker.service libvirtd.service
+Wants=network-online.target docker.service
+
+[Service]
+Type=simple
+Environment=NORTHSTAR_INSTALL_DIR=$INSTALL_DIR
+ExecStartPre=/bin/mkdir -p /run/northstar-updater
+ExecStart=/usr/bin/python3 $INSTALL_DIR/northstar-updater.py
+Restart=always
+RestartSec=3
+WorkingDirectory=$INSTALL_DIR
+
+[Install]
+WantedBy=multi-user.target
+EOF
+systemctl daemon-reload
+systemctl enable northstar-updater.service >/dev/null 2>&1 || true
+systemctl restart northstar-updater.service || true
 cd "$INSTALL_DIR"
 set -a
 . "$INSTALL_DIR/.env"
@@ -89,6 +114,10 @@ if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then
   ufw allow 5353/udp >/dev/null 2>&1 || true
   ufw allow 5355/udp >/dev/null 2>&1 || true
   ufw allow 137/udp >/dev/null 2>&1 || true
+  ufw allow 138/udp >/dev/null 2>&1 || true
+  ufw allow 139/tcp >/dev/null 2>&1 || true
+  ufw allow 445/tcp >/dev/null 2>&1 || true
+  ufw allow 8086/tcp >/dev/null 2>&1 || true
   ufw allow "${HTTP_PORT:-8848}/tcp" >/dev/null 2>&1 || true
   ufw allow "${HTTPS_PORT:-8849}/tcp" >/dev/null 2>&1 || true
   ufw allow 8848/tcp >/dev/null 2>&1 || true
@@ -99,9 +128,9 @@ bash ./backup.sh manual
 docker compose pull web
 docker compose up -d
 docker compose up -d --force-recreate web
-python3 - "$SITE_NAME" "${HTTP_PORT:-8848}" <<'PYNET' || true
+python3 - "$SITE_NAME" "${HTTP_PORT:-8848}" "$INSTALL_DIR/northstar-updater.py" <<'PYNET' || true
 import importlib.util, sys
-spec = importlib.util.spec_from_file_location("updater", "/opt/northstar-it/northstar-updater.py")
+spec = importlib.util.spec_from_file_location("updater", sys.argv[3])
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 tokens, mdns_hosts, short_names = mod._parse_site_tokens(sys.argv[1])
