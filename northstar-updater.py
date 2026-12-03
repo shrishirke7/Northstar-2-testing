@@ -1847,6 +1847,22 @@ def _nas_host_status():
         except Exception:
             pass
     smb_ver_str, _ = _detect_samba_version()
+    ad_joined_host = False
+    if shutil.which("wbinfo"):
+        try:
+            ad_joined_host = subprocess.run(["wbinfo", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4).returncode == 0
+        except Exception:
+            ad_joined_host = False
+    nss_winbind = False
+    try:
+        nss_txt = Path("/etc/nsswitch.conf").read_text(encoding="utf-8", errors="ignore")
+        has_pw = any(ln.strip().startswith("passwd:") and "winbind" in ln for ln in nss_txt.splitlines())
+        has_gr = any(ln.strip().startswith("group:") and "winbind" in ln for ln in nss_txt.splitlines())
+        nss_winbind = bool(has_pw and has_gr)
+    except Exception:
+        nss_winbind = False
+    smbd_up = _svc_active("smbd")
+    winbind_up = _svc_active("winbind")
     return {
         "ok": True,
         "available": True,
@@ -1854,8 +1870,12 @@ def _nas_host_status():
         "zfsInstalled": zfs_ok,
         "sambaInstalled": bool(shutil.which("smbd")),
         "sambaVersion": smb_ver_str,
-        "sambaRunning": _svc_active("smbd"),
-        "winbindRunning": _svc_active("winbind"),
+        "sambaRunning": smbd_up,
+        "winbindRunning": winbind_up,
+        "adJoinedHost": ad_joined_host,
+        "nssWinbindReady": nss_winbind,
+        "krb5Configured": Path("/etc/krb5.conf").exists(),
+        "adSsoReady": bool(ad_joined_host and winbind_up and smbd_up and nss_winbind),
         "lsyncdInstalled": bool(shutil.which("lsyncd")),
         "lsyncdRunning": _svc_active("lsyncd"),
         "pools": pools,
@@ -2251,12 +2271,117 @@ def _nas_smb_user_manage(req):
         return {"ok": False, "error": str(exc)}
 
 
+def _ensure_krb5_and_nsswitch(realm: str, kdc_server: str = "") -> dict:
+    """Configure /etc/krb5.conf & /etc/nsswitch.conf (winbind) for zero-password Windows AD SSO."""
+    out = {"krb5Written": False, "nsswitchUpdated": False}
+    rlm = str(realm or "").strip().upper()
+    if rlm:
+        kdc_line = f"        kdc = {kdc_server}\n        admin_server = {kdc_server}\n" if kdc_server else ""
+        krb_txt = (
+            "# Managed by Northstar Enterprise NAS (Windows AD SSO)\n"
+            "[libdefaults]\n"
+            f"    default_realm = {rlm}\n"
+            "    dns_lookup_realm = true\n"
+            "    dns_lookup_kdc = true\n"
+            "    ticket_lifetime = 24h\n"
+            "    renew_lifetime = 7d\n"
+            "    forwardable = true\n"
+            "\n"
+            "[realms]\n"
+            f"    {rlm} = {{\n"
+            f"{kdc_line}"
+            f"        default_domain = {rlm.lower()}\n"
+            "    }\n"
+            "\n"
+            "[domain_realm]\n"
+            f"    .{rlm.lower()} = {rlm}\n"
+            f"    {rlm.lower()} = {rlm}\n"
+        )
+        try:
+            Path("/etc/krb5.conf").write_text(krb_txt, encoding="utf-8")
+            out["krb5Written"] = True
+        except Exception as exc:
+            out["krb5Error"] = str(exc)
+    nss_path = Path("/etc/nsswitch.conf")
+    if nss_path.exists():
+        try:
+            lines = nss_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            changed = False
+            new_lines = []
+            for ln in lines:
+                s = ln.strip()
+                if (s.startswith("passwd:") or s.startswith("group:")) and "winbind" not in s:
+                    new_lines.append(ln.rstrip() + " winbind")
+                    changed = True
+                else:
+                    new_lines.append(ln)
+            if changed:
+                nss_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+            out["nsswitchUpdated"] = True
+        except Exception as exc:
+            out["nsswitchError"] = str(exc)
+    return out
+
+
 def _nas_ad_join(req):
     realm = str(req.get("realm") or "").strip().upper()
+    kdc_server = str(req.get("server") or "").strip()
     admin_user = str(req.get("adminUser") or "Administrator").strip()
     admin_pass = str(req.get("adminPassword") or "")
+    smb_conf = str(req.get("smbConf") or "").strip()
     if not realm or not re.match(r"^[A-Z0-9.-]{2,120}$", realm):
         return {"ok": False, "error": "Invalid AD realm."}
+
+    # Ensure required AD SSO packages are installed non-interactively (no Kerberos dialog!)
+    if not shutil.which("wbinfo") or not shutil.which("net"):
+        try:
+            env = dict(os.environ, DEBIAN_FRONTEND="noninteractive")
+            subprocess.run(
+                ["apt-get", "update", "-qq"],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+            )
+            subprocess.run(
+                ["apt-get", "install", "-y", "-qq", "samba", "winbind", "libnss-winbind", "libpam-winbind", "krb5-user", "acl"],
+                env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+            )
+        except Exception:
+            pass
+
+    sso_prep = _ensure_krb5_and_nsswitch(realm, kdc_server)
+    if smb_conf:
+        try:
+            Path("/etc/samba/smb.conf").write_text(smb_conf, encoding="utf-8")
+        except Exception:
+            pass
+
+    if shutil.which("net"):
+        try:
+            proc = subprocess.run(
+                ["net", "ads", "join", "-U", f"{admin_user}%{admin_pass}"],
+                capture_output=True, text=True, timeout=60,
+            )
+            if proc.returncode == 0:
+                subprocess.run(["net", "ads", "keytab", "create", "-U", f"{admin_user}%{admin_pass}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+                for svc in ("winbind", "smbd", "nmbd"):
+                    subprocess.run(["systemctl", "enable", "--now", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                    subprocess.run(["systemctl", "restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                trust_ok = False
+                if shutil.which("wbinfo"):
+                    trust_ok = subprocess.run(["wbinfo", "-t"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8).returncode == 0
+                return {
+                    "ok": True,
+                    "method": "net_ads",
+                    "adSsoReady": trust_ok,
+                    "ssoPrep": sso_prep,
+                    "message": f"Joined AD realm {realm} via net ads + configured Kerberos/Winbind SSO (trust={'OK' if trust_ok else 'starting'}).",
+                }
+            err_net = (proc.stderr or proc.stdout)[:300]
+            if not shutil.which("realm"):
+                return {"ok": False, "error": err_net, "ssoPrep": sso_prep}
+        except Exception as exc:
+            if not shutil.which("realm"):
+                return {"ok": False, "error": str(exc), "ssoPrep": sso_prep}
+
     if shutil.which("realm"):
         try:
             proc = subprocess.run(
@@ -2265,23 +2390,56 @@ def _nas_ad_join(req):
                 capture_output=True, timeout=60,
             )
             if proc.returncode == 0:
-                return {"ok": True, "method": "realm", "message": f"Joined AD realm {realm} cleanly."}
-            return {"ok": False, "error": (proc.stderr or proc.stdout).decode("utf-8", errors="replace")[:300]}
+                for svc in ("winbind", "smbd", "nmbd"):
+                    subprocess.run(["systemctl", "restart", svc], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+                return {"ok": True, "method": "realm", "ssoPrep": sso_prep, "message": f"Joined AD realm {realm} cleanly for Windows SSO."}
+            return {"ok": False, "error": (proc.stderr or proc.stdout).decode("utf-8", errors="replace")[:300], "ssoPrep": sso_prep}
         except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-    if shutil.which("net"):
-        try:
-            proc = subprocess.run(
-                ["net", "ads", "join", "-U", f"{admin_user}%{admin_pass}"],
-                capture_output=True, text=True, timeout=60,
-            )
-            if proc.returncode == 0:
-                subprocess.run(["systemctl", "restart", "winbind", "smbd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
-                return {"ok": True, "method": "net_ads", "message": f"Joined AD realm {realm} via net ads."}
-            return {"ok": False, "error": (proc.stderr or proc.stdout)[:300]}
-        except Exception as exc:
-            return {"ok": False, "error": str(exc)}
-    return {"ok": False, "error": "Neither realmd nor samba-common-bin (net) installed. Run: sudo apt install -y realmd sssd samba winbind krb5-user"}
+            return {"ok": False, "error": str(exc), "ssoPrep": sso_prep}
+    return {"ok": False, "error": "Neither samba-common-bin (net) nor realmd installed. Run: sudo DEBIAN_FRONTEND=noninteractive apt install -y samba winbind libnss-winbind libpam-winbind krb5-user acl"}
+
+
+def _nas_cleanup_drive_shares(req):
+    """Remove unwanted auto-created personal Cloud Drive directories on the Ubuntu host cleanly."""
+    mode = str(req.get("mode") or "empty").strip().lower()
+    target_users = [re.sub(r"[^a-z0-9._-]", "", str(u or "").strip().lower())[:32] for u in (req.get("usernames") or [])]
+    target_set = {u for u in target_users if u}
+    cloud_root = INSTALL_DIR / "uploads" / "cloud_drive"
+    removed = []
+    skipped = []
+    if cloud_root.is_dir():
+        for child in list(cloud_root.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            cname = child.name.strip().lower()
+            if target_set and cname not in target_set:
+                continue
+            has_files = any(p.is_file() for p in child.rglob("*"))
+            if mode == "empty" and has_files:
+                skipped.append(child.name)
+                continue
+            try:
+                shutil.rmtree(child, ignore_errors=False)
+                removed.append(child.name)
+            except Exception:
+                skipped.append(child.name)
+    apply_res = None
+    smb_conf = str(req.get("smbConf") or "").strip()
+    if smb_conf:
+        apply_res = _nas_smb_apply({
+            "smbConf": smb_conf,
+            "shares": req.get("shares") or [],
+            "driveUsers": req.get("driveUsers") or [],
+        })
+    return {
+        "ok": True,
+        "mode": mode,
+        "removedCount": len(removed),
+        "removed": removed[:200],
+        "skipped": skipped[:50],
+        "hostApply": apply_res,
+        "message": f"Removed {len(removed)} auto-created personal folder(s) on Ubuntu host and reloaded Samba.",
+    }
 
 
 def _nas_snapshot_op(req):
@@ -3103,16 +3261,18 @@ def _mig_cancel_job(job_id):
 
 
 def _nas_apply_folder_policy(req):
-    """Apply real Ubuntu POSIX ACLs (and optional ZFS nested dataset quota) on ANY subfolder depth so Samba
-    `hide unreadable = yes` completely hides unauthorized folders in Windows Explorer!"""
+    """Apply real Ubuntu POSIX ACLs (and optional ZFS nested dataset quota) on share root OR ANY subfolder depth
+    so Samba `hide unreadable = yes` completely hides unauthorized Factory/Dept/User folders in Windows Explorer!"""
     sid = re.sub(r"[^A-Za-z0-9._-]+", "-", str(req.get("shareId") or "share").strip()).strip("-.")[:48] or "share"
-    rel = _mig_safe_subpath(req.get("relPath") or "")
-    if not rel:
-        return {"ok": False, "error": "Subfolder relPath is required."}
+    raw_rel = str(req.get("relPath") or "").strip()
+    is_root = raw_rel in ("", ".", "/")
+    rel = "" if is_root else _mig_safe_subpath(raw_rel)
+    if not is_root and not rel:
+        return {"ok": False, "error": "Invalid subfolder relPath."}
     share_path = str(req.get("sharePath") or "").strip()
     zfs_ok = bool(shutil.which("zfs") and shutil.which("zpool"))
     base_dir = Path(share_path) if (share_path and Path(share_path).is_dir() and (Path(share_path) / ".zfs").exists()) else (INSTALL_DIR / "uploads" / "nas_shares" / sid)
-    target = (base_dir / rel).resolve()
+    target = base_dir.resolve() if is_root else (base_dir / rel).resolve()
     try:
         target.relative_to(base_dir.resolve())
     except ValueError:
@@ -3122,9 +3282,11 @@ def _nas_apply_folder_policy(req):
 
     inherit = bool(req.get("inheritParent", False))
     hide_unauth = bool(req.get("hideFromUnauthorized", True))
-    apply_rec = bool(req.get("applyRecursive", True))
+    # Never apply recursive strip on Share Root (would clobber child Dept/User folder ACLs!)
+    apply_rec = False if is_root else bool(req.get("applyRecursive", True))
     acls = req.get("acls") or []
     quota_gb = float(req.get("quotaGb") or 0)
+    workgroup = str(req.get("workgroup") or "").strip().upper()
 
     if not shutil.which("setfacl"):
         return {"ok": False, "error": "setfacl (acl package) not installed. Run: sudo bash setup-host-bridge.sh"}
@@ -3132,7 +3294,6 @@ def _nas_apply_folder_policy(req):
     rec_flag = ["-R"] if apply_rec else []
     try:
         if inherit and not acls:
-            # Reset to standard shared folder group access
             _prepare_smb_dir_acl(target)
             return {"ok": True, "path": str(target), "mode": "inherited", "message": "Restored parent folder ACL inheritance."}
 
@@ -3146,6 +3307,14 @@ def _nas_apply_folder_policy(req):
             acl_specs.extend(["g:sambashare:rx", "d:g:sambashare:rx"])
 
         applied_principals = []
+        seen_specs = set(acl_specs)
+
+        def _add_spec(sp, label):
+            if sp not in seen_specs:
+                seen_specs.add(sp)
+                acl_specs.append(sp)
+                applied_principals.append(label)
+
         for a in acls:
             if not isinstance(a, dict):
                 continue
@@ -3156,14 +3325,28 @@ def _nas_apply_folder_policy(req):
                 continue
             perm = "---" if lvl == "none" else ("r-x" if lvl == "read" else "rwx")
             if p.lower() in ("everyone", "*", "domain users"):
-                acl_specs.extend([f"g:sambashare:{perm}", f"d:g:sambashare:{perm}"])
-                applied_principals.append(f"@{p}:{perm}")
+                _add_spec(f"g:sambashare:{perm}", f"@{p}:{perm}")
+                if not is_root:
+                    _add_spec(f"d:g:sambashare:{perm}", f"d:@{p}:{perm}")
             elif "group" in pt or pt == "department":
-                acl_specs.extend([f"g:{p}:{perm}", f"d:g:{p}:{perm}"])
-                applied_principals.append(f"g:{p}:{perm}")
+                _add_spec(f"g:{p}:{perm}", f"g:{p}:{perm}")
+                if not is_root:
+                    _add_spec(f"d:g:{p}:{perm}", f"d:g:{p}:{perm}")
+                if workgroup and "\\" not in p:
+                    _add_spec(f"g:{workgroup}\\{p}:{perm}", f"g:{workgroup}\\{p}:{perm}")
+                # Also grant each explicitly mapped member user so Windows ABE works even without an AD Security Group!
+                for mu in (a.get("memberUsers") or []):
+                    mclean = str(mu or "").strip()
+                    if mclean and re.match(r"^[A-Za-z0-9._@\\ -]{1,64}$", mclean):
+                        _add_spec(f"u:{mclean}:{perm}", f"u:{mclean}:{perm}")
+                        if not is_root:
+                            _add_spec(f"d:u:{mclean}:{perm}", f"d:u:{mclean}:{perm}")
             else:
-                acl_specs.extend([f"u:{p}:{perm}", f"d:u:{p}:{perm}"])
-                applied_principals.append(f"u:{p}:{perm}")
+                _add_spec(f"u:{p}:{perm}", f"u:{p}:{perm}")
+                if not is_root:
+                    _add_spec(f"d:u:{p}:{perm}", f"d:u:{p}:{perm}")
+                if workgroup and "\\" not in p:
+                    _add_spec(f"u:{workgroup}\\{p}:{perm}", f"u:{workgroup}\\{p}:{perm}")
 
         for spec in acl_specs:
             subprocess.run(["setfacl"] + rec_flag + ["-m", spec, str(target)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -3171,7 +3354,7 @@ def _nas_apply_folder_policy(req):
         zfs_quota_msg = ""
         ds = str(req.get("dataset") or "").strip()
         if zfs_ok and quota_gb > 0 and ds and _SAFE_ZFS_RE.match(ds):
-            sub_ds = f"{ds}/{re.sub(r'[^A-Za-z0-9._/-]+', '-', rel)}"
+            sub_ds = ds if is_root else f"{ds}/{re.sub(r'[^A-Za-z0-9._/-]+', '-', rel)}"
             if _SAFE_ZFS_RE.match(sub_ds):
                 rc_q = subprocess.run(["zfs", "set", f"quota={int(max(1, round(quota_gb)))}G", sub_ds], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10).returncode
                 if rc_q == 0:
@@ -3182,7 +3365,7 @@ def _nas_apply_folder_policy(req):
             "path": str(target),
             "appliedPrincipals": applied_principals,
             "hideFromUnauthorized": hide_unauth,
-            "message": f"Applied POSIX ACLs on {rel} ({len(applied_principals)} rule(s)){zfs_quota_msg}.",
+            "message": f"Applied POSIX ACLs on {rel or '(share root)'} ({len(applied_principals)} rule(s)){zfs_quota_msg}.",
         }
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
@@ -3969,6 +4152,8 @@ def handle_conn(conn):
             resp = _nas_apply_folder_policy(req)
         elif action == "nas_ad_join":
             resp = _nas_ad_join(req)
+        elif action == "nas_cleanup_drive_shares":
+            resp = _nas_cleanup_drive_shares(req)
         elif action == "nas_snapshot_op":
             resp = _nas_snapshot_op(req)
         elif action == "nas_cron_apply":

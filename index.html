@@ -44905,8 +44905,12 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
   function renderNasSharesTab(d) {
     const shares = d.shares || [];
     const hs = d.hostStatus || {};
+    const cfg = d.config || {};
     const pools = hs.pools || [];
     const smbUsers = hs.smbUsers || [];
+    const driveShares = d.driveShares || [];
+    const ssoLive = Boolean(hs.adSsoReady);
+    const adCfgOn = Boolean(cfg.adJoined && cfg.adRealm);
     return `
       ${!hs.available ? `<div class="ns-w24-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e;font-size:12.5px">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
@@ -44917,11 +44921,28 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
           <button type="button" class="btn primary" onclick="window.nsInfraSuite?.copyHostCmd?.('sudo bash setup-host-bridge.sh')">📋 Copy Setup Command</button>
         </div>
       </div>` : ''}
+
+      <div class="ns-w24-card" id="nsNasWinSsoBanner" style="border-left:4px solid ${ssoLive ? '#059669' : (adCfgOn ? '#0284c7' : '#6366f1')};background:${ssoLive ? 'rgba(16,185,129,.06)' : (adCfgOn ? 'rgba(2,132,199,.05)' : 'rgba(99,102,241,.05)')};padding:12px 16px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <div style="font-size:12.5px;line-height:1.5;flex:1;min-width:260px">
+            ${ssoLive
+              ? `<b>🟢 Windows Passwordless AD SSO Active (${esc(cfg.adRealm || 'Domain Joined')}):</b> Domain-logged Windows PCs open <code>\\\\${esc(location.hostname||'server')}</code> with <b>ZERO ID/Password prompt</b> (Kerberos + NTLMv2 + Winbind). Users see ONLY their authorized Factory → Department → User folders.`
+              : adCfgOn
+                ? `<b>🏛️ AD SSO Profile Configured (${esc(cfg.adRealm)}):</b> Kerberos + Winbind + NTLMv2 passthrough is configured in <code>smb.conf</code>. Click <b>Join / Verify AD on Ubuntu Host</b> in the AD tab so domain-logged Windows PCs connect without any password prompt.`
+                : `<b>🔑 Windows Zero-Password Login (AD SSO — No ID/Password Popup):</b> Join this NAS to your Windows Active Directory domain (Kerberos + Winbind + NTLMv2) so every Windows user automatically opens <code>\\\\${esc(location.hostname||'server')}</code> using their Windows login — with strict Factory → Dept → User visibility!`}
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" id="btnOpenAdSsoTab" onclick="window.nsNasDocsModule.setNasTab('immutable')">🏛️ ${adCfgOn ? 'AD SSO Status' : 'Enable Windows AD SSO →'}</button>
+            <button type="button" class="btn primary" id="btnOpenHierarchyBuilder" style="background:linear-gradient(135deg,#0f766e,#059669)" onclick="window.nsNasDocsModule.openHierarchyModal()">🏭 Factory → Dept → User Builder</button>
+          </div>
+        </div>
+      </div>
+
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
             <div class="ns-w24-card-title">Samba &amp; ZFS Shared Folders</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Changes automatically generate Ubuntu ZFS datasets (or unified local folders on non-ZFS hosts), quotas, ACLs, and reload <code>/etc/samba/smb.conf</code> in real time (Samba 4.15–4.20 / Windows 11 compatible).</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Folders are strictly <b>dynamic &amp; on-demand</b> — nothing is auto-created for users until you explicitly provision them via <b>🏭 Factory → Dept → User Builder</b> or <b>+ Create Shared Folder</b>.</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
             <button type="button" class="btn" onclick="window.nsNasDocsModule.diagnoseNasSmb()">🩺 Diagnose SMB</button>
@@ -44939,7 +44960,8 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                 <tr>
                   <td>
                     <b>${esc(s.name)}</b>
-                    <div style="font-size:11px;color:var(--muted,#64748b)">${esc((s.shareType || 'company').toUpperCase())}${s.department ? ' · ' + esc(s.department) : ''}${s.ownerUser ? ' · 👤 ' + esc(s.ownerUser) : ''}</div>
+                    ${s.shareType === 'factory' ? '<span class="ns-w24-badge blue" style="margin-left:5px">🏭 FACTORY ROOT (READ/TRAVERSE)</span>' : ''}
+                    <div style="font-size:11px;color:var(--muted,#64748b)">${esc((s.shareType || 'company').toUpperCase())}${s.department ? ' · ' + esc(s.department) : ''}${s.ownerUser ? ' · 👤 ' + esc(s.ownerUser) : ''}${s.subfolderPolicyCount ? ' · 🔒 ' + s.subfolderPolicyCount + ' folder ACL(s)' : ''}</div>
                   </td>
                   <td style="font-family:monospace;font-size:12px">
                     <div>${esc(s.dataset)}</div>
@@ -44961,6 +44983,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                   </td>
                   <td style="font-size:11.5px">
                     ${(s.acls || []).slice(0, 3).map(a => `<div><b>${esc(a.principal)}</b>: <span style="color:#0f766e">${esc(a.level)}</span></div>`).join('') || 'Default'}
+                    ${(s.acls || []).length > 3 ? `<div style="color:var(--muted,#64748b)">+${(s.acls || []).length - 3} more…</div>` : ''}
                   </td>
                   <td style="white-space:nowrap">
                     <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsNasDocsModule.openShareBrowser('${esc(s.id)}')">🗂️ Browse</button>
@@ -44969,37 +44992,50 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                     <button type="button" class="btn" style="padding:4px 8px;font-size:11px;color:#dc2626" onclick="window.nsNasDocsModule.deleteShare('${esc(s.id)}')">Delete</button>
                   </td>
                 </tr>
-              `).join('') || '<tr><td colspan="6" class="empty-state">No NAS shared folders yet. Click "+ Create Shared Folder" to add one.</td></tr>'}
+              `).join('') || '<tr><td colspan="6" class="empty-state">No NAS shared folders yet. Click "🏭 Factory → Dept → User Builder" or "+ Create Shared Folder" to add one.</td></tr>'}
             </tbody>
           </table>
         </div>
       </div>
 
-      ${(d.driveShares || []).length ? `
+      ${driveShares.length ? `
       <div class="ns-w24-card" id="nsNasDriveSharesCard">
         <div class="ns-w24-card-head">
           <div>
-            <div class="ns-w24-card-title">☁️ Synced Personal Cloud Drive SMB Shares (${(d.driveShares || []).length})</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Each logged-in user's Northstar Cloud Drive files automatically publish to <code>\\\\${esc(location.hostname || 'server')}\\&lt;username&gt;</code> in Windows Explorer.</div>
+            <div class="ns-w24-card-title">☁️ Active Personal Cloud Drive SMB Shares (${driveShares.length})</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Auto-creation is <b>OFF</b> — only existing non-empty or explicitly provisioned folders appear here. Clean unused or all auto-created personal shares in 1 click:</div>
           </div>
-          <button type="button" class="btn primary" onclick="window.nsNasDocsModule.syncDriveToSmbNow()">🔄 Sync Cloud Drive → Windows SMB</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" id="btnCleanEmptyDriveShares" onclick="window.nsNasDocsModule.cleanupAutoDriveShares('empty')">🧹 Clean Empty (0-file)</button>
+            <button type="button" class="btn" id="btnCleanAllDriveShares" style="color:#dc2626;border-color:#fca5a5" onclick="window.nsNasDocsModule.cleanupAutoDriveShares('all')">🗑️ Clean All Personal Shares</button>
+            <button type="button" class="btn primary" onclick="window.nsNasDocsModule.syncDriveToSmbNow()">🔄 Sync Cloud Drive → Windows SMB</button>
+          </div>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap">
-          ${(d.driveShares || []).map(ds => `
-            <div style="padding:9px 13px;border:1px solid var(--border,#e2e8f0);border-radius:10px;background:rgba(15,118,110,.04);min-width:210px">
-              <div style="font-weight:800;font-size:13px">👤 ${esc(ds.username)} <span class="ns-w24-badge" style="margin-left:4px">${ds.fileCount || 0} files</span></div>
-              <div style="font-family:monospace;font-size:11.5px;color:#0f766e;margin-top:3px">\\\\${esc(location.hostname || 'server')}\\${esc(ds.username)}</div>
-              <div style="font-size:11px;color:var(--muted,#64748b);margin-top:2px">${fmtBytes(ds.usedBytes || 0)} on disk</div>
+          ${driveShares.map(ds => `
+            <div style="padding:9px 13px;border:1px solid var(--border,#e2e8f0);border-radius:10px;background:rgba(15,118,110,.04);min-width:210px;display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+              <div>
+                <div style="font-weight:800;font-size:13px">👤 ${esc(ds.username)} <span class="ns-w24-badge" style="margin-left:4px">${ds.fileCount || 0} files</span></div>
+                <div style="font-family:monospace;font-size:11.5px;color:#0f766e;margin-top:3px">\\\\${esc(location.hostname || 'server')}\\${esc(ds.username)}</div>
+                <div style="font-size:11px;color:var(--muted,#64748b);margin-top:2px">${fmtBytes(ds.usedBytes || 0)} on disk</div>
+              </div>
+              <button type="button" class="btn" style="padding:2px 7px;font-size:11px;color:#dc2626" title="Remove this personal SMB share" onclick="window.nsNasDocsModule.deleteDriveShare('${esc(ds.username)}')">✕</button>
             </div>
           `).join('')}
         </div>
-      </div>` : ''}
+      </div>` : `
+      <div class="ns-w24-card" id="nsNasOnDemandNote" style="padding:10px 16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div style="font-size:12px;color:var(--muted,#64748b)">
+          ✅ <b>On-Demand Personal Folders Active:</b> <code>0</code> auto-created user shares in Samba. User folders are created <b>only</b> when you provision them inside <b>🏭 Factory → Dept → User Builder</b>.
+        </div>
+        <button type="button" class="btn" id="btnCleanHostEmptyShares" style="font-size:11.5px;padding:4px 10px" onclick="window.nsNasDocsModule.cleanupAutoDriveShares('all')">🧹 Clean Any Old Auto-Created Folders on Host</button>
+      </div>`}
 
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
-            <div class="ns-w24-card-title">👤 Local Samba SMB Users (Windows <code>\\\\${esc(location.hostname || 'server')}</code> Login)</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Create, view, reset password, enable/disable, or delete Local Samba users. Each user also gets a personal SMB Cloud Drive folder at <code>\\\\${esc(location.hostname || 'server')}\\&lt;username&gt;</code> synced 2-way with Northstar Cloud Drive!</div>
+            <div class="ns-w24-card-title">👤 Local Samba SMB Users (Optional Non-AD Fallback Login)</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Only needed for non-domain PCs or standalone mode. Domain-joined Windows PCs use <b>Passwordless AD SSO</b> automatically without creating local SMB accounts.</div>
           </div>
           ${(d.smbUsersList || []).length ? `<span class="ns-w24-badge">${(d.smbUsersList || []).length} SMB User(s) Configured</span>` : (smbUsers.length ? `<span class="ns-w24-badge">${smbUsers.length} Host SMB User(s)</span>` : '<span class="ns-w24-badge warn">No local SMB user created yet</span>')}
         </div>
@@ -45260,10 +45296,17 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
-            <div class="ns-w24-card-title">🏛️ Active Directory (AD) NAS Integration &amp; Samba Global Config</div>
-            <div style="font-size:12px;color:var(--muted,#64748b)">Directly linked to your Northstar Active Directory module for seamless Windows AD SSO &amp; Group ACLs.</div>
+            <div class="ns-w24-card-title">🏛️ Active Directory (AD) Windows Passwordless SSO &amp; Samba Global Config</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Join this Ubuntu NAS to Active Directory (Kerberos + Winbind + NTLMv2) so Windows domain users open <code>\\\\${esc(location.hostname||'server')}</code> with <b>ZERO ID/Password prompt</b> and automatic Factory → Dept → User visibility!</div>
           </div>
-          <span class="ns-w24-badge ${cfg.adJoined ? '' : 'warn'}">${cfg.adJoined ? 'AD Configured: ' + esc(cfg.adRealm) : 'Standalone Mode'}</span>
+          <span class="ns-w24-badge ${(d.hostStatus||{}).adSsoReady ? '' : (cfg.adJoined ? 'blue' : 'warn')}">${(d.hostStatus||{}).adSsoReady ? '🟢 Windows AD SSO Live: ' + esc(cfg.adRealm) : (cfg.adJoined ? 'AD Configured: ' + esc(cfg.adRealm) : 'Standalone Mode')}</span>
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap;margin-bottom:12px">
+          <span class="ns-w24-badge ${(d.hostStatus||{}).adJoinedHost ? '' : 'warn'}">${(d.hostStatus||{}).adJoinedHost ? '🟢' : '⚪'} AD Trust (wbinfo -t)</span>
+          <span class="ns-w24-badge ${(d.hostStatus||{}).winbindRunning ? '' : 'warn'}">${(d.hostStatus||{}).winbindRunning ? '🟢' : '⚪'} Winbind Daemon</span>
+          <span class="ns-w24-badge ${(d.hostStatus||{}).nssWinbindReady ? '' : 'warn'}">${(d.hostStatus||{}).nssWinbindReady ? '🟢' : '⚪'} NSS Winbind (/etc/nsswitch.conf)</span>
+          <span class="ns-w24-badge ${(d.hostStatus||{}).krb5Configured ? '' : 'warn'}">${(d.hostStatus||{}).krb5Configured ? '🟢' : '⚪'} Kerberos (/etc/krb5.conf)</span>
+          <span class="ns-w24-badge ${(d.hostStatus||{}).sambaRunning ? '' : 'warn'}">${(d.hostStatus||{}).sambaRunning ? '🟢' : '⚪'} Samba smbd</span>
         </div>
         <div class="ns-w24-form-grid">
           <div class="field"><label>NAS NetBIOS Server Name</label><input id="nsNasSrvName" class="filter-input" value="${esc(cfg.serverName || 'NORTHSTAR-NAS')}" /></div>
@@ -46864,8 +46907,329 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     document.getElementById('nsW24InfoModal').classList.add('open');
   }
 
+  /* ---- WAVE 30: CLEANUP AUTO-SHARES + DYNAMIC FACTORY -> DEPT -> USER HIERARCHY BUILDER ---- */
+  const hierDraft = {
+    factory: '',
+    shareName: '',
+    factoryQuotaGb: 0,
+    depts: {}, // deptName -> { enabled: bool, deptAccess: 'read'|'write_recycle', createSharedFolder: bool, quotaGb: 0, userQuotaGb: 0, users: Set<string>, userSearch: '' }
+    customDepts: [],
+    extraUsersByDept: {}, // deptName -> [username]
+  };
+
+  async function cleanupAutoDriveShares(mode = 'all') {
+    const msg = mode === 'all'
+      ? 'Clean ALL auto-created personal Cloud Drive SMB shares & folders (uploads/cloud_drive/*) and reload Samba? (Your structured NAS Shared Folders are NOT affected.)'
+      : 'Clean all empty (0-file) auto-created personal SMB folders and reload Samba?';
+    if (!confirm(msg)) return;
+    try {
+      const r = await req('/api/nas/cleanup-auto-shares', {
+        method: 'POST',
+        body: JSON.stringify({ mode, clearDocsMetadata: mode === 'all' }),
+      });
+      toast(`🧹 Cleaned ${r.removedCount || 0} personal folder(s) & reloaded Samba (${(r.remainingDriveShares || []).length} remaining).`);
+      await loadNas(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function deleteDriveShare(username) {
+    if (!username) return;
+    if (!confirm(`Remove personal SMB share \\\\${location.hostname || 'server'}\\${username} and its folder?`)) return;
+    try {
+      await req(`/api/nas/drive-shares/${encodeURIComponent(username)}`, { method: 'DELETE' });
+      toast(`Removed personal SMB share "${username}" & reloaded Samba.`);
+      await loadNas(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  function _hierCatalog() {
+    const cat = (st.nasData && st.nasData.directoryCatalog) || {};
+    const factories = Array.isArray(cat.factories) && cat.factories.length
+      ? cat.factories
+      : [{ code: 'ARG', name: 'ARG' }];
+    const tree = cat.factoryTree || {};
+    const allDepts = Array.isArray(cat.departments) ? cat.departments : [];
+    const allUsers = Array.isArray(cat.allUsers) ? cat.allUsers : [];
+    return { factories, tree, allDepts, allUsers };
+  }
+
+  function _ensureHierDeptState(deptName) {
+    if (!hierDraft.depts[deptName]) {
+      hierDraft.depts[deptName] = {
+        enabled: false,
+        deptAccess: 'read',
+        createSharedFolder: false,
+        quotaGb: 0,
+        userQuotaGb: 0,
+        users: new Set(),
+        userSearch: '',
+      };
+    }
+    return hierDraft.depts[deptName];
+  }
+
+  function _hierDeptsForFactory(factoryCode) {
+    const { tree, allDepts } = _hierCatalog();
+    const fNode = tree[factoryCode] || {};
+    const deptMap = fNode.departments || {};
+    const names = [...new Set([...Object.keys(deptMap), ...allDepts, ...hierDraft.customDepts].filter(Boolean))].sort((a, b) => a.localeCompare(b));
+    return { names, deptMap };
+  }
+
+  function openHierarchyModal(prefillFactory = '') {
+    const { factories } = _hierCatalog();
+    hierDraft.factory = prefillFactory || (factories[0]?.code || 'ARG');
+    hierDraft.shareName = hierDraft.factory;
+    hierDraft.factoryQuotaGb = 0;
+    hierDraft.depts = {};
+    hierDraft.customDepts = [];
+    hierDraft.extraUsersByDept = {};
+    renderHierarchyModal();
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
+  function renderHierarchyModal() {
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!body) return;
+    const { factories, allUsers } = _hierCatalog();
+    const fCode = hierDraft.factory || (factories[0]?.code || 'ARG');
+    const sName = hierDraft.shareName || fCode;
+    const { names: deptNames, deptMap } = _hierDeptsForFactory(fCode);
+    const enabledDepts = deptNames.filter(dn => hierDraft.depts[dn]?.enabled);
+    const host = location.hostname || 'server';
+
+    // Build live visual folder preview tree
+    let treeLines = [`📁 \\\\${host}\\${sName}   [Factory Root · Read & Traverse ONLY for ${fCode} depts/users · Hidden from other factories]`];
+    enabledDepts.forEach((dn, idx) => {
+      const ds = _ensureHierDeptState(dn);
+      const branch = idx === enabledDepts.length - 1 ? '└──' : '├──';
+      const subPad = idx === enabledDepts.length - 1 ? '    ' : '│   ';
+      const accLbl = ds.deptAccess === 'read' ? 'Read/Traverse Only' : 'Dept Read/Write';
+      treeLines.push(`  ${branch} 📂 ${dn}   [Visible ONLY to ${dn} dept · ${accLbl}${ds.quotaGb > 0 ? ` · ${ds.quotaGb} GB` : ''}]`);
+      const uList = [...ds.users];
+      const children = [];
+      if (ds.createSharedFolder) children.push(`📂 Shared   [${dn} Team Shared RW]`);
+      uList.forEach(u => children.push(`👤 ${u}   [Private RW ONLY for ${u} · Hidden from colleagues${ds.userQuotaGb > 0 ? ` · ${ds.userQuotaGb} GB` : ''}]`));
+      children.forEach((ch, ci) => {
+        treeLines.push(`  ${subPad}${ci === children.length - 1 ? '└──' : '├──'} ${ch}`);
+      });
+    });
+
+    body.innerHTML = `
+      <div class="ns-w24-card-head" style="margin-bottom:10px">
+        <div>
+          <div class="ns-w24-card-title">🏭 Dynamic Factory → Department → User Hierarchy Builder</div>
+          <div style="font-size:12px;color:var(--muted,#64748b)">Strictly <b>on-demand</b>: ONLY the Factory, Departments, and Users you explicitly check below will be created — with Windows ABE (hidden from unauthorized users) &amp; zero-password AD SSO!</div>
+        </div>
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+      </div>
+
+      <div class="ns-w24-form-grid" style="margin-bottom:14px">
+        <div class="field">
+          <label>1. Select Factory (or type custom)</label>
+          <select id="nsHierFactorySel" class="filter-select" onchange="window.nsNasDocsModule.hierSetFactory(this.value)">
+            ${factories.map(f => `<option value="${esc(f.code)}" ${f.code === fCode ? 'selected' : ''}>🏭 ${esc(f.code)}${f.name && f.name !== f.code ? ' — ' + esc(f.name) : ''}</option>`).join('')}
+            ${!factories.some(f => f.code === fCode) ? `<option value="${esc(fCode)}" selected>🏭 ${esc(fCode)} (Custom)</option>` : ''}
+          </select>
+        </div>
+        <div class="field">
+          <label>Or Enter New / Custom Factory</label>
+          <div style="display:flex;gap:6px">
+            <input id="nsHierFactoryCustomInp" class="filter-input" placeholder="e.g. UNIT-3" />
+            <button type="button" class="btn" onclick="window.nsNasDocsModule.hierAddCustomFactory()">Use</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>Windows SMB Share Name</label>
+          <input id="nsHierShareNameInp" class="filter-input" value="${esc(sName)}" oninput="window.nsNasDocsModule.hierSetShareName(this.value)" />
+        </div>
+        <div class="field">
+          <label>Factory Root Quota (GB, 0=Unlimited)</label>
+          <input id="nsHierQuotaInp" type="number" min="0" class="filter-input" value="${hierDraft.factoryQuotaGb || 0}" oninput="window.nsNasDocsModule.hierSetQuota(this.value)" />
+        </div>
+      </div>
+
+      <div style="border:1px solid var(--border,#e2e8f0);border-radius:10px;padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+          <div style="font-weight:800;font-size:13px">2. Select ONLY the Departments to Create inside <code>${esc(sName)}</code> (${enabledDepts.length} selected)</div>
+          <div style="display:flex;gap:6px">
+            <input id="nsHierCustomDeptInp" class="filter-input" style="max-width:190px;padding:5px 8px;font-size:12px" placeholder="Add custom dept…" />
+            <button type="button" class="btn" id="btnHierAddDept" style="padding:5px 10px;font-size:12px" onclick="window.nsNasDocsModule.hierAddCustomDept()">＋ Dept</button>
+          </div>
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap" id="nsHierDeptChips">
+          ${deptNames.map(dn => {
+            const on = Boolean(hierDraft.depts[dn]?.enabled);
+            const cnt = (deptMap[dn] || []).length;
+            return `<label style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:8px;border:1px solid ${on ? '#10b981' : 'var(--border,#e2e8f0)'};background:${on ? 'rgba(16,185,129,.10)' : 'var(--bg,#f8fafc)'};font-size:12px;font-weight:700;cursor:pointer">
+              <input type="checkbox" data-hier-dept="${esc(dn)}" ${on ? 'checked' : ''} onchange="window.nsNasDocsModule.hierToggleDept('${esc(dn)}',this.checked)" />
+              <span>📂 ${esc(dn)}</span>
+              <span style="font-size:10.5px;opacity:.7">(${cnt})</span>
+            </label>`;
+          }).join('') || '<span style="font-size:12px;color:var(--muted,#64748b)">No departments found — add one above.</span>'}
+        </div>
+      </div>
+
+      ${enabledDepts.length ? `
+      <div style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;max-height:290px;overflow:auto" id="nsHierDeptCards">
+        ${enabledDepts.map(dn => {
+          const ds = _ensureHierDeptState(dn);
+          const deptUsers = [...new Map([
+            ...(deptMap[dn] || []).map(u => [u.username.toLowerCase(), u]),
+            ...(hierDraft.extraUsersByDept[dn] || []).map(un => [un.toLowerCase(), { username: un, name: un }]),
+          ]).values()];
+          const q = (ds.userSearch || '').trim().toLowerCase();
+          const filtered = deptUsers.filter(u => !q || u.username.toLowerCase().includes(q) || (u.name || '').toLowerCase().includes(q));
+          return `
+          <div style="border:1px solid #a7f3d0;border-radius:10px;padding:11px 13px;background:rgba(16,185,129,.03)">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+              <div style="font-weight:800;font-size:13px">📂 ${esc(sName)}\\${esc(dn)} <span class="ns-w24-badge">${ds.users.size} user folder(s) selected</span></div>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px">
+                <select class="filter-select" style="padding:4px 8px;font-size:11.5px" onchange="window.nsNasDocsModule.hierUpdateDept('${esc(dn)}','deptAccess',this.value)">
+                  <option value="read" ${ds.deptAccess === 'read' ? 'selected' : ''}>Dept Root: Read / Traverse Only</option>
+                  <option value="write_recycle" ${ds.deptAccess === 'write_recycle' ? 'selected' : ''}>Dept Root: Shared Read/Write</option>
+                </select>
+                <label style="display:inline-flex;align-items:center;gap:4px;cursor:pointer">
+                  <input type="checkbox" ${ds.createSharedFolder ? 'checked' : ''} onchange="window.nsNasDocsModule.hierUpdateDept('${esc(dn)}','createSharedFolder',this.checked)" />
+                  + Shared subfolder
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:4px">
+                  User Quota GB:
+                  <input type="number" min="0" style="width:64px;padding:3px 6px;font-size:11.5px" class="filter-input" value="${ds.userQuotaGb || 0}" onchange="window.nsNasDocsModule.hierUpdateDept('${esc(dn)}','userQuotaGb',this.value)" />
+                </label>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:7px">
+              <input class="filter-input" style="max-width:190px;padding:4px 8px;font-size:11.5px" placeholder="Search ${esc(dn)} users…" value="${esc(ds.userSearch || '')}" oninput="window.nsNasDocsModule.hierSearchUsers('${esc(dn)}',this.value)" />
+              <input id="nsHierAddUser_${esc(dn.replace(/[^a-zA-Z0-9]/g,'_'))}" list="nsHierAllUsersDl" class="filter-input" style="max-width:190px;padding:4px 8px;font-size:11.5px" placeholder="Pick / add any AD user…" />
+              <button type="button" class="btn" style="padding:4px 8px;font-size:11.5px" onclick="window.nsNasDocsModule.hierAddUserToDept('${esc(dn)}')">＋ Add User</button>
+              <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsNasDocsModule.hierClearDeptUsers('${esc(dn)}')">Clear Users</button>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${filtered.map(u => {
+                const uOn = ds.users.has(u.username);
+                return `<label style="display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:7px;border:1px solid ${uOn ? '#0284c7' : 'var(--border,#e2e8f0)'};background:${uOn ? 'rgba(2,132,199,.10)' : '#fff'};font-size:11.5px;font-weight:700;cursor:pointer">
+                  <input type="checkbox" data-hier-user="${esc(dn)}::${esc(u.username)}" ${uOn ? 'checked' : ''} onchange="window.nsNasDocsModule.hierToggleUser('${esc(dn)}','${esc(u.username)}',this.checked)" />
+                  <span>👤 ${esc(u.username)}</span>
+                </label>`;
+              }).join('') || '<span style="font-size:11.5px;color:var(--muted,#64748b)">0 users listed in this dept — use "Pick / add any AD user" above to create a specific user folder.</span>'}
+            </div>
+          </div>`;
+        }).join('')}
+      </div>` : ''}
+      <datalist id="nsHierAllUsersDl">${allUsers.map(u => `<option value="${esc(u)}"></option>`).join('')}</datalist>
+
+      <div style="margin-bottom:12px">
+        <div style="font-size:11.5px;font-weight:800;margin-bottom:4px;color:var(--muted,#64748b)">LIVE WINDOWS EXPLORER PREVIEW (STRICT ABE — UNAUTHORIZED FOLDERS STAY INVISIBLE)</div>
+        <pre id="nsHierPreviewTree" style="margin:0;padding:10px 12px;border-radius:9px;background:#0f172a;color:#e2e8f0;font-size:11.5px;line-height:1.55;overflow:auto;max-height:165px">${esc(treeLines.join('\n'))}</pre>
+      </div>
+
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">Cancel</button>
+        <button type="button" class="btn primary" id="btnProvisionHierarchy" onclick="window.nsNasDocsModule.submitHierarchyProvision()">🚀 Create Selected Hierarchy &amp; Apply Windows ACLs</button>
+      </div>
+    `;
+  }
+
+  function hierSetFactory(code) {
+    hierDraft.factory = String(code || '').trim();
+    hierDraft.shareName = hierDraft.factory;
+    hierDraft.depts = {};
+    renderHierarchyModal();
+  }
+  function hierAddCustomFactory() {
+    const v = (document.getElementById('nsHierFactoryCustomInp')?.value || '').trim();
+    if (!v) return toast('Enter a factory code (e.g. UNIT-3).');
+    hierSetFactory(v);
+  }
+  function hierSetShareName(v) { hierDraft.shareName = String(v || '').trim() || hierDraft.factory; }
+  function hierSetQuota(v) { hierDraft.factoryQuotaGb = Number(v || 0); }
+  function hierToggleDept(dn, checked) {
+    const ds = _ensureHierDeptState(dn);
+    ds.enabled = Boolean(checked);
+    renderHierarchyModal();
+  }
+  function hierAddCustomDept() {
+    const inp = document.getElementById('nsHierCustomDeptInp');
+    const v = (inp?.value || '').trim();
+    if (!v) return toast('Enter a department name.');
+    if (!hierDraft.customDepts.includes(v)) hierDraft.customDepts.push(v);
+    _ensureHierDeptState(v).enabled = true;
+    renderHierarchyModal();
+  }
+  function hierUpdateDept(dn, key, val) {
+    const ds = _ensureHierDeptState(dn);
+    ds[key] = key.includes('Quota') ? Number(val || 0) : val;
+    renderHierarchyModal();
+  }
+  function hierSearchUsers(dn, q) {
+    const ds = _ensureHierDeptState(dn);
+    ds.userSearch = String(q || '');
+    renderHierarchyModal();
+  }
+  function hierToggleUser(dn, username, checked) {
+    const ds = _ensureHierDeptState(dn);
+    if (checked) ds.users.add(username); else ds.users.delete(username);
+    renderHierarchyModal();
+  }
+  function hierAddUserToDept(dn) {
+    const id = 'nsHierAddUser_' + dn.replace(/[^a-zA-Z0-9]/g, '_');
+    const inp = document.getElementById(id);
+    const v = (inp?.value || '').trim();
+    if (!v) return toast('Enter or pick an AD/local username.');
+    hierDraft.extraUsersByDept[dn] = hierDraft.extraUsersByDept[dn] || [];
+    if (!hierDraft.extraUsersByDept[dn].includes(v)) hierDraft.extraUsersByDept[dn].push(v);
+    _ensureHierDeptState(dn).users.add(v);
+    renderHierarchyModal();
+  }
+  function hierClearDeptUsers(dn) {
+    _ensureHierDeptState(dn).users.clear();
+    renderHierarchyModal();
+  }
+
+  async function submitHierarchyProvision() {
+    const fCode = (hierDraft.factory || '').trim();
+    const sName = (document.getElementById('nsHierShareNameInp')?.value || hierDraft.shareName || fCode).trim();
+    if (!fCode) return toast('Select or enter a Factory first.');
+    const deptsPayload = Object.entries(hierDraft.depts)
+      .filter(([, ds]) => ds && ds.enabled)
+      .map(([dn, ds]) => ({
+        name: dn,
+        deptAccess: ds.deptAccess || 'read',
+        createSharedFolder: Boolean(ds.createSharedFolder),
+        quotaGb: Number(ds.quotaGb || 0),
+        userQuotaGb: Number(ds.userQuotaGb || 0),
+        users: [...(ds.users || [])],
+        userAccess: 'write_recycle',
+      }));
+    const btn = document.getElementById('btnProvisionHierarchy');
+    if (btn) btn.disabled = true;
+    try {
+      const r = await req('/api/nas/hierarchy/provision', {
+        method: 'POST',
+        body: JSON.stringify({
+          factory: fCode,
+          shareName: sName,
+          factoryQuotaGb: Number(hierDraft.factoryQuotaGb || 0),
+          departments: deptsPayload,
+          applyToHost: true,
+        }),
+      });
+      document.getElementById('nsW24InfoModal').classList.remove('open');
+      toast(`✅ Provisioned \\\\${location.hostname || 'server'}\\${sName} (${(r.createdPaths || []).length} folder(s) & ${r.policyCount || 0} strict ABE ACLs)!`);
+      await loadNas(true);
+    } catch (e) {
+      toast('Provision failed: ' + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   window.nsNasDocsModule = {
     loadNas, setNasTab, openNasKpiDrill, openShareModal, saveShareFromModal, deleteShare, applyNasHostNow, diagnoseNasSmb,
+    cleanupAutoDriveShares, deleteDriveShare,
+    openHierarchyModal, renderHierarchyModal, hierSetFactory, hierAddCustomFactory, hierSetShareName, hierSetQuota,
+    hierToggleDept, hierAddCustomDept, hierUpdateDept, hierSearchUsers, hierToggleUser, hierAddUserToDept, hierClearDeptUsers, submitHierarchyProvision,
     createSmbUser, openChangeSmbPassModal, confirmChangeSmbPass, toggleSmbUserEnabled, deleteSmbUser,
     showFullSmbConf, openMapDriveModal,
     openShareBrowser, browseGo, toggleBrowseHidden, nasMkdir, nasNewOfficeDoc, triggerNasUpload, nasDeleteItem,

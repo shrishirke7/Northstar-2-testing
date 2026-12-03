@@ -478,6 +478,7 @@ def _default_nas_doc() -> dict:
             "adRealm": "",
             "adServer": "",
             "adJoinStatus": "standalone",
+            "autoPublishPersonalShares": False,
             "recycleDefaultRetentionDays": 30,
             "globalAuditFacility": "LOCAL7",
             "globalAuditPriority": "NOTICE",
@@ -591,6 +592,7 @@ def _default_nas_doc() -> dict:
         "backupRuns": [],
         "auditLogs": [],
         "smbUsers": [],
+        "explicitPersonalShares": [],
         "folderPolicies": {},
     }
 
@@ -675,6 +677,7 @@ def render_share_smb_conf(share: dict, ad_joined: bool = False, zfs_backed: bool
         lines.append(f"    store dos attributes = {'yes' if share.get('storeDosAttributes', True) else 'no'}")
 
     acls = share.get("acls") or []
+    factory_root_ro = bool(share.get("factoryRootReadOnly"))
     valid_users = []
     write_list = []
     read_list = []
@@ -690,18 +693,35 @@ def render_share_smb_conf(share: dict, ad_joined: bool = False, zfs_backed: bool
         fmt = f'@"{p}"' if ("group" in ptype or ptype == "department") else f'"{p}"'
         lvl = str(a.get("level") or "read").lower()
         valid_users.append(fmt)
-        if lvl == "read":
-            read_list.append(fmt)
+        # Also include explicitly mapped memberUsers in valid_users so Samba ABE works even without AD Security Groups
+        for mu in (a.get("memberUsers") or []):
+            mclean = str(mu or "").strip()
+            if mclean:
+                mfmt = f'"{mclean}"'
+                valid_users.append(mfmt)
+                if not factory_root_ro:
+                    if lvl == "read":
+                        read_list.append(mfmt)
+                    else:
+                        write_list.append(mfmt)
+        if factory_root_ro:
+            # For Factory->Dept->User shares, root Read-Only is enforced by POSIX ACL (r-x) on the Factory root dir
+            # so users CAN write inside their own ARG\Dept\User subfolder (do NOT put them in share-level read list!)
+            if lvl == "full":
+                write_list.append(fmt)
         else:
-            write_list.append(fmt)
+            if lvl == "read":
+                read_list.append(fmt)
+            else:
+                write_list.append(fmt)
         if lvl == "write_no_delete":
             has_no_delete = True
 
     if valid_users:
         lines.append(f"    valid users = {' '.join(dict.fromkeys(valid_users))}")
-    if write_list:
+    if write_list and not factory_root_ro:
         lines.append(f"    write list = {' '.join(dict.fromkeys(write_list))}")
-    if read_list:
+    if read_list and not factory_root_ro:
         lines.append(f"    read list = {' '.join(dict.fromkeys(read_list))}")
     if has_no_delete:
         lines.append("    # Enforce No-Delete for write_no_delete principals (sticky bit + inherit permissions)")
@@ -789,9 +809,17 @@ def render_full_smb_conf(nas_doc: dict, drive_users: list | None = None) -> str:
         lines.extend([
             "    security = ADS",
             f"    realm = {realm}",
+            "    kerberos method = secrets and keytab",
+            "    dedicated keytab file = /etc/krb5.keytab",
             "    winbind use default domain = yes",
             "    winbind enum users = yes",
             "    winbind enum groups = yes",
+            "    winbind offline logon = yes",
+            "    winbind refresh tickets = yes",
+            "    winbind nss info = template",
+            "    template shell = /bin/false",
+            "    template homedir = /home/%D/%U",
+            "    acl_xattr:ignore system acls = no",
             "    idmap config * : backend = tdb",
             "    idmap config * : range = 3000-7999",
             f"    idmap config {wg} : backend = rid",
@@ -986,11 +1014,12 @@ def register_nas_office_routes(app, deps: dict):
             lvl = str(a.get("level") or "read").lower()
             if not p:
                 continue
+            member_set = {str(x).strip().casefold() for x in (a.get("memberUsers") or []) if x}
             matched = (
                 p in ("everyone", "domain users", "authenticated users", "*")
                 or (pt in ("ad_user", "local_user", "user", "") and p == uname)
-                or (pt == "department" and udept and p == udept)
-                or (pt == "ad_group" and (p in ugroups or (udept and p == udept)))
+                or (pt == "department" and ((udept and p == udept) or (uname and uname in member_set)))
+                or (pt == "ad_group" and (p in ugroups or (udept and p == udept) or (uname and uname in member_set)))
             )
             if not matched:
                 continue
@@ -1042,6 +1071,8 @@ def register_nas_office_routes(app, deps: dict):
         hide_unauth = bool(share.get("hideUnreadable", True))
         clean = _safe_rel_path(rel_path)
         if not clean:
+            if share.get("factoryRootReadOnly") and cur_lvl != "none":
+                return "read", hide_unauth
             return cur_lvl, hide_unauth
         parts = clean.split("/")
         acc = ""
@@ -1093,21 +1124,59 @@ def register_nas_office_routes(app, deps: dict):
         return ""
 
     def _collect_directory_catalog(conn, nas_doc: dict, host_smb_users: list) -> dict:
-        """Unify Active Directory (users/groups/OUs/depts) + Northstar Workspace (depts/users) + Local SMB Users."""
+        """Unify Factories + Active Directory (users/groups/OUs/depts) + Northstar Workspace (depts/users) + Local SMB Users."""
         ad_cache = get_state_doc(conn, "ad_cache", {})
         departments = get_state_doc(conn, "departments", [])
         manual_users = get_state_doc(conn, "manual_users", [])
+        factories_cfg = get_state_doc(conn, "factories_config", {})
+
+        factory_map = {}  # code_lower -> {"code": str, "name": str}
+
+        def _reg_factory(code, name=""):
+            c = str(code or "").strip()
+            if not c or c.lower() in ("all", "all sites", "all factories", "none", "-"):
+                return ""
+            k = c.casefold()
+            if k not in factory_map:
+                factory_map[k] = {"code": c, "name": str(name or c).strip() or c}
+            elif name and factory_map[k]["name"] == factory_map[k]["code"]:
+                factory_map[k]["name"] = str(name).strip()
+            return factory_map[k]["code"]
+
+        if isinstance(factories_cfg, dict):
+            f_list = factories_cfg.get("factories") or factories_cfg.get("list") or []
+            if isinstance(f_list, list):
+                for fc in f_list:
+                    if isinstance(fc, dict):
+                        _reg_factory(fc.get("code") or fc.get("id") or fc.get("name"), fc.get("name") or fc.get("label") or "")
+                    elif isinstance(fc, str):
+                        _reg_factory(fc)
+            f_meta = factories_cfg.get("meta") or factories_cfg.get("factoryMeta") or {}
+            if isinstance(f_meta, dict):
+                for fk, fv in f_meta.items():
+                    _reg_factory(fk, (fv.get("name") if isinstance(fv, dict) else ""))
+        elif isinstance(factories_cfg, list):
+            for fc in factories_cfg:
+                if isinstance(fc, dict):
+                    _reg_factory(fc.get("code") or fc.get("name"), fc.get("name") or "")
+                elif isinstance(fc, str):
+                    _reg_factory(fc)
 
         dept_set = set()
+        factory_depts = {}  # factory_code -> set(dept_names)
         for d in (departments if isinstance(departments, list) else []):
+            nm, fcode = "", ""
             if isinstance(d, dict):
                 nm = str(d.get("name") or d.get("department") or "").strip()
-                if nm:
-                    dept_set.add(nm)
+                fcode = _reg_factory(d.get("site") or d.get("factory") or "")
             elif isinstance(d, (list, tuple)) and d:
                 nm = str(d[0] or "").strip()
-                if nm:
-                    dept_set.add(nm)
+                if len(d) >= 2:
+                    fcode = _reg_factory(d[1])
+            if nm:
+                dept_set.add(nm)
+                if fcode:
+                    factory_depts.setdefault(fcode, set()).add(nm)
 
         ws_users = []
         ws_seen = set()
@@ -1119,15 +1188,24 @@ def register_nas_office_routes(app, deps: dict):
                 continue
             ws_seen.add(un.casefold())
             dp = str(u.get("department") or u.get("dept") or "").strip()
+            fcode = _reg_factory(u.get("site") or u.get("factory") or "")
             if dp:
                 dept_set.add(dp)
-            ws_users.append({"username": un, "name": str(u.get("name") or un), "department": dp, "source": "ad" if u.get("adDn") else "local"})
+                if fcode:
+                    factory_depts.setdefault(fcode, set()).add(dp)
+            ws_users.append({
+                "username": un,
+                "name": str(u.get("name") or un),
+                "department": dp,
+                "factory": fcode,
+                "source": "ad" if u.get("adDn") else "local",
+            })
         # Also include currently logged-in user (e.g. primary admin) without touching non-existent SQL tables
         try:
             cur_u = _cur_user().strip()
             if cur_u and cur_u.casefold() not in ws_seen:
                 ws_seen.add(cur_u.casefold())
-                ws_users.append({"username": cur_u, "name": _cur_display() or cur_u, "department": "IT", "source": "local"})
+                ws_users.append({"username": cur_u, "name": _cur_display() or cur_u, "department": "IT", "factory": "", "source": "local"})
         except Exception:
             pass
 
@@ -1154,19 +1232,58 @@ def register_nas_office_routes(app, deps: dict):
                     continue
                 ad_u_seen.add(sam.casefold())
                 dp = str(au.get("department") or "").strip()
+                fcode = _reg_factory(au.get("site") or au.get("factory") or au.get("physicalDeliveryOfficeName") or "")
                 if dp:
                     dept_set.add(dp)
+                    if fcode:
+                        factory_depts.setdefault(fcode, set()).add(dp)
                 ad_users.append({
                     "username": sam,
                     "name": str(au.get("displayName") or au.get("name") or sam),
                     "department": dp,
+                    "factory": fcode,
                     "domain": str(dom_id),
                 })
+
+        # Build unified Factory -> Department -> Users tree for on-demand Hierarchy Provisioner
+        # Combine workspace users + AD users (preferring richer factory/dept info)
+        combined_users = {}
+        for u in ad_users + ws_users:
+            uk = u["username"].casefold()
+            if uk not in combined_users:
+                combined_users[uk] = dict(u)
+            else:
+                if not combined_users[uk].get("factory") and u.get("factory"):
+                    combined_users[uk]["factory"] = u["factory"]
+                if not combined_users[uk].get("department") and u.get("department"):
+                    combined_users[uk]["department"] = u["department"]
+
+        factories_list = sorted(factory_map.values(), key=lambda x: x["code"].lower())
+        factory_tree = {}
+        all_depts_sorted = sorted(dept_set, key=str.lower)
+        for fobj in factories_list:
+            fc = fobj["code"]
+            f_depts = sorted(factory_depts.get(fc) or set(all_depts_sorted), key=str.lower)
+            dmap = {dn: [] for dn in f_depts}
+            for u in sorted(combined_users.values(), key=lambda x: x["username"].lower()):
+                uf = str(u.get("factory") or "").strip()
+                ud = str(u.get("department") or "").strip()
+                if uf and uf.casefold() != fc.casefold():
+                    continue
+                if ud:
+                    dmap.setdefault(ud, []).append(u)
+            factory_tree[fc] = {
+                "code": fc,
+                "name": fobj["name"],
+                "departments": {k: v for k, v in sorted(dmap.items(), key=lambda kv: kv[0].lower())},
+            }
 
         smb_names = sorted({str(u.get("username") or "").strip().lower() for u in (nas_doc.get("smbUsers") or []) if isinstance(u, dict) and u.get("username")} | {str(x).strip().lower() for x in (host_smb_users or []) if x})
         all_u = sorted({u["username"] for u in ws_users} | {u["username"] for u in ad_users} | set(smb_names))
         return {
-            "departments": sorted(dept_set, key=str.lower),
+            "factories": factories_list,
+            "factoryTree": factory_tree,
+            "departments": all_depts_sorted,
             "adGroups": sorted(ad_groups, key=str.lower),
             "adUsers": sorted(ad_users, key=lambda x: x["username"].lower()),
             "localSmbUsers": smb_names,
@@ -1262,7 +1379,8 @@ def register_nas_office_routes(app, deps: dict):
         dir_catalog["allUsers"] = sorted(set(dir_catalog.get("allUsers") or []) | set(dir_catalog["localSmbUsers"]))
         dept_names = dir_catalog["departments"]
         user_names = dir_catalog["allUsers"]
-        drive_users = sorted(set(drive_users_from_db) | {u["username"] for u in merged_smb_users if u.get("enabled", True)})
+        # Strictly on-demand personal drive shares (NEVER auto-create 280 empty shares for all AD/workspace users!)
+        drive_users = list(drive_users_from_db)
         drive_shares_summary = []
         for du in drive_users:
             udir = docs_storage_root / _safe_slug(du, "user")
@@ -1362,6 +1480,17 @@ def register_nas_office_routes(app, deps: dict):
             if not realm:
                 return jsonify(error="Active Directory domain / realm is required (e.g. CORP.LOCAL)."), 400
 
+            cfg = dict(doc.get("config") or {})
+            cfg["adDomainId"] = domain_id
+            cfg["adRealm"] = realm
+            cfg["adServer"] = server
+            cfg["workgroup"] = workgroup
+            cfg["adJoined"] = True
+            cfg["updatedAt"] = _now_iso()
+            doc["config"] = cfg
+            drive_users = _collect_drive_users_list(conn, doc)
+            ad_smb_conf = render_full_smb_conf(doc, drive_users=drive_users)
+
             host_res = {"ok": False, "mode": "config_saved", "message": "Saved AD join profile; host updater offline in this environment."}
             try:
                 ipc = updater_ipc({
@@ -1371,25 +1500,19 @@ def register_nas_office_routes(app, deps: dict):
                     "server": server,
                     "adminUser": admin_user,
                     "adminPassword": admin_pass,
-                }, timeout=90)
+                    "smbConf": ad_smb_conf,
+                }, timeout=120)
                 if isinstance(ipc, dict):
                     host_res = ipc
             except Exception as exc:
                 host_res = {"ok": False, "error": str(exc)}
 
-            cfg = dict(doc.get("config") or {})
-            cfg["adDomainId"] = domain_id
-            cfg["adRealm"] = realm
-            cfg["adServer"] = server
-            cfg["workgroup"] = workgroup
-            cfg["adJoined"] = True
             cfg["adJoinStatus"] = "joined_live" if host_res.get("ok") else "configured_pending_host"
-            cfg["updatedAt"] = _now_iso()
             doc["config"] = cfg
             _add_nas_audit(doc, "ad_domain_join", detail=f"AD domain {realm} ({cfg['adJoinStatus']})")
             save_state_doc(conn, "infra_nas", doc)
 
-        return jsonify(ok=True, config=cfg, hostResult=host_res, smbConfPreview=render_full_smb_conf(doc))
+        return jsonify(ok=True, config=cfg, hostResult=host_res, smbConfPreview=ad_smb_conf)
 
     @app.post("/api/nas/shares")
     @admin_only
@@ -1516,32 +1639,443 @@ def register_nas_office_routes(app, deps: dict):
         return jsonify(ok=True, share=rec, smbConf=render_share_smb_conf(rec, ad_joined=bool((doc.get("config") or {}).get("adJoined"))), hostApply=host_apply), 201
 
     def _collect_drive_users_list(conn, nas_doc: dict) -> list[str]:
-        manual_users = get_state_doc(conn, "manual_users", [])
-        docs_doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+        """Strictly on-demand personal SMB shares!
+        NEVER auto-creates 280 shares from AD/manual_users. Only publishes a personal root SMB share if:
+        (a) Admin explicitly provisioned it in `explicitPersonalShares`, OR
+        (b) The user's Cloud Drive folder on disk actually contains >= 1 real file, OR
+        (c) Legacy `autoPublishPersonalShares` was explicitly enabled in NAS config.
+        """
+        cfg = nas_doc.get("config") or {}
         names = set()
-        try:
-            cur_u = _cur_user().strip().lower()
-            if cur_u:
-                names.add(cur_u)
-        except Exception:
-            pass
-        for u in (nas_doc.get("smbUsers") or []):
-            if isinstance(u, dict) and u.get("username") and u.get("enabled", True) and u.get("personalDrive", True):
-                names.add(str(u["username"]).strip().lower())
-        for u in (manual_users if isinstance(manual_users, list) else []):
-            if isinstance(u, dict) and u.get("username") and u.get("enabled", True):
-                names.add(str(u["username"]).strip().lower())
-        for it in (docs_doc.get("items") or []):
-            if isinstance(it, dict) and it.get("owner"):
-                names.add(str(it["owner"]).strip().lower())
+        for raw in (nas_doc.get("explicitPersonalShares") or []):
+            u = str(raw or "").strip().lower()
+            if u:
+                names.add(u)
+        # Include ONLY existing disk folders that actually have >= 1 non-hidden file (ignore 0-file auto-created folders!)
         try:
             if docs_storage_root.is_dir():
                 for child in docs_storage_root.iterdir():
-                    if child.is_dir() and not child.name.startswith("."):
+                    if not child.is_dir() or child.name.startswith("."):
+                        continue
+                    _, fcnt = _dir_size_and_count(child)
+                    if fcnt > 0:
                         names.add(child.name.strip().lower())
         except Exception:
             pass
+        if bool(cfg.get("autoPublishPersonalShares", False)):
+            manual_users = get_state_doc(conn, "manual_users", [])
+            for u in (manual_users if isinstance(manual_users, list) else []):
+                if isinstance(u, dict) and u.get("username") and u.get("enabled", True):
+                    names.add(str(u["username"]).strip().lower())
         return sorted(n for n in names if re.match(r"^[a-z][a-z0-9._-]{1,31}$", n))
+
+    @app.post("/api/nas/cleanup-auto-shares")
+    @admin_only
+    def nas_cleanup_auto_shares():
+        """Clean up unwanted auto-created personal Cloud Drive folders & SMB shares cleanly (empty or all)."""
+        body = request.get_json(silent=True) or {}
+        mode = str(body.get("mode") or "all").strip().lower()
+        if mode not in ("empty", "all"):
+            mode = "empty"
+        removed_local = []
+        skipped_local = []
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            docs_doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            cfg = dict(doc.get("config") or {})
+            cfg["autoPublishPersonalShares"] = False
+            doc["config"] = cfg
+
+            if docs_storage_root.is_dir():
+                for child in list(docs_storage_root.iterdir()):
+                    if not child.is_dir() or child.name.startswith("."):
+                        continue
+                    _, fcnt = _dir_size_and_count(child)
+                    if mode == "empty" and fcnt > 0:
+                        skipped_local.append(child.name)
+                        continue
+                    try:
+                        shutil.rmtree(child, ignore_errors=False)
+                        removed_local.append(child.name)
+                    except Exception:
+                        skipped_local.append(child.name)
+
+            if mode == "all":
+                doc["explicitPersonalShares"] = []
+                # Clear stale Cloud Drive metadata rows whose files were wiped cleanly
+                if bool(body.get("clearDocsMetadata", True)):
+                    docs_doc["items"] = []
+                    save_state_doc(conn, "infra_docs", docs_doc)
+            else:
+                kept_exp = []
+                for u in (doc.get("explicitPersonalShares") or []):
+                    udir = docs_storage_root / _safe_slug(u, "user")
+                    _, uc = _dir_size_and_count(udir) if udir.exists() else (0, 0)
+                    if uc > 0:
+                        kept_exp.append(u)
+                doc["explicitPersonalShares"] = kept_exp
+
+            _add_nas_audit(doc, "cleanup_auto_shares", detail=f"Cleaned personal shares (mode={mode}, removed={len(removed_local)})")
+            save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+
+        smb_conf = render_full_smb_conf(doc, drive_users=drive_users)
+        host_res = {"ok": False, "mode": "local_only"}
+        try:
+            ipc = updater_ipc({
+                "action": "nas_cleanup_drive_shares",
+                "mode": mode,
+                "smbConf": smb_conf,
+                "shares": doc.get("shares") or [],
+                "driveUsers": drive_users,
+            }, timeout=60)
+            if isinstance(ipc, dict):
+                host_res = ipc
+        except Exception as exc:
+            host_res = {"ok": False, "error": str(exc)}
+
+        return jsonify(
+            ok=True,
+            mode=mode,
+            removedCount=len(removed_local),
+            removed=removed_local[:200],
+            skipped=skipped_local[:50],
+            remainingDriveShares=drive_users,
+            hostResult=host_res,
+            smbConfPreview=smb_conf,
+        )
+
+    @app.delete("/api/nas/drive-shares/<username>")
+    @admin_only
+    def nas_delete_drive_share(username):
+        """Remove a single personal Cloud Drive SMB share and folder cleanly."""
+        uname = re.sub(r"[^a-z0-9._-]", "", str(username or "").strip().lower())[:32]
+        if not uname:
+            return jsonify(error="Invalid username."), 400
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            doc["explicitPersonalShares"] = [u for u in (doc.get("explicitPersonalShares") or []) if str(u).strip().lower() != uname]
+            udir = docs_storage_root / _safe_slug(uname, "user")
+            if udir.is_dir():
+                shutil.rmtree(udir, ignore_errors=True)
+            _add_nas_audit(doc, "drive_share_deleted", share_name=uname, detail=f"Removed personal SMB share \\\\server\\{uname}")
+            save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+        smb_conf = render_full_smb_conf(doc, drive_users=drive_users)
+        host_res = {"ok": False}
+        try:
+            ipc = updater_ipc({
+                "action": "nas_cleanup_drive_shares",
+                "mode": "all",
+                "usernames": [uname],
+                "smbConf": smb_conf,
+                "shares": doc.get("shares") or [],
+                "driveUsers": drive_users,
+            }, timeout=45)
+            if isinstance(ipc, dict):
+                host_res = ipc
+        except Exception as exc:
+            host_res = {"ok": False, "error": str(exc)}
+        return jsonify(ok=True, deleted=uname, remainingDriveShares=drive_users, hostResult=host_res, smbConfPreview=smb_conf)
+
+    @app.post("/api/nas/hierarchy/provision")
+    @admin_only
+    def nas_provision_hierarchy():
+        """Strictly On-Demand Factory -> Department -> User Hierarchical File Server Provisioner!
+        - Level 1 (Factory Root Share, e.g. \\\\server\\ARG): Read & Traverse ONLY for users/departments belonging to this Factory (hidden from other factories via ABE).
+        - Level 2 (Selected Dept Folders, e.g. ARG/Accounts): Created ONLY for selected depts; visible ONLY to that dept (ABE hideFromUnauthorized=True); configurable Read/Traverse or Dept RW + optional Shared folder.
+        - Level 3 (Selected User Folders, e.g. ARG/Accounts/rahul): Created ONLY for explicitly chosen users; private RW+Recycle ONLY for that user (hidden even from colleagues in the same dept!).
+        Idempotent: re-running merges new departments/users cleanly without disturbing existing data.
+        """
+        body = request.get_json(silent=True) or {}
+        factory = str(body.get("factory") or "").strip()
+        if not factory or not re.match(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$", factory):
+            return jsonify(error="Valid Factory name is required (e.g. ARG, ARB)."), 400
+        share_name = str(body.get("shareName") or factory).strip()
+        if not re.match(r"^[A-Za-z0-9][A-Za-z0-9 ._-]{0,47}$", share_name):
+            share_name = _safe_slug(factory, "Factory").upper()
+        depts_in = body.get("departments") or []
+        if not isinstance(depts_in, list):
+            return jsonify(error="departments must be a list."), 400
+        factory_quota_gb = max(0.0, min(1000000.0, float(body.get("factoryQuotaGb") or 0)))
+
+        created_paths = []
+        policy_updates = []  # list of (rel_path, policy_obj)
+
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            cfg = doc.get("config") or {}
+            ad_joined = bool(cfg.get("adJoined") and cfg.get("adRealm"))
+            workgroup = str(cfg.get("workgroup") or "WORKGROUP").upper()
+            dir_cat = _collect_directory_catalog(conn, doc, [])
+
+            # Map dept -> known AD/workspace member usernames inside this factory so POSIX setfacl + Samba valid users always work!
+            ftree_depts = ((dir_cat.get("factoryTree") or {}).get(factory) or {}).get("departments") or {}
+            shares = list(doc.get("shares") or [])
+            existing = next((s for s in shares if str(s.get("name") or "").casefold() == share_name.casefold()), None)
+            sid = existing["id"] if existing else f"shr-{_safe_slug(share_name, 'factory').lower()}"
+            pool = str((existing or {}).get("zfsPool") or cfg.get("defaultPool") or "tank").strip() or "tank"
+            ds = str((existing or {}).get("dataset") or f"{pool}/{_safe_slug(share_name, 'factory').lower()}").strip()
+            path = str((existing or {}).get("path") or f"/{ds}").strip()
+
+            # Preserve any existing ACLs on this Factory share when adding new departments/users later
+            existing_acls = list((existing or {}).get("acls") or [])
+            root_acls_map = {}
+
+            def _put_root_acl(principal, ptype, level, members=None):
+                k = (str(ptype).lower(), str(principal).strip().casefold())
+                cur = root_acls_map.get(k)
+                mset = list(dict.fromkeys(list((cur or {}).get("memberUsers") or []) + list(members or [])))
+                entry = {"principal": str(principal).strip(), "principalType": ptype, "level": level}
+                if mset:
+                    entry["memberUsers"] = mset
+                root_acls_map[k] = entry
+
+            for ea in existing_acls:
+                if isinstance(ea, dict) and ea.get("principal"):
+                    _put_root_acl(ea["principal"], ea.get("principalType") or "ad_user", ea.get("level") or "read", ea.get("memberUsers"))
+            _put_root_acl("Domain Admins", "ad_group", "full")
+
+            # Ensure Factory share directory exists locally
+            share_rec = dict(existing or {
+                "id": sid,
+                "name": share_name,
+                "shareType": "factory",
+                "factory": factory,
+                "factoryRootReadOnly": True,
+                "department": "Factory Root (Read/Traverse)",
+                "ownerUser": "",
+                "zfsPool": pool,
+                "dataset": ds,
+                "path": path,
+                "quotaGb": factory_quota_gb,
+                "compression": "lz4",
+                "browseable": True,
+                "readOnly": False,
+                "accessBasedShareEnum": True,
+                "hideUnreadable": True,
+                "hideDotFiles": True,
+                "aclXattr": True,
+                "mapAclInherit": True,
+                "storeDosAttributes": True,
+                "recycleEnabled": True,
+                "recycleRepo": ".recycle/%U",
+                "recycleKeepTree": True,
+                "recycleVersions": True,
+                "recycleTouch": True,
+                "recycleMaxSize": 0,
+                "recycleExclude": "*.tmp *.temp ~$*",
+                "recycleRetentionDays": 30,
+                "shadowCopyEnabled": True,
+                "shadowFormat": "snap-%Y-%m-%d_%H-%M",
+                "shadowLocaltime": True,
+                "ransomwareShield": False,
+                "vetoFiles": "/System Volume Information/$RECYCLE.BIN/.recycle/Thumbs.db/.DS_Store/*.tmp/",
+                "deleteVetoFiles": True,
+                "auditEnabled": True,
+                "auditOperations": "connect disconnect mkdirat unlinkat renameat pwrite",
+                "enabled": True,
+                "createdAt": _now_iso(),
+            })
+            share_rec["shareType"] = "factory"
+            share_rec["factory"] = factory
+            share_rec["factoryRootReadOnly"] = True
+            share_rec["accessBasedShareEnum"] = True
+            share_rec["hideUnreadable"] = True
+            if factory_quota_gb > 0:
+                share_rec["quotaGb"] = factory_quota_gb
+
+            share_root_dir = _share_local_dir(share_rec)
+            fp_map = dict(doc.get("folderPolicies") or {})
+
+            # Provision ONLY the departments & users explicitly selected by the Admin!
+            for d_spec in depts_in:
+                if not isinstance(d_spec, dict):
+                    continue
+                dname = _safe_rel_path(str(d_spec.get("name") or "").strip()).split("/")[0]
+                if not dname:
+                    continue
+                dept_access = str(d_spec.get("deptAccess") or "read").strip().lower()
+                if dept_access not in ("read", "write_no_delete", "write_recycle", "full"):
+                    dept_access = "read"
+                dept_quota = max(0.0, min(1000000.0, float(d_spec.get("quotaGb") or 0)))
+                user_access = str(d_spec.get("userAccess") or "write_recycle").strip().lower()
+                if user_access not in ("read", "write_no_delete", "write_recycle", "full"):
+                    user_access = "write_recycle"
+                user_quota = max(0.0, min(1000000.0, float(d_spec.get("userQuotaGb") or 0)))
+                create_shared = bool(d_spec.get("createSharedFolder", False))
+                sel_users = []
+                for raw_u in (d_spec.get("users") or []):
+                    clean_u = str(raw_u or "").strip()
+                    if clean_u and clean_u not in sel_users:
+                        sel_users.append(clean_u)
+
+                # Gather all authorized member usernames for this department (selected users + directory users in this dept if includeAllDeptMembers)
+                dept_members = list(sel_users)
+                if d_spec.get("includeDeptMembers", True):
+                    for du in (ftree_depts.get(dname) or []):
+                        un = str(du.get("username") or "").strip()
+                        if un and un not in dept_members:
+                            dept_members.append(un)
+
+                # Grant Factory Root Read/Traverse access ONLY to this Factory's department + its members
+                _put_root_acl(dname, "department", "read", members=dept_members)
+                for un in sel_users:
+                    _put_root_acl(un, "ad_user" if ad_joined else "local_user", "read")
+
+                # Level 2: Create Department Folder (<Factory>/<Dept>) + Strict ABE Policy
+                dept_dir = _resolve_under(share_root_dir, dname)
+                dept_dir.mkdir(parents=True, exist_ok=True)
+                created_paths.append(f"{share_name}/{dname}")
+                dept_acls = [
+                    {"principal": "Domain Admins", "principalType": "ad_group", "level": "full"},
+                    {"principal": dname, "principalType": "department", "level": dept_access, "memberUsers": dept_members},
+                ]
+                for un in sel_users:
+                    dept_acls.append({"principal": un, "principalType": "ad_user" if ad_joined else "local_user", "level": dept_access})
+                dept_pol = {
+                    "shareId": sid,
+                    "relPath": dname,
+                    "inheritParent": False,
+                    "hideFromUnauthorized": True,
+                    "applyRecursive": False,
+                    "quotaGb": dept_quota,
+                    "acls": dept_acls,
+                    "notes": f"Factory {factory} → {dname} department folder (ABE hidden from other departments)",
+                    "updatedAt": _now_iso(),
+                    "updatedBy": _cur_user(),
+                }
+                fp_map[_folder_policy_key(sid, dname)] = dept_pol
+                policy_updates.append((dname, dept_pol))
+
+                # Optional Level 2.5: Department Team Shared folder (<Factory>/<Dept>/Shared)
+                if create_shared:
+                    sh_rel = f"{dname}/Shared"
+                    _resolve_under(share_root_dir, sh_rel).mkdir(parents=True, exist_ok=True)
+                    created_paths.append(f"{share_name}/{sh_rel}")
+                    sh_acls = [
+                        {"principal": "Domain Admins", "principalType": "ad_group", "level": "full"},
+                        {"principal": dname, "principalType": "department", "level": "write_recycle", "memberUsers": dept_members},
+                    ]
+                    sh_pol = {
+                        "shareId": sid,
+                        "relPath": sh_rel,
+                        "inheritParent": False,
+                        "hideFromUnauthorized": True,
+                        "applyRecursive": True,
+                        "quotaGb": 0,
+                        "acls": sh_acls,
+                        "notes": f"{dname} department team shared folder (RW)",
+                        "updatedAt": _now_iso(),
+                        "updatedBy": _cur_user(),
+                    }
+                    fp_map[_folder_policy_key(sid, sh_rel)] = sh_pol
+                    policy_updates.append((sh_rel, sh_pol))
+
+                # Level 3: Create Private User Folders ONLY for explicitly selected users (<Factory>/<Dept>/<user>)
+                for un in sel_users:
+                    safe_u = _safe_rel_path(un).replace("/", "_")
+                    if not safe_u:
+                        continue
+                    u_rel = f"{dname}/{safe_u}"
+                    _resolve_under(share_root_dir, u_rel).mkdir(parents=True, exist_ok=True)
+                    created_paths.append(f"{share_name}/{u_rel}")
+                    u_pol = {
+                        "shareId": sid,
+                        "relPath": u_rel,
+                        "inheritParent": False,
+                        "hideFromUnauthorized": True,
+                        "applyRecursive": True,
+                        "quotaGb": user_quota,
+                        "acls": [
+                            {"principal": "Domain Admins", "principalType": "ad_group", "level": "full"},
+                            {"principal": un, "principalType": "ad_user" if ad_joined else "local_user", "level": user_access},
+                        ],
+                        "notes": f"Private folder for {un} inside {factory}/{dname} (hidden from all other users)",
+                        "updatedAt": _now_iso(),
+                        "updatedBy": _cur_user(),
+                    }
+                    fp_map[_folder_policy_key(sid, u_rel)] = u_pol
+                    policy_updates.append((u_rel, u_pol))
+
+            share_rec["acls"] = list(root_acls_map.values())
+            share_rec["updatedAt"] = _now_iso()
+            if existing:
+                shares = [share_rec if s["id"] == sid else s for s in shares]
+            else:
+                shares.append(share_rec)
+            doc["shares"] = shares
+            doc["folderPolicies"] = fp_map
+            _add_nas_audit(
+                doc, "hierarchy_provisioned", share_name=share_name,
+                detail=f"Provisioned Factory '{factory}' hierarchy ({len(created_paths)} folder(s), strict ABE + POSIX ACLs)",
+            )
+            save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+
+        smb_conf = render_full_smb_conf(doc, drive_users=drive_users)
+        host_apply = {"ok": False, "mode": "saved_pending_host"}
+        host_acls = []
+        if bool(body.get("applyToHost", True)):
+            try:
+                host_apply = updater_ipc({
+                    "action": "nas_smb_apply",
+                    "smbConf": smb_conf,
+                    "shares": doc.get("shares") or [],
+                    "driveUsers": drive_users,
+                }, timeout=45)
+                # 1) Apply Factory Root POSIX ACL (Read & Traverse r-x ONLY for Factory users/depts, hidden from others!)
+                root_res = updater_ipc({
+                    "action": "nas_apply_folder_policy",
+                    "shareId": sid,
+                    "sharePath": share_rec.get("path") or "",
+                    "dataset": share_rec.get("dataset") or "",
+                    "relPath": "",
+                    "inheritParent": False,
+                    "hideFromUnauthorized": True,
+                    "applyRecursive": False,
+                    "quotaGb": factory_quota_gb,
+                    "workgroup": workgroup,
+                    "acls": share_rec["acls"],
+                }, timeout=25)
+                host_acls.append({"relPath": "/", "result": root_res})
+                # 2) Apply every provisioned Department, Shared, and User folder POSIX ACL + ABE
+                for rel_p, pol_obj in policy_updates:
+                    r_p = updater_ipc({
+                        "action": "nas_apply_folder_policy",
+                        "shareId": sid,
+                        "sharePath": share_rec.get("path") or "",
+                        "dataset": share_rec.get("dataset") or "",
+                        "relPath": rel_p,
+                        "inheritParent": False,
+                        "hideFromUnauthorized": True,
+                        "applyRecursive": bool(pol_obj.get("applyRecursive", False)),
+                        "quotaGb": float(pol_obj.get("quotaGb") or 0),
+                        "workgroup": workgroup,
+                        "acls": pol_obj.get("acls") or [],
+                    }, timeout=25)
+                    host_acls.append({"relPath": rel_p, "result": r_p})
+            except Exception as exc:
+                host_apply = {"ok": False, "error": str(exc)}
+
+        return jsonify(
+            ok=True,
+            share=share_rec,
+            createdPaths=created_paths,
+            policyCount=len(policy_updates),
+            hostApply=host_apply,
+            hostAcls=host_acls,
+            smbConfPreview=smb_conf,
+        ), 201
 
     @app.post("/api/nas/apply-host")
     @admin_only
@@ -4421,6 +4955,9 @@ def register_nas_office_routes(app, deps: dict):
         "nas_ad_join": nas_ad_join,
         "nas_upsert_share": nas_upsert_share,
         "nas_delete_share": nas_delete_share,
+        "nas_cleanup_auto_shares": nas_cleanup_auto_shares,
+        "nas_delete_drive_share": nas_delete_drive_share,
+        "nas_provision_hierarchy": nas_provision_hierarchy,
         "nas_apply_host": nas_apply_host,
         "nas_diagnose_host": nas_diagnose_host,
         "nas_list_smb_users": nas_list_smb_users,
