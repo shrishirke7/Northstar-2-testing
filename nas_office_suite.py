@@ -1122,14 +1122,12 @@ def register_nas_office_routes(app, deps: dict):
             if dp:
                 dept_set.add(dp)
             ws_users.append({"username": un, "name": str(u.get("name") or un), "department": dp, "source": "ad" if u.get("adDn") else "local"})
-        # Also include SQL auth users (like primary 'admin')
+        # Also include currently logged-in user (e.g. primary admin) without touching non-existent SQL tables
         try:
-            rows = conn.execute("SELECT username, name, role FROM users").fetchall()
-            for r in (rows or []):
-                un = str(r[0] or "").strip()
-                if un and un.casefold() not in ws_seen:
-                    ws_seen.add(un.casefold())
-                    ws_users.append({"username": un, "name": str(r[1] or un), "department": "IT", "source": "local"})
+            cur_u = _cur_user().strip()
+            if cur_u and cur_u.casefold() not in ws_seen:
+                ws_seen.add(cur_u.casefold())
+                ws_users.append({"username": cur_u, "name": _cur_display() or cur_u, "department": "IT", "source": "local"})
         except Exception:
             pass
 
@@ -1525,12 +1523,6 @@ def register_nas_office_routes(app, deps: dict):
             cur_u = _cur_user().strip().lower()
             if cur_u:
                 names.add(cur_u)
-        except Exception:
-            pass
-        try:
-            for r in (conn.execute("SELECT username FROM users").fetchall() or []):
-                if r and r[0]:
-                    names.add(str(r[0]).strip().lower())
         except Exception:
             pass
         for u in (nas_doc.get("smbUsers") or []):

@@ -1052,15 +1052,47 @@ _WAZUH_JOB = {"state": "idle", "step": "", "error": "", "startedAt": ""}
 
 
 def _write_wazuh_port_override(wz_dir):
-    """Map official wazuh.dashboard to port 8443:5601 so it never clashes with port 443 and matches Northstar's :8443 portal URL."""
-    override_yml = (
-        "# Managed by Northstar IT — maps official Wazuh Dashboard cleanly to HTTPS port 8443\n"
-        "services:\n"
-        "  wazuh.dashboard:\n"
-        "    ports: !override\n"
-        '      - "8443:5601"\n'
-    )
-    (wz_dir / "docker-compose.override.yml").write_text(override_yml, encoding="utf-8")
+    """Map official wazuh.dashboard to port 8443:5601 cleanly on ALL Docker Compose versions (zero !override YAML crash!)."""
+    dc_yml = wz_dir / "docker-compose.yml"
+    if dc_yml.is_file():
+        txt = dc_yml.read_text(encoding="utf-8", errors="ignore")
+        patched = re.sub(r'(["\']?)\b443:5601\b(["\']?)', r'\g<1>8443:5601\g<2>', txt)
+        if patched != txt:
+            dc_yml.write_text(patched, encoding="utf-8")
+    # Remove any legacy override file that used '!override' (unsupported on Docker Compose < 2.24)
+    ov_yml = wz_dir / "docker-compose.override.yml"
+    if ov_yml.is_file():
+        try:
+            ov_yml.unlink()
+        except Exception:
+            pass
+
+
+def _wazuh_probe_dashboard_port(port: int = 8443) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=1.2):
+            return True
+    except Exception:
+        return False
+
+
+def _wazuh_all_containers() -> list[dict]:
+    out = []
+    try:
+        raw = run_cmd(["docker", "ps", "-a", "--filter", "name=wazuh", "--format", "{{.Names}}|{{.Status}}|{{.Ports}}"], timeout=10)
+        for line in raw.splitlines():
+            parts = line.split("|")
+            if parts and parts[0].strip():
+                st = parts[1].strip() if len(parts) > 1 else ""
+                out.append({
+                    "name": parts[0].strip(),
+                    "status": st,
+                    "running": st.lower().startswith("up"),
+                    "ports": parts[2].strip() if len(parts) > 2 else "",
+                })
+    except Exception:
+        pass
+    return out
 
 
 def _wazuh_deploy_worker(wz_dir):
@@ -1138,24 +1170,42 @@ def _wazuh_manage(op, cfg):
     elif op == "restart" and wz_dir.is_dir():
         try:
             _write_wazuh_port_override(wz_dir)
-            run_cmd(["docker", "compose", "up", "-d", "--force-recreate", "wazuh.dashboard"], cwd=wz_dir, timeout=180)
-            run_cmd(["docker", "compose", "restart"], cwd=wz_dir, timeout=180)
+            subprocess.run(["sysctl", "-w", "vm.max_map_count=262144"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+            run_cmd(["docker", "compose", "up", "-d", "--force-recreate"], cwd=wz_dir, timeout=240)
+            for rule in ("1514/tcp", "1515/tcp", "55000/tcp", "8443/tcp"):
+                subprocess.run(["ufw", "allow", rule], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+            with _WAZUH_LOCK:
+                _WAZUH_JOB.update({"state": "running", "step": "Wazuh stack repaired & restarted on HTTPS :8443", "error": ""})
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
     c_list = _docker_container_running("wazuh")
+    all_c = _wazuh_all_containers()
+    dash_listening = _wazuh_probe_dashboard_port(8443)
+    dash_logs = ""
+    if wz_dir.is_dir() and not dash_listening and all_c:
+        try:
+            dash_logs = run_cmd(["docker", "compose", "logs", "--tail=12", "wazuh.dashboard"], cwd=wz_dir, timeout=12)[-900:]
+        except Exception:
+            dash_logs = ""
     with _WAZUH_LOCK:
         job_snap = dict(_WAZUH_JOB)
     return {
         "ok": True,
         "available": True,
-        "installed": wz_dir.is_dir() or bool(c_list),
+        "installed": wz_dir.is_dir() or bool(all_c),
         "running": len(c_list) > 0,
+        "dashboardListening": dash_listening,
         "installing": job_snap.get("state") == "installing",
         "job": job_snap,
         "containers": c_list,
+        "containersDetail": all_c,
+        "lastLogs": dash_logs,
         "dashboardPort": 8443,
         "lanIp": _detect_server_lan_ip(),
-        "message": job_snap.get("step") or ("Wazuh running on :8443" if c_list else "Wazuh standby"),
+        "message": (
+            "Wazuh Dashboard ready on HTTPS :8443" if dash_listening
+            else (job_snap.get("step") or ("Wazuh containers starting — waiting for HTTPS :8443…" if c_list else "Wazuh standby (click Deploy / Start Official Wazuh Docker)"))
+        ),
     }
 
 

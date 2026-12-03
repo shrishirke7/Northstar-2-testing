@@ -1974,6 +1974,7 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 <div class="panel settings-panel" id="moduleCustomizationPanel"><div class="panel-head"><div><div class="panel-title">🧩 Module Customization</div><div class="panel-sub">Turn modules on/off, drag rows (⠿) or use arrows to reorder sidebar navigation, and rename module titles — all in one compact place.</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="resetModuleLabelsBtn" onclick="resetUnifiedModuleCustomization()">↺ Reset Defaults</button><button type="button" class="btn primary" id="saveModuleLabelsBtn" onclick="saveUnifiedModuleCustomization()">💾 Save Changes</button></div></div><div id="moduleCustomizationList" class="module-customize-list" style="max-height:360px;overflow-y:auto;padding:2px 4px"></div></div>
 <div class="panel settings-panel" id="portalCustomizePanel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">🌐 Without-login Portal Customization (Public Tiles &amp; Visibility)</div><div class="panel-sub">Show/hide Visitor Pass, Material Gate &amp; page elements, display Complaint Desks as large tiles, and add or customize dynamic Big Tiles for /portal.</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn" id="portalCfgSyncDesksBtn">↻ Sync Desks</button><a class="btn" href="/portal" target="_blank" rel="noreferrer">Open Portal ↗</a><button type="button" class="btn primary" id="portalCfgSaveBtn">💾 Save &amp; Publish Portal</button></div></div><div id="portalCustomizeBody" style="padding:14px 18px"><div class="small" style="color:#64748b">Loading portal customization studio…</div></div></div>
 <div class="panel settings-panel"><div class="panel-head"><div><div class="panel-title">Asset categories &amp; sub-categories</div><div class="panel-sub">Drag categories using ⠿ to reorder across Overview, Asset inventory &amp; dropdowns. Enable/disable Overview tiles dynamically.</div></div><button class="btn primary" onclick="addAssetCategory()">＋ Add category</button></div><div id="settingsCategories" class="settings-list"></div></div>
+<div class="panel settings-panel" id="nsSshVisibilityPanel" style="margin-bottom:14px"><div class="panel-head"><div><div class="panel-title">&gt;_ SSH Button Visibility by Device Category (Dynamic — Current &amp; Future Categories)</div><div class="panel-sub">Choose exactly which device categories/subtypes display the <code>&gt;_ SSH</code> button in Asset Inventory, Data Center &amp; Surveillance lists. Any new category added in the future automatically appears here!</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn" onclick="window.nsSshVisibilityModule?.applyPreset('servers_net')">Servers &amp; Network Only</button><button type="button" class="btn" onclick="window.nsSshVisibilityModule?.applyPreset('default')">↺ Reset Defaults</button><button type="button" class="btn primary" id="btnSaveSshVis" onclick="window.nsSshVisibilityModule?.save()">💾 Save SSH Visibility</button></div></div><div id="nsSshVisibilityBody" style="padding:14px 18px"><div class="small" style="color:#64748b">Loading dynamic device categories…</div></div></div>
 <div class="settings-columns"><div class="panel settings-panel"><div class="panel-head"><div><div class="panel-title">Software defaults</div><div class="panel-sub">Configure license warning window and renewal reminders.</div></div></div><label class="field">License expiry warning (days — default 60 = 2 months)<input id="licenseWarningDays" type="number" min="0" max="365" value="60"></label><label class="check-row"><input id="licenseAlertsEnabled" type="checkbox" checked> Show license expiry alerts</label></div>
 <div class="panel settings-panel"><div class="panel-head"><div><div class="panel-title">Ticketing defaults</div><div class="panel-sub">Configure request categories and default priority.</div></div><button class="btn" onclick="addTicketCategory()">＋ Add category</button></div><div id="settingsTicketCategories" class="settings-list"></div><label class="field">Default priority<select id="defaultTicketPriority"><option>Normal</option><option>Low</option><option>High</option><option>Urgent</option></select></label></div></div>
 <div class="panel settings-panel" id="integrationsPanel"><div class="panel-head"><div><div class="panel-title">Integrations</div><div class="panel-sub">LAN discovery needs server-side configuration.</div></div></div><div class="alert-list"><div class="alert-item"><div class="alert-mark">⌁</div><div class="alert-text"><b>LAN / Wi-Fi discovery</b><br>Requires an authorized on-premise scanner agent.</div><button class="btn" onclick="showScannerSetup()">Setup details</button></div></div></div></section>
@@ -2893,7 +2894,7 @@ function spark(id,values,color){let el=document.getElementById(id);if(!el)return
 function renderSoftware(){const q=(document.getElementById('softwareSearch')?.value||'').toLowerCase(),type=document.getElementById('softwareTypeFilter')?.value||'',state=document.getElementById('softwareStatusFilter')?.value||'',rows=software.filter(s=>(!q||Object.values(s).join(' ').toLowerCase().includes(q))&&(!type||s.type===type)&&(!state||s.state===state));document.getElementById('softwareTable').innerHTML=rows.map(s=>`<tr><td><div class="asset-cell"><span class="software-icon">${s.icon}</span><div><div class="asset-name">${s.name}</div><div class="asset-id">License key · •••• •••• 8X2P</div></div></div></td><td>${s.vendor}</td><td>${s.cat}</td><td>${s.type}</td><td>${s.seats}</td><td>${s.expiry}</td><td><span class="status ${s.state==='Active'?'healthy':'warning'}">${s.state}</span></td></tr>`).join('')}
 function renderLifecycle(){const site=document.getElementById('globalSite')?.value||'All sites';const scoped=(site&&site!=='All sites')?assets.filter(a=>a.site===site):assets;let rows=scoped.slice(0,6);document.getElementById('lifecycleTable').innerHTML=rows.map(a=>{const ageTxt=ageLabel(a.purchaseDate),isOld=(ageYears(a.purchaseDate)??0)>=5;return '<tr><td><div class="asset-name">'+esc(a.name)+'</div><div class="asset-id">'+esc(a.tag)+'</div></td><td>'+esc(categoryLabel(a))+'</td><td>'+esc(a.site||'—')+'</td><td><span class="age-pill'+(isOld?' old':'')+'">'+esc(ageTxt)+'</span></td><td>'+esc(a.warranty||'Not recorded')+'</td><td>'+esc(a.lastMaintenance||'Not recorded')+'</td></tr>'}).join('')||'<tr><td colspan="6" class="empty-state">No assets recorded for this scope.</td></tr>'}function maintenanceCountForAsset(a){return maintenanceRecords.filter(r=>String(r.tag||r.assetTag||'').toLowerCase()===String(a.tag||'').toLowerCase()).length}function maintenanceRisk(n){return n===0?{label:'Healthy',score:0,cls:'healthy'}:n===1?{label:'Low',score:1,cls:'healthy'}:n===2?{label:'Medium',score:2,cls:'warning'}:{label:'High',score:3,cls:'open'}}function ageYears(date){if(!date)return null;let d=new Date(date+'T00:00:00');if(Number.isNaN(d.getTime())||d>new Date())return null;return Math.floor((Date.now()-d.getTime())/(365.2425*86400000))}function renderAssetAgeing(){let body=document.getElementById('assetAgeingTable');if(!body)return;let ys=[...new Set(assets.map(a=>String(a.purchaseDate||'').slice(0,4)).filter(y=>/^\d{4}$/.test(y)))].sort((a,b)=>b.localeCompare(a)),sel=document.getElementById('ageYear'),oldYear=sel.value;sel.innerHTML='<option value="">All years</option>'+ys.map(y=>'<option>'+y+'</option>').join('');if(ys.includes(oldYear))sel.value=oldYear;let counts={Healthy:0,Low:0,Medium:0,High:0};for(const a of assets)counts[maintenanceRisk(maintenanceCountForAsset(a)).label]++;for(const [k,id] of Object.entries({Healthy:'ageHealthyCount',Low:'ageLowCount',Medium:'ageMediumCount',High:'ageHighCount'}))document.getElementById(id).textContent=counts[k];let q=document.getElementById('ageSearch').value.toLowerCase(),yr=sel.value,from=document.getElementById('ageFrom').value,to=document.getElementById('ageTo').value,risk=document.getElementById('ageRisk').value,sort=document.getElementById('ageSort').value,site=document.getElementById('globalSite')?.value||'All sites';let rows=assets.map(a=>({...a,_count:maintenanceCountForAsset(a),_risk:maintenanceRisk(maintenanceCountForAsset(a))})).filter(a=>{let d=a.purchaseDate||'',hay=[a.name,a.tag,a.owner,a.site].join(' ').toLowerCase();return(!q||hay.includes(q))&&(!yr||d.startsWith(yr))&&(!from||d>=from)&&(!to||d<=to)&&(!risk||a._risk.label===risk)&&(site==='All sites'||a.site===site)});rows.sort((a,b)=>{let x=a.purchaseDate||'',y=b.purchaseDate||'';if(!x)return 1;if(!y)return -1;return sort==='newest'?y.localeCompare(x):x.localeCompare(y)});body.innerHTML=rows.map(a=>{let n=ageYears(a.purchaseDate),age=n===null?'Not recorded':n+' year'+(n===1?'':'s');return '<tr><td><b>'+esc(a.name||'Unnamed asset')+'</b><div class="asset-id">'+esc(a.tag||'')+' · '+esc(a.owner||'Unassigned')+'</div></td><td>'+esc(a.site||'—')+'</td><td>'+esc(a.purchaseDate||'Not recorded')+'</td><td><span class="age-pill'+(n!==null&&n>=5?' old':'')+'">'+age+'</span></td><td>'+a._count+'</td><td><span class="status '+a._risk.cls+'">'+a._risk.label+' · '+a._risk.score+'</span></td></tr>'}).join('')||'<tr><td colspan="6" class="empty-state">No assets match these filters.</td></tr>'}function exportAssetAgeing(){exportCsv('asset-ageing-risk',assets.map(a=>{let n=maintenanceCountForAsset(a),r=maintenanceRisk(n);return{name:a.name,tag:a.tag,site:a.site,purchaseDate:a.purchaseDate||'',ageYears:ageYears(a.purchaseDate)??'',maintenanceCount:n,risk:r.label,riskScore:r.score}}))}function resolve(r){let a=assets.find(x=>x.tag===(r.tag||r.assetTag));return{assetType:r.assetType||a?.type||"",assetName:r.assetName||a?.name||r.tag||r.assetTag||"",factory:r.factory||r.site||a?.site||"",department:r.department||r.dept||a?.dept||"",owner:r.owner||r.user||a?.owner||"Unassigned"}}function resolved(r){return resolve(r)}function renderMaintenance(){let sum=(tag)=>assets.find(x=>x.tag===tag);document.getElementById('maintenanceDue').innerHTML=assets.slice(0,7).map(x=>{const ageTxt=ageLabel(x.purchaseDate),isOld=(ageYears(x.purchaseDate)??0)>=5;return '<tr><td><b>'+esc(x.name)+'</b><div class="asset-id">'+esc(x.tag)+'</div></td><td>'+esc(x.site||'—')+'</td><td><span class="age-pill'+(isOld?' old':'')+'">'+esc(ageTxt)+'</span></td><td>'+esc(x.lastMaintenance||'Not recorded')+'</td><td>'+esc(x.nextDue||'Not scheduled')+'</td><td><span class="status '+(isOld?'warning':'healthy')+'">'+(isOld?'Refresh review':'Working')+'</span></td></tr>'}).join('');let q=(document.getElementById('maintSearch')?.value||'').toLowerCase();let rows=maintenanceRecords.filter(r=>Object.values(r).join(' ').toLowerCase().includes(q));window.filteredMaintenanceRows=rows.map(r=>({...r,...resolved(r),totalCost:Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)}));document.getElementById('maintenanceTable').innerHTML=rows.map(r=>{let x=sum(r.tag);return '<tr><td>'+r.date+'</td><td><b>'+esc(x?.name||r.tag)+'</b><div class="asset-id">'+esc(r.tag)+'</div></td><td><span class="status '+(r.type==='Repair'?'warning':'healthy')+'">'+esc(r.type)+'</span></td><td>'+esc(r.work)+'</td><td>'+esc(r.parts)+'</td><td>₹'+(Number(r.partCost||0)+Number(r.laborCost||r.laborActual||r.laborEstimate||0)+Number(r.otherCost||0)).toLocaleString('en-IN')+'</td><td>'+esc(r.technician)+'</td></tr>'}).join('')}const renderMaintenanceOriginal=renderMaintenance;renderMaintenance=function(){renderMaintenanceOriginal();renderAssetAgeing()};function openMaintenance(){if(document.body.classList.contains('viewer-mode')||!canAccessMod('maintenance',true))return showToast('Read & write access on Maintenance is required');if(!assets.length){showToast('Add an asset before logging maintenance');return}let sel=document.getElementById('maintAssetSelect');sel.innerHTML=assets.map(x=>'<option value="'+esc(x.tag)+'">'+esc(x.tag+' · '+x.name)+'</option>').join('');document.getElementById('maintenanceModal').classList.add('open')}function closeMaintenance(){document.getElementById('maintenanceModal').classList.remove('open')}
 document.getElementById('maintenanceModal').addEventListener('click',e=>{if(e.target.id==='maintenanceModal')closeMaintenance()});document.getElementById('maintenanceForm').addEventListener('submit',e=>{e.preventDefault();if(document.body.classList.contains('viewer-mode')||!canAccessMod('maintenance',true))return showToast('Read & write access on Maintenance is required');let d=Object.fromEntries(new FormData(e.target)),x=assets.find(a=>a.tag===d.assetTag);maintenanceRecords.unshift({...d,partCost:Number(d.partCost||0),laborCost:Number(d.laborCost||0)});if(x){x.lastMaintenance=d.date;x.nextDue=d.nextDue||'Not scheduled'}document.getElementById('serviceTotal').textContent=Number(document.getElementById('serviceTotal').textContent)+1;renderMaintenance();renderAssets();renderLifecycle();e.target.reset();saveAdminData();closeMaintenance();showToast('Service record saved to asset history')});
-function go(key){const __sbEl=document.querySelector('.sidebar');const __sbSavedTop=__sbEl?__sbEl.scrollTop:0;let module=permissionViewMap[key];if(serverMode&&!serverAdmin&&module&&effectiveModuleGrant(serverProfile,module)==='none'){showToast('You do not have access to this module.');return}if(serverMode&&!serverAdmin&&!module&&!['settings','messages'].includes(key)){showToast('Administrator access is required.');return}document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));let el=document.getElementById('view-'+key);if(!el)return;el.classList.add('active');document.querySelectorAll('.sidebar .nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===key));let names={dashboard:'Overview',assets:'Asset inventory',ageing:'Asset ageing & risk',users:'Users',departments:'Departments',factories:'Factories',software:'Software & licenses',firmware:'Backups & Firmware',credentials:'Credentials Vault',monitoring:'Network monitoring',snmp:'SNMP bandwidth monitoring',notifications:'Notifications',reports:'Reports',datacenter:'Data Center',surveillance:'Surveillance',settings:'Settings',messages:'Helpdesk Messages',tasks:"Task's",ad:'Active Directory',printers:'Printers & Print Servers',pxe:'PXE Boot Server',remotedesk:'Remote Desk (LAN)',endpoint:'Endpoint Security (Wazuh)',kvm:'QEMU-KVM Virtualization',ssh:'Cross-Platform SSH Console',cluster:'HA Cluster & Auto-Updates',nas:'NAS & File Server',migration:'Server & Data Migration',docs:'Cloud Drive & Office',maintenance:'Maintenance & repairs',tickets:window.getScopedTicketsLabel?.('nav')||'IT help desk',ticketing:window.getScopedTicketsLabel?.('backendCrumb')||'Ticketing backend',backups:'Backup & restore',parts:'Parts inventory',valuation:'Valuation',billing:'Billing / Invoices'};document.getElementById('crumb').textContent=window.getModuleDisplayName?window.getModuleDisplayName(key,names[key]||key):(names[key]||key);window.syncDeskScopedLabels?.();window.applyModuleCustomLabels?.();if(key==='dashboard'){renderDashboard();if(serverMode)refreshIpStatusData()}if(key==='datacenter')renderDatacenter();if(key==='surveillance'){renderSurveillance();window.nsFlappingModule?.load?.({view:'surveillance'});}if(key==='monitoring'){window.nsFlappingModule?.load?.({view:'monitoring'});}if(key==='factories')window.renderFactoryRows?.();if(key==='departments')window.renderDepts?.();if(key==='snmp')window.loadSnmpModule?.();if(key==='settings')window.loadSoftwareUpdateStatus?.();if(key==='tasks')window.nsTasksModule?.load?.();if(key==='ad')window.nsAdModule?.load?.();if(key==='printers')window.nsPrintersModule?.load?.();if(['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(key))window.nsInfraSuite?.openModule?.(key);if(key==='nas')window.nsNasDocsModule?.loadNas?.();if(key==='migration')window.nsMigrationModule?.load?.();if(key==='docs')window.nsNasDocsModule?.loadDocs?.();if(key==='settings')window.nsInfraSuite?.mountSettingsClusterCard?.();if(key==='software')window.renderSoftware?.();applyReadOnlyControls();window.enhanceAllModuleTiles?.();window.scrollTo(0,0);if(__sbEl&&!__sbEl.dataset.nsUserWheel){__sbEl.scrollTop=__sbSavedTop;requestAnimationFrame(()=>{try{if(!__sbEl.dataset.nsUserWheel)__sbEl.scrollTop=__sbSavedTop;}catch(_){}});}}
+function go(key){const __sbEl=document.querySelector('.sidebar');const __sbSavedTop=__sbEl?__sbEl.scrollTop:0;let module=permissionViewMap[key];if(serverMode&&!serverAdmin&&module&&effectiveModuleGrant(serverProfile,module)==='none'){showToast('You do not have access to this module.');return}if(serverMode&&!serverAdmin&&!module&&!['settings','messages'].includes(key)){showToast('Administrator access is required.');return}document.querySelectorAll('.view').forEach(v=>v.classList.remove('active'));let el=document.getElementById('view-'+key);if(!el)return;el.classList.add('active');document.querySelectorAll('.sidebar .nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===key));let names={dashboard:'Overview',assets:'Asset inventory',ageing:'Asset ageing & risk',users:'Users',departments:'Departments',factories:'Factories',software:'Software & licenses',firmware:'Backups & Firmware',credentials:'Credentials Vault',monitoring:'Network monitoring',snmp:'SNMP bandwidth monitoring',notifications:'Notifications',reports:'Reports',datacenter:'Data Center',surveillance:'Surveillance',settings:'Settings',messages:'Helpdesk Messages',tasks:"Task's",ad:'Active Directory',printers:'Printers & Print Servers',pxe:'PXE Boot Server',remotedesk:'Remote Desk (LAN)',endpoint:'Endpoint Security (Wazuh)',kvm:'QEMU-KVM Virtualization',ssh:'Cross-Platform SSH Console',cluster:'HA Cluster & Auto-Updates',nas:'NAS & File Server',migration:'Server & Data Migration',docs:'Cloud Drive & Office',maintenance:'Maintenance & repairs',tickets:window.getScopedTicketsLabel?.('nav')||'IT help desk',ticketing:window.getScopedTicketsLabel?.('backendCrumb')||'Ticketing backend',backups:'Backup & restore',parts:'Parts inventory',valuation:'Valuation',billing:'Billing / Invoices'};document.getElementById('crumb').textContent=window.getModuleDisplayName?window.getModuleDisplayName(key,names[key]||key):(names[key]||key);window.syncDeskScopedLabels?.();window.applyModuleCustomLabels?.();if(key==='dashboard'){renderDashboard();if(serverMode)refreshIpStatusData()}if(key==='datacenter')renderDatacenter();if(key==='surveillance'){renderSurveillance();window.nsFlappingModule?.load?.({view:'surveillance'});}if(key==='monitoring'){window.nsFlappingModule?.load?.({view:'monitoring'});}if(key==='factories')window.renderFactoryRows?.();if(key==='departments')window.renderDepts?.();if(key==='snmp')window.loadSnmpModule?.();if(key==='settings')window.loadSoftwareUpdateStatus?.();if(key==='tasks')window.nsTasksModule?.load?.();if(key==='ad')window.nsAdModule?.load?.();if(key==='printers')window.nsPrintersModule?.load?.();if(['pxe','remotedesk','endpoint','kvm','ssh','cluster'].includes(key))window.nsInfraSuite?.openModule?.(key);if(key==='nas')window.nsNasDocsModule?.loadNas?.();if(key==='migration')window.nsMigrationModule?.load?.();if(key==='docs')window.nsNasDocsModule?.loadDocs?.();if(key==='settings'){window.nsInfraSuite?.mountSettingsClusterCard?.();window.nsSshVisibilityModule?.load?.();}if(key==='software')window.renderSoftware?.();applyReadOnlyControls();window.enhanceAllModuleTiles?.();window.scrollTo(0,0);if(__sbEl&&!__sbEl.dataset.nsUserWheel){__sbEl.scrollTop=__sbSavedTop;requestAnimationFrame(()=>{try{if(!__sbEl.dataset.nsUserWheel)__sbEl.scrollTop=__sbSavedTop;}catch(_){}});}}
 document.querySelector('.sidebar').addEventListener('click',e=>{const sb=e.currentTarget;const st=sb?sb.scrollTop:0;let b=e.target.closest('button[data-view]');if(b){go(b.dataset.view);if(sb&&!sb.dataset.nsUserWheel){sb.scrollTop=st;requestAnimationFrame(()=>{try{if(!sb.dataset.nsUserWheel)sb.scrollTop=st;}catch(_){}})}}});document.querySelector('.sidebar')?.addEventListener('wheel',e=>{e.currentTarget.dataset.nsUserWheel='1';clearTimeout(e.currentTarget._nsWt);e.currentTarget._nsWt=setTimeout(()=>{delete e.currentTarget.dataset.nsUserWheel;},250);},{passive:true});document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>go(b.dataset.go)));document.getElementById('globalSite').addEventListener('change',e=>{document.querySelectorAll('.site-chip').forEach(c=>c.classList.toggle('selected',c.dataset.site===e.target.value));renderAssets();renderDashboard();renderLifecycle()});document.getElementById('siteChips').addEventListener('click',e=>{let c=e.target.closest('.site-chip');if(c){document.querySelectorAll('.site-chip').forEach(x=>x.classList.toggle('selected',x===c));document.getElementById('globalSite').value=c.dataset.site;renderAssets();renderDashboard();renderLifecycle()}});const renderAssetsDebounced=nsDebounce(renderAssets,110);const renderUsersDebounced=nsDebounce(renderUsers,110);document.getElementById('assetSearch')?.addEventListener('input',renderAssetsDebounced);['typeFilter','deptFilter','assetSubdeptFilter','assetUserFilter','statusFilter','networkSubtypeFilter','assetFactoryFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderAssets));document.getElementById('userSearch')?.addEventListener('input',renderUsersDebounced);['userDeptFilter','userSiteFilter','userEmploymentFilter'].forEach(id=>document.getElementById(id)?.addEventListener('change',renderUsers));document.getElementById('softwareSearch').addEventListener('input',nsDebounce(renderSoftware,110));document.getElementById('softwareTypeFilter').addEventListener('change',renderSoftware);document.getElementById('softwareStatusFilter').addEventListener('change',renderSoftware);document.getElementById('globalSearch').addEventListener('input',nsDebounce(e=>{let q=e.target.value.trim();if(!q)return;let foundUser=users.some(u=>Object.values(u).join(' ').toLowerCase().includes(q.toLowerCase()));if(foundUser){go('users');document.getElementById('userSearch').value=q;renderUsers()}else{go('assets');document.getElementById('assetSearch').value=q;renderAssets()}},140));document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();document.getElementById('globalSearch').focus()}if(e.key==='Escape')closeModal()});function openModal(){const typeSelect=document.querySelector('#assetForm select[name="type"]');if(typeSelect&&![...typeSelect.options].some(o=>o.value==='Surveillance'||o.textContent.trim()==='Surveillance'))typeSelect.add(new Option('Surveillance','Surveillance'));document.getElementById('assetModal').classList.add('open')}function closeModal(){document.getElementById('assetModal').classList.remove('open');try{window.getSelection?.()?.removeAllRanges?.()}catch(_){}}document.getElementById('assetModal').addEventListener('click',e=>{if(e.target.id==='assetModal')closeModal()});document.getElementById('assetForm').addEventListener('submit',async e=>{e.preventDefault();if(assetEditIndex>=0)return;const subBtn=e.target.querySelector('.modal-foot .btn.primary'),origTxt=subBtn?subBtn.textContent:'Add to inventory';if(subBtn){subBtn.disabled=true;subBtn.textContent='Saving asset…'}try{let d=Object.fromEntries(new FormData(e.target));const createdAsset={name:d.name,tag:d.tag,type:d.type,specs:d.specs||'—',owner:d.owner||'Unassigned',dept:d.dept,subdept:d.subdept||'',site:d.site,status:'Not checked',ipStatus:'Not checked',seen:'Not checked',serial:d.serial||'Not recorded',ipAddress:d.ipAddress||'',macAddress:d.macAddress||'',managementUrl:d.managementUrl||'',remoteApp:d.remoteApp||'',remoteId:d.remoteId||'',remotePassword:d.remotePassword||'',networkInterfaces:readAssetNetworkInterfaces(),subtype:d.subtype||'',manufacturer:d.manufacturer||'',model:d.model||'',osType:d.osType||'',osVersion:d.osVersion||'',storageCapacity:d.storageCapacity||'',storageUnit:d.storageUnit||'GB',assetValue:Number(d.assetValue||0),purchaseDate:d.purchaseDate||new Date().toISOString().slice(0,10),warranty:d.warranty||'',lastMaintenance:'Not recorded',photos:[],linkedInvoiceIds:[]};assets.unshift(createdAsset);window.syncFromAssetRecordToIpMappings?.(createdAsset,null);await saveAdminData();const mediaRes=await window.finalizeAssetMediaAndInvoices?.(createdAsset,false);if(mediaRes&&(mediaRes.savedMedia||mediaRes.linkedInvoices)){await saveAdminData()}renderLifecycle();document.getElementById('totalAssets').textContent=assets.length;renderAssets();window.renderCategorySettings?.();window.renderDatacenter?.();window.renderSurveillance?.();renderIpMappings();renderRecent();renderDashboard();e.target.reset();closeModal();showToast('Asset added to your inventory')}catch(err){showToast('Could not save asset: '+(err?.message||err))}finally{if(subBtn){subBtn.disabled=false;subBtn.textContent=origTxt}}});let toastTimer;function showToast(msg){let t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>t.classList.remove('show'),2700)}function filterAssetType(type,subtype='',status=''){go('assets');const tf=document.getElementById('typeFilter');if(tf){const tMatch=type?[...tf.options].find(o=>o.value.toLowerCase()===String(type).toLowerCase()):null;tf.value=tMatch?tMatch.value:(type||'');tf.dispatchEvent(new Event('change'));}const sf=document.getElementById('networkSubtypeFilter');if(sf){const sMatch=subtype?[...sf.options].find(o=>o.value.toLowerCase()===String(subtype).toLowerCase()):null;sf.value=sMatch?sMatch.value:(subtype||'');}const stf=document.getElementById('statusFilter');if(stf)stf.value=status||'';renderAssets()}window.filterAssetType=filterAssetType;async function apiFetch(url,options={}){let headers={"X-Requested-With":"NorthstarIT",...(options.headers||{})};let res;try{res=await fetch(url,{credentials:'same-origin',...options,headers})}catch(e){throw new Error('Cannot reach the Northstar API. Open the app through the Ubuntu server URL and check that its app container is running.')}let data=await res.json().catch(()=>({}));const srvClk=Date.parse(data?.serverNow||res.headers?.get?.('Date')||'');if(Number.isFinite(srvClk))window.__nsServerClockDeltaMs=srvClk-Date.now();if(!res.ok){if(res.status===401&&serverMode&&(data.error==='sign_in_required'||data.error==='session_expired_sign_in_again')){const rngVal=document.getElementById('networkRangesInput')?.value;if(rngVal)try{localStorage.setItem('northstar-network-ranges-draft',rngVal)}catch(_){}clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');const ag=document.getElementById('authGate');if(ag)ag.style.display='flex';const errEl=document.getElementById('loginError');if(errEl)errEl.textContent='Your session expired. Sign in again to continue (unsaved range drafts are preserved).';throw new Error('Session expired — please sign in again')}throw new Error(data.error||('Request failed ('+res.status+')'))}return data}async function saveAdminData(onlyKeys=null){persistLocal();if(!serverMode)return;const all={assets,ip_mappings:ipMappings,software,departments:depts,maintenance:maintenanceRecords,parts_catalog:partsCatalog,parts_inventory:partsInventory,parts_stock_entries:partsStockEntries,parts_assignments:partsAssignments,vendors:window.invoiceVendors||[]};const keyOwner={assets:'assets',ip_mappings:'assets',software:'software',departments:'departments',maintenance:'maintenance',parts_catalog:'parts',parts_inventory:'parts',parts_stock_entries:'parts',parts_assignments:'parts',vendors:'billing'};let body={};for(const [k,v] of Object.entries(all)){if(Array.isArray(onlyKeys)&&!onlyKeys.includes(k))continue;if(k==='ip_mappings'){if(!serverAdmin&&!(effectiveModuleGrant(serverProfile,'assets')==='write'||effectiveModuleGrant(serverProfile,'tickets')==='write'))continue;}else if(!serverAdmin&&effectiveModuleGrant(serverProfile,keyOwner[k])!=='write')continue;body[k]=v}if(!Object.keys(body).length)return;try{await apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})}catch(e){showToast('Could not save server data: '+e.message)}}async function refreshServerTickets(){if(window.__nsTicketsFetching)return window.__nsTicketsFetching;window.__nsTicketsFetching=(async()=>{try{let r=await apiFetch('/api/tickets');tickets=r.tickets;if(Array.isArray(tickets))tickets.forEach(t=>window.nsSoundEngine?.markTicketSeen?.(t.id));renderTickets();renderTicketingBackend()}finally{window.__nsTicketsFetching=null}})();return window.__nsTicketsFetching}async function serverSubmitTicket(form){let d=new FormData(form),kind=document.querySelector('input[name="requestKind"]:checked').value,sub=document.querySelector('input[name="ticketSub"]:checked')?.value||'Other';let body=new FormData();body.append('complaintDesk',window.getActiveComplaintDeskId?.()||'it');body.append('kind',kind);body.append('primary',kind==='Material request'?'Material request':document.querySelector('input[name="primaryCategory"]:checked').value);body.append('sub',sub);body.append('description',d.get('description'));body.append('material',d.get('material')||'');for(const file of document.getElementById('ticketFiles').files)body.append('files',file);try{let r=await apiFetch('/api/tickets',{method:'POST',body});window.nsSoundEngine?.markTicketSeen?.(r.id);await refreshServerTickets();window.broadcastLiveTicketSync?.('ticket-created',{id:r.id,kind,complaintDesk:r.complaintDesk});form.reset();document.getElementById('ticketFiles').value='';document.getElementById('ticketFileNames').textContent='';renderTicketSubcats();window.refreshUserTicketNotifications?.();showToast(r.availabilityNotice?('Ticket '+r.id+' submitted · '+r.availabilityNotice):('Ticket '+r.id+' submitted successfully'))}catch(err){showToast(err.message)}}async function hydrateServer(){try{let res=await fetch('/api/profile',{credentials:'same-origin',cache:'no-store'});if(res.status===401){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';return}if(!res.ok)return;let profile=await res.json();serverMode=true;serverAdmin=profile.isAdmin;serverProfile=profile.profile;updateProfileUI(profile.profile,profile.isAdmin);let manageTickets=profile.isAdmin||profile.profile.role==='IT Ticketing'||effectiveModuleGrant(profile.profile,'tickets')==='write',ticketingButton=document.getElementById('ticketingBackendButton');if(ticketingButton)ticketingButton.style.display=manageTickets?'':'none';document.body.classList.add('ns-authenticated');document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.getElementById('localRestoreFile')?.closest('details')?.style.setProperty('display','none');setTicketProfile(profile.profile);let label=document.querySelector('.profile-name');if(label)label.textContent=profile.profile.name;let role=document.querySelector('.profile-role');if(role)role.textContent=profile.isAdmin?'IT administrator':(profile.profile.role||'Employee');applyModuleAccess(serverProfile);let [data] = await Promise.all([apiFetch('/api/data',{cache:'no-store'}), refreshServerTickets().catch(()=>{})]);if(data.settings||data.factories_config){const merged={...workspaceSettings(),...(data.factories_config||{}),...(data.settings||{})};localStorage.setItem('northstar-settings',JSON.stringify(merged));if(merged.factories)localStorage.setItem('northstar-factories',JSON.stringify(merged.factories));applyCompanyName();if(merged.loginBranding&&typeof setLoginBranding==='function')setLoginBranding(merged.loginBranding);window.initializeLoginBranding?.()}updateProfileUI(profile.profile,profile.isAdmin);assets.splice(0,assets.length,...(data.assets||[]));if(Array.isArray(data.ip_mappings)){ipMappings.splice(0,ipMappings.length,...data.ip_mappings);persistMappings();}users.splice(0,users.length,...(data.users||[]));software.splice(0,software.length,...(data.software||[]));depts.splice(0,depts.length,...(data.departments||[]));maintenanceRecords.splice(0,maintenanceRecords.length,...(data.maintenance||[]));partsCatalog.splice(0,partsCatalog.length,...(data.parts_catalog||[]));partsInventory.splice(0,partsInventory.length,...(data.parts_inventory||[]));partsStockEntries.splice(0,partsStockEntries.length,...(data.parts_stock_entries||[]));partsAssignments.splice(0,partsAssignments.length,...(data.parts_assignments||[]));window.invoiceVendors=Array.isArray(data.vendors)?data.vendors:[];if(manageTickets&&!canAccessMod('parts')){apiFetch('/api/tickets/parts-options',{cache:'no-store'}).then(tp=>{if(Array.isArray(tp.parts_inventory))partsInventory.splice(0,partsInventory.length,...tp.parts_inventory);if(Array.isArray(tp.parts_catalog))partsCatalog.splice(0,partsCatalog.length,...tp.parts_catalog)}).catch(()=>{})}window.initLiveBrowserAlerts?.();if(!window.northstarTicketPoll)window.northstarTicketPoll=setInterval(()=>{if(!document.hidden&&serverMode&&(document.getElementById('view-tickets').classList.contains('active')||document.getElementById('view-ticketing').classList.contains('active')))refreshServerTickets().catch(()=>{})},30000);if(serverMode&&!window.northstarIpStatusPoll)window.northstarIpStatusPoll=setInterval(()=>{if(!document.hidden&&serverMode&&['dashboard','assets','users','monitoring','datacenter','surveillance'].some(v=>document.getElementById('view-'+v)?.classList.contains('active')))refreshIpStatusData()},30000);window.reconcileAssetsAndIpMappings?.({persist:false});document.getElementById('totalAssets').textContent=assets.length;document.getElementById('assetCount').textContent=assets.length+' total';renderDashboard();renderRecent();renderLifecycle();applyModuleAccess(serverProfile);window.enhanceAllModuleTiles?.();const __bgRenderStages=[()=>{renderAssets();renderIpMappings();},()=>{renderUsers();renderDepts();renderSoftware();renderSettings();},()=>{renderMonitoring();renderReports();renderMaintenance();renderParts();window.renderFactoryRows?.();window.renderTickets?.();window.renderTicketingBackend?.();window.enhanceAllModuleTiles?.();}];__bgRenderStages.forEach((fn,idx)=>{setTimeout(()=>{try{fn();}catch(_){}}, 25 + idx * 35);});if(!serverAdmin)document.querySelector('#view-tickets .head-actions .btn')?.setAttribute('style','display:none');const tMapBtn=document.getElementById('ticketsMappedAssetsBtn');if(tMapBtn)tMapBtn.style.display=(serverAdmin||manageTickets||canAccessMod('assets'))?'':'none';if(!serverAdmin)document.getElementById('hdAutoIdHelpPanel')?.setAttribute('style','display:none');if(serverAdmin)setTimeout(()=>loadBackups(),180);}catch(e){document.body.classList.remove('ns-authenticated');document.getElementById('authGate').style.display='flex';document.getElementById('appShell').style.display='none';document.getElementById('loginError').textContent=location.protocol==='file:'?'':'Inventory server is unavailable. Contact your administrator.';if(location.protocol==='file:')document.querySelector('.login-security').innerHTML='<span>ⓘ</span> Local preview only · sign in on the installed server to use accounts.'}}function lockTicketRows(){document.querySelectorAll('#ticketTable [data-ticket]').forEach(el=>{let value=el.value,cell=el.closest('td');if(cell&&!cell.dataset.locked){cell.dataset.locked='1';el.replaceWith(document.createTextNode(value||'—'))}})}function updateProfileUI(profile={},isAdmin=false){let name=profile.name||profile.username||'Account',picture=profile.profile_picture||'';let deskRole=profile.role||'User';if(!isAdmin&&typeof window.getVisibleComplaintDesks==='function'&&typeof window.getAllowedComplaintDesks==='function'){const al=window.getAllowedComplaintDesks();if(Array.isArray(al)&&al.length>0){const vd=window.getVisibleComplaintDesks();if(vd.length===1)deskRole=vd[0].name+' · '+(profile.role||'User');else if(vd.length>1&&vd.length<(window.getComplaintDesks?.()||[]).length)deskRole=vd.map(d=>d.name).join(', ')}}else if(!isAdmin&&(profile.dept||profile.department)&&deskRole==='User'){deskRole=(profile.dept||profile.department)+' · User'}let role=isAdmin?'Administrator':deskRole;for(const id of ['topProfileName','menuProfileName']){let e=document.getElementById(id);if(e)e.textContent=name}let r=document.getElementById('menuProfileRole');if(r)r.textContent=role;let avatar=document.getElementById('topAvatar');if(avatar){avatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="">':esc(initials(name)||'U')}let sbAvatar=document.querySelector('.sidebar-account .avatar');if(sbAvatar){sbAvatar.innerHTML=picture?'<img src="'+esc(picture)+'?v='+Date.now()+'" alt="" style="width:100%;height:100%;object-fit:cover;border-radius:inherit">':esc(initials(name)||'U')}let sbName=document.querySelector('.sidebar-account .profile-name');if(sbName)sbName.textContent=name;let sbRole=document.querySelector('.sidebar-account .profile-role');if(sbRole)sbRole.textContent=role}function toggleProfileMenu(){let menu=document.getElementById('profileMenu'),button=document.getElementById('profileMenuButton'),open=menu.hidden;menu.hidden=!open;button.setAttribute('aria-expanded',String(open))}function openPasswordSettings(){document.getElementById('profileMenu').hidden=true;if(!serverMode||serverAdmin||effectiveModuleGrant(serverProfile,'users')!=='none'){go('users');setTimeout(()=>{let form=document.getElementById('changePasswordForm');form?.scrollIntoView({behavior:'smooth',block:'center'});form?.querySelector('[name=current_password]')?.focus()},80);return}window.openSelfSecurityModal?.()}document.addEventListener('click',e=>{let wrap=document.querySelector('.profile-menu-wrap');if(wrap&&!wrap.contains(e.target)){document.getElementById('profileMenu').hidden=true;document.getElementById('profileMenuButton')?.setAttribute('aria-expanded','false')}});document.getElementById('profilePictureInput')?.addEventListener('change',async e=>{let file=e.target.files?.[0];if(!file)return;e.target.value='';if(!serverMode)return showToast('Profile pictures are saved on the installed server.');let body=new FormData();body.append('picture',file);try{let result=await apiFetch('/api/account/profile-picture',{method:'POST',body});serverProfile={...serverProfile,profile_picture:result.profile_picture};updateProfileUI(serverProfile,serverAdmin);showToast('Profile picture updated')}catch(err){showToast('Could not update profile picture: '+err.message)}});async function signOut(){clearInterval(window.northstarTicketPoll);clearInterval(window.northstarIpStatusPoll);try{await apiFetch('/api/logout',{method:'POST'})}catch(e){}serverAdmin=false;serverProfile=null;assets.length=0;users.length=0;software.length=0;depts.length=0;maintenanceRecords.length=0;partsInventory.length=0;partsAssignments.length=0;try{if(location.protocol!=='file:')localStorage.removeItem('northstar-local-data')}catch(e){}location.replace('/')}async function signOutAllDevices(){if(!serverMode)return showToast('Available on the installed Ubuntu server.');if(!confirm('Sign out your account from all open browsers and devices?'))return;try{await apiFetch('/api/account/logout-all',{method:'POST'})}catch(e){}await signOut()}window.addEventListener('pageshow',e=>{if((e.persisted||performance.getEntriesByType?.('navigation')?.[0]?.type==='back_forward')&&location.protocol!=='file:')hydrateServer()});async function loadBackups(){if(!serverMode||!serverAdmin)return;try{let r=await apiFetch('/api/backups'),tbody=document.getElementById('backupTable');tbody.innerHTML=r.backups.length?r.backups.map(b=>'<tr><td><b>'+esc(b.name)+'</b></td><td>'+new Date(b.created).toLocaleString()+'</td><td>'+(b.size/1048576).toFixed(2)+' MB</td><td>Database · ticket attachments · SHA-256 manifest</td><td><a class="link-btn" href="/api/backups/'+encodeURIComponent(b.name)+'">Download</a></td></tr>').join(''):'<tr><td colspan="5" class="empty-state">No backups yet. Scheduled backups will appear here.</td></tr>';if(r.backups[0])document.getElementById('lastBackupAt').textContent=new Date(r.backups[0].created).toLocaleDateString()}catch(e){document.getElementById('backupScheduleState').textContent=e.message}}async function createManualBackup(){if(!serverMode){let payload={format:'northstar-local-backup-v1',created:new Date().toISOString(),assets,users,software,depts,maintenanceRecords,partsCatalog,partsInventory,partsStockEntries,partsAssignments,tickets,settings:workspaceSettings(),factories:JSON.parse(localStorage.getItem('northstar-factories')||'[]'),ipMappings};let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));a.download='northstar-backup-'+new Date().toISOString().slice(0,10)+'.json';a.click();URL.revokeObjectURL(a.href);showToast('Local backup downloaded');return}let btn=document.getElementById('manualBackupBtn');btn.disabled=true;btn.textContent='Creating backup…';try{let r=await apiFetch('/api/backups',{method:'POST'});showToast('Backup created: '+r.name);await loadBackups()}catch(e){showToast('Backup failed: '+e.message)}finally{btn.disabled=false;btn.innerHTML='＋ &nbsp;Run backup now'}}function bindAuth(){if(location.protocol==='file:')document.getElementById('loginForm').addEventListener('submit',async e=>{e.preventDefault();let btn=e.currentTarget.querySelector('button');btn.disabled=true;document.getElementById('loginError').textContent='';try{let credentials=Object.fromEntries(new FormData(e.currentTarget));if(location.protocol==='file:'){if(!credentials.username.trim()||!credentials.password)throw new Error('Enter a username and password.');serverMode=false;serverAdmin=true;serverProfile={username:credentials.username.trim(),name:credentials.username.trim(),dept:'',site:'',ip:''};updateProfileUI(serverProfile,true);currentProfile=serverProfile;document.getElementById('authGate').style.display='none';document.getElementById('appShell').style.display='flex';document.querySelector('.profile-name').textContent=serverProfile.name;document.querySelector('.profile-role').textContent='Local preview administrator';setTicketProfile(serverProfile);showToast('Local preview only · live server features need Ubuntu deployment');return}await apiFetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(credentials)});await hydrateServer()}catch(err){document.getElementById('loginError').textContent=err.message}finally{btn.disabled=false}});document.querySelector('.profile-dots')?.addEventListener('click',signOut);document.getElementById('ticketForm').addEventListener('submit',e=>{if(serverMode){e.preventDefault();serverSubmitTicket(e.currentTarget)}});document.getElementById('userSearch').insertAdjacentHTML('afterend','');['ticketTable'].forEach(()=>{});hydrateServer()}
 function exportCsv(name,rows){if(!rows||!rows.length){showToast('No records to export');return}let keys=[...new Set(rows.flatMap(r=>Array.isArray(r)?[]:Object.keys(r)))];let csv=[keys.join(','),...rows.map(r=>keys.map(k=>'"'+String(r[k]??'').replaceAll('"','""')+'"').join(','))].join('\r\n');let a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+csv],{type:'text/csv;charset=utf-8'}));a.download=name+'.csv';a.click();URL.revokeObjectURL(a.href);showToast('CSV downloaded')}
 function persistLocal(){try{localStorage.setItem('northstar-local-data',JSON.stringify({assets,users,software,depts,maintenanceRecords,partsCatalog,partsInventory,partsStockEntries,partsAssignments,tickets,vendors:window.invoiceVendors||[]}));persistMappings();}catch(e){}renderDashboard();renderMonitoring();renderReports();window.updateMappedAssetBadges?.();}
@@ -5106,7 +5107,7 @@ window.deleteRepairCase=async function(caseId){if(document.body.classList.contai
  const legacySubcats={Network:['Switch','Router','Access point','Firewall','Other network device'],Surveillance:['CCTV','NVR','DVR']};
  const clean=(v)=>String(v||'').trim(), unique=(a)=>[...new Set((a||[]).map(clean).filter(Boolean))];
  function categoryData(){const x=workspaceSettings(),types=unique([...(x.assetTypes||defaultAssetTypes),'Surveillance']),map={...legacySubcats,...(x.assetSubcategories||{})};types.forEach(t=>{map[t]=unique(map[t]||[])});return {x,types,map}}
-function saveCategoryData(x){localStorage.setItem('northstar-settings',JSON.stringify(x));if(serverMode&&serverAdmin)apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:x})}).catch(e=>showToast('Category settings not saved on server: '+e.message));syncCategoryFields();window.renderOverviewCategoryTiles?.();window.renderOverviewPrefsEditor?.();window.populateCustomizeDropdowns?.();window.renderModuleDynamicTiles?.('overview');window.renderValuation?.();renderParts?.()}
+function saveCategoryData(x){localStorage.setItem('northstar-settings',JSON.stringify(x));if(serverMode&&serverAdmin)apiFetch('/api/data',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:x})}).catch(e=>showToast('Category settings not saved on server: '+e.message));syncCategoryFields();window.renderOverviewCategoryTiles?.();window.renderOverviewPrefsEditor?.();window.populateCustomizeDropdowns?.();window.renderModuleDynamicTiles?.('overview');window.renderValuation?.();renderParts?.();window.nsSshVisibilityModule?.renderPanel?.()}
  window.categoryData=categoryData;
  function renderOverviewCategoryTiles(dashAssetsOverride=null){
   const grid=document.querySelector('#view-dashboard .category-grid');if(!grid)return;
@@ -24627,7 +24628,9 @@ let lastPulseGatepassRev = '';
     const aType = String(a.type || '').toLowerCase();
     const aSub = String(a.subtype || '').toLowerCase();
     const rdEligible = ['laptop','desktop','server','workstation','vm'].includes(aType) || Boolean(a.remoteId);
-    const sshEligible = Boolean(aIp) || ['server','network','desktop','laptop'].includes(aType) || ['switch','router','firewall'].includes(aSub);
+    const sshEligible = window.isAssetSshVisible
+      ? window.isAssetSshVisible(a)
+      : (Boolean(aIp) && (['server','network','desktop','laptop','workstation','vm'].includes(aType) || ['switch','router','firewall','access point'].includes(aSub)));
     const rdUrl = `/remote-desk?asset=${encodeURIComponent(a.tag || '')}&ip=${encodeURIComponent(aIp)}`;
     const sshUrl = `/ssh-terminal?asset=${encodeURIComponent(a.tag || '')}&ip=${encodeURIComponent(aIp)}&name=${encodeURIComponent(a.name || a.tag || '')}`;
     const rdBtn = rdEligible ? `<button type="button" class="btn ns-row-preview-btn ns-remote-desk-btn" data-ns-remote-desk="${tagEsc}" style="background:#eff6ff;border-color:#93c5fd;color:#1d4ed8;font-weight:700" title="Open Remote-Desk screen control in new tab" onclick="window.open('${escH(rdUrl)}','_blank','noopener')">🖥️ Remote-Desk</button>` : '';
@@ -43456,25 +43459,37 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
     const cfg = d.config || {}; const sum = d.summary || {}; const tab = state.tabs.endpoint;
     const hs = d.hostService || {};
     const job = hs.job || {};
+    const rawDash = String(cfg.dashboardUrl || `https://${location.hostname || 'server'}:8443`).trim();
+    const dashUrl = rawDash.replace(/^http:\/\//i, 'https://');
+    const listening = Boolean(hs.dashboardListening);
+    const cDetail = Array.isArray(hs.containersDetail) ? hs.containersDetail : [];
     const wzBanner = !hs.available ? `
       <div class="ns-inf-card" style="border-left:4px solid #f59e0b;background:#fffbeb;color:#92400e">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
           <div style="font-size:12.5px;line-height:1.5">
-            <b>⚠️ Ubuntu Host Bridge Offline:</b> Run <code>sudo bash setup-host-bridge.sh</code> once on your Ubuntu server, then click <b>🐳 Deploy / Start Official Wazuh Docker</b> below to launch Wazuh Dashboard on <code>${escH(cfg.dashboardUrl||'https://server:8443')}</code>.
+            <b>⚠️ Ubuntu Host Bridge Offline:</b> Run <code>sudo bash setup-host-bridge.sh</code> once on your Ubuntu server, then click <b>🐳 Deploy / Start Official Wazuh Docker</b> below to launch Wazuh Dashboard on <code>${escH(dashUrl)}</code>.
           </div>
           <button type="button" class="btn primary" onclick="window.nsInfraSuite.copyHostCmd('sudo bash setup-host-bridge.sh')">📋 Copy Setup Command</button>
         </div>
       </div>` : hs.installing ? `
       <div class="ns-inf-card" style="border-left:4px solid #2563eb;background:#eff6ff;color:#1e40af;font-size:12.5px">
         <b>⏳ Official Wazuh Docker Deployment In Progress:</b> ${escH(job.step || 'Pulling Wazuh Manager, Indexer & Dashboard images (~2–4 min)...')} — Click <b>↻ Refresh</b> in a minute to check status!
-      </div>` : !hs.running ? `
-      <div class="ns-inf-card" style="border-left:4px solid #7c3aed;background:#f5f3ff;color:#4c1d95">
+      </div>` : (!hs.running || !listening) ? `
+      <div class="ns-inf-card" style="border-left:4px solid ${hs.running ? '#f59e0b' : '#7c3aed'};background:${hs.running ? '#fffbeb' : '#f5f3ff'};color:${hs.running ? '#92400e' : '#4c1d95'}">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <div style="font-size:12.5px;line-height:1.5">
-            <b>🐳 Official Wazuh Stack Not Started Yet (Port 8443):</b> Click the button to automatically clone official <code>wazuh/wazuh-docker</code> (v4.9.2), configure <code>vm.max_map_count=262144</code>, generate TLS certs, and launch Wazuh Dashboard on <b>${escH(cfg.dashboardUrl||'https://server:8443')}</b> (default login: <code>admin</code> / <code>SecretPassword</code>).
+          <div style="font-size:12.5px;line-height:1.55;flex:1;min-width:260px">
+            <b>${hs.running ? '⚠️ Wazuh Containers Found — Port 8443 Not Responding Yet:' : '🐳 Official Wazuh Stack Not Started Yet (HTTPS Port 8443):'}</b>
+            ${hs.running
+              ? `Wazuh Dashboard takes ~60s on first boot, OR had a Docker Compose port mapping clash. Click <b>🔧 Repair &amp; Restart Wazuh (:8443)</b> to auto-patch <code>443:5601 → 8443:5601</code> cleanly &amp; open <b>${escH(dashUrl)}</b>.`
+              : `Click the button to automatically clone official <code>wazuh/wazuh-docker</code> (v4.9.2), patch port <code>8443:5601</code> (works on all Docker Compose versions), configure <code>vm.max_map_count=262144</code>, generate TLS certs, and launch Wazuh Dashboard on <b>${escH(dashUrl)}</b> (login: <code>admin</code> / <code>SecretPassword</code>).`}
+            ${cDetail.length ? `<div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${cDetail.map(c => `<span class="ns-inf-pill ${c.running?'ok':'err'}">${escH(c.name)}: ${escH(c.status)}</span>`).join('')}</div>` : ''}
             ${job.error ? `<div style="color:#b91c1c;margin-top:4px"><b>Last error:</b> ${escH(job.error)}</div>` : ''}
+            ${hs.lastLogs ? `<details style="margin-top:6px"><summary style="cursor:pointer;font-weight:700">View wazuh.dashboard container logs</summary><pre style="margin:6px 0 0;padding:8px;border-radius:8px;background:#0f172a;color:#e2e8f0;font-size:11px;overflow:auto;max-height:150px">${escH(hs.lastLogs)}</pre></details>` : ''}
           </div>
-          <button type="button" class="btn primary" onclick="window.nsInfraSuite.epHostOp('install_start')">🐳 Deploy / Start Official Wazuh Docker</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${hs.installed ? `<button type="button" class="btn primary" id="btnRepairWazuh" onclick="window.nsInfraSuite.epHostOp('restart')">🔧 Repair &amp; Restart Wazuh (:8443)</button>` : ''}
+            <button type="button" class="btn ${hs.installed ? '' : 'primary'}" onclick="window.nsInfraSuite.epHostOp('install_start')">🐳 Deploy / Start Official Wazuh Docker</button>
+          </div>
         </div>
       </div>` : '';
 
@@ -43483,7 +43498,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
         <div class="ns-inf-kpi" style="--acc:#7c3aed"><div class="ns-inf-kpi-top"><span>Managed Endpoints</span><span>🛡️</span></div><div class="ns-inf-kpi-val">${sum.totalAgents||0}</div><div class="ns-inf-kpi-sub">${sum.mappedToAssets||0} correlated with Assets</div></div>
         <div class="ns-inf-kpi" style="--acc:#10b981"><div class="ns-inf-kpi-top"><span>Active Wazuh Agents</span><span>✅</span></div><div class="ns-inf-kpi-val">${sum.activeAgents||0}</div><div class="ns-inf-kpi-sub">${sum.disconnectedAgents||0} disconnected</div></div>
         <div class="ns-inf-kpi" style="--acc:#ef4444"><div class="ns-inf-kpi-top"><span>Critical Alerts (Lv 10+)</span><span>🚨</span></div><div class="ns-inf-kpi-val">${sum.criticalAlerts||0}</div><div class="ns-inf-kpi-sub">SIEM / FIM / Malware</div></div>
-        <div class="ns-inf-kpi" style="--acc:#0284c7"><div class="ns-inf-kpi-top"><span>Official Wazuh Stack</span><span>🐳</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${hs.running?'Running (:8443)':(hs.installing?'Deploying…':'Standby')}</div><div class="ns-inf-kpi-sub"><a class="link-btn" href="${escH(cfg.dashboardUrl||'#')}" target="_blank" rel="noopener">Open Wazuh Dashboard ↗</a></div></div>
+        <div class="ns-inf-kpi" style="--acc:#0284c7"><div class="ns-inf-kpi-top"><span>Official Wazuh Stack</span><span>🐳</span></div><div class="ns-inf-kpi-val" style="font-size:18px">${listening?'🟢 HTTPS :8443 Ready':(hs.running?'Starting (:8443)…':(hs.installing?'Deploying…':'Standby'))}</div><div class="ns-inf-kpi-sub"><a class="link-btn" href="${escH(dashUrl)}" target="_blank" rel="noopener">Open Wazuh Dashboard (HTTPS) ↗</a></div></div>
       </div>
       ${wzBanner}
       <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
@@ -43495,7 +43510,7 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
         </div>
         <div style="display:flex;gap:8px">
           <button type="button" class="btn" onclick="window.nsInfraSuite.epSync()">↻ Sync Agents from Wazuh</button>
-          <a class="btn primary" style="text-decoration:none" href="${escH(cfg.dashboardUrl||'#')}" target="_blank" rel="noopener">🛡️ Open Wazuh Portal ↗</a>
+          <a class="btn primary" style="text-decoration:none" href="${escH(dashUrl)}" target="_blank" rel="noopener">🛡️ Open Wazuh Portal (HTTPS) ↗</a>
         </div>
       </div>
       ${tab==='agents' ? `
@@ -48442,6 +48457,244 @@ body.dark-theme .ns-topbar-wan-pill:not(.down):not(.degraded) { background: rgba
     applyStatus, fetchStatus, probeNow, triggerTestAlarm, silenceSiren, saveQuickConfig,
     startEmergencySirenAudio, stopEmergencySirenAudio, getState: () => wSt.data,
   };
+})();
+</script>
+
+<!-- WAVE 29: DYNAMIC SSH BUTTON VISIBILITY BY DEVICE CATEGORY (CURRENT + ALL FUTURE CATEGORIES) -->
+<style id="ns-wave29-ssh-vis-css">
+.ns-ssh-cat-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(175px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.ns-ssh-cat-chip {
+  display: flex; align-items: center; gap: 8px; padding: 9px 11px; border-radius: 10px;
+  border: 1px solid var(--border, #e2e8f0); background: var(--bg, #f8fafc);
+  font-size: 12.5px; font-weight: 700; cursor: pointer; transition: .14s; user-select: none;
+}
+.ns-ssh-cat-chip.on {
+  border-color: #10b981; background: rgba(16,185,129,.10); color: #047857;
+}
+.ns-ssh-cat-chip:hover { border-color: #0f766e; }
+body.dark-theme .ns-ssh-cat-chip { background: #0f172a; border-color: #263449; color: #cbd5e1; }
+body.dark-theme .ns-ssh-cat-chip.on { background: rgba(16,185,129,.20); border-color: #34d399; color: #6ee7b7; }
+</style>
+<script id="ns-wave29-ssh-vis-js">
+(() => {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toast = m => (typeof showToast === 'function' ? showToast(m) : console.log(m));
+  const DEFAULT_ENABLED = ['Server', 'Desktop', 'Laptop', 'Workstation', 'VM', 'Network', 'Switch', 'Router', 'Firewall', 'Access point'];
+  const BUILTIN_CATS = [
+    'Server', 'Desktop', 'Laptop', 'Workstation', 'VM',
+    'Network', 'Switch', 'Router', 'Firewall', 'Access point',
+    'NAS / Storage', 'CCTV', 'NVR', 'DVR', 'Surveillance',
+    'Printer', 'Mobile', 'Tablet', 'Biometric',
+  ];
+
+  const vSt = {
+    enabled: new Set(DEFAULT_ENABLED.map(x => x.toLowerCase())),
+    enabledRaw: [...DEFAULT_ENABLED],
+    custom: [],
+    available: [...BUILTIN_CATS],
+    requireIp: true,
+    loaded: false,
+  };
+
+  function _mergeLiveCategories() {
+    const map = new Map();
+    const add = v => {
+      const s = String(v || '').trim();
+      if (s && !map.has(s.toLowerCase())) map.set(s.toLowerCase(), s);
+    };
+    BUILTIN_CATS.forEach(add);
+    (vSt.available || []).forEach(add);
+    (vSt.custom || []).forEach(add);
+    (vSt.enabledRaw || []).forEach(add);
+    // Dynamically include ALL current & future categories from live assets[] and workspace assetTypes/assetSubcategories!
+    try {
+      const liveAssets = (typeof assets !== 'undefined' && Array.isArray(assets))
+        ? assets
+        : (Array.isArray(window.assets) ? window.assets : []);
+      liveAssets.forEach(a => { if (a) { add(a.type); add(a.subtype); } });
+      if (typeof window.categoryData === 'function') {
+        const cd = window.categoryData() || {};
+        (cd.types || []).forEach(add);
+        if (cd.map && typeof cd.map === 'object') {
+          Object.entries(cd.map).forEach(([k, subs]) => {
+            add(k);
+            if (Array.isArray(subs)) subs.forEach(add);
+          });
+        }
+      }
+      if (typeof workspaceSettings === 'function' || typeof window.workspaceSettings === 'function') {
+        const wsFn = (typeof workspaceSettings === 'function') ? workspaceSettings : window.workspaceSettings;
+        const ws = wsFn() || {};
+        (ws.assetTypes || []).forEach(add);
+        if (ws.assetSubcategories && typeof ws.assetSubcategories === 'object') {
+          Object.entries(ws.assetSubcategories).forEach(([k, subs]) => {
+            add(k);
+            if (Array.isArray(subs)) subs.forEach(sub => add(typeof sub === 'object' ? sub.name : sub));
+          });
+        }
+        (ws.assetCategories || ws.categories || []).forEach(c => {
+          if (c && typeof c === 'object') {
+            add(c.name || c.label || c.id);
+            (c.subtypes || c.subcategories || []).forEach(sub => add(typeof sub === 'object' ? sub.name : sub));
+          } else {
+            add(c);
+          }
+        });
+      }
+    } catch (_) {}
+    return [...map.values()];
+  }
+
+  window.isAssetSshVisible = function(a) {
+    if (!a) return false;
+    const ip = String(a.ipAddress || a.ip_address || '').trim();
+    if (vSt.requireIp && !ip) return false;
+    const t = String(a.type || '').trim().toLowerCase();
+    const s = String(a.subtype || '').trim().toLowerCase();
+    if (s && vSt.enabled.has(s)) return true;
+    if (t && vSt.enabled.has(t)) {
+      // If asset has a specific subtype (e.g. Network -> Access point OR Surveillance -> CCTV) and parent is enabled, allow;
+      // otherwise subtype check above handles specific granularity when parent is unchecked!
+      return true;
+    }
+    return false;
+  };
+
+  function _refreshAllDeviceTables() {
+    try { if (typeof renderAssets === 'function') renderAssets(); else if (typeof window.renderAssets === 'function') window.renderAssets(); } catch (_) {}
+    try { if (typeof renderDatacenter === 'function') renderDatacenter(); else if (typeof window.renderDatacenter === 'function') window.renderDatacenter(); } catch (_) {}
+    try { if (typeof renderSurveillance === 'function') renderSurveillance(); else if (typeof window.renderSurveillance === 'function') window.renderSurveillance(); } catch (_) {}
+    try {
+      const svS = document.getElementById('svSearch');
+      if (svS) svS.dispatchEvent(new Event('input'));
+    } catch (_) {}
+  }
+
+  function renderPanel() {
+    const box = document.getElementById('nsSshVisibilityBody');
+    if (!box) return;
+    const cats = _mergeLiveCategories();
+    const enCount = cats.filter(c => vSt.enabled.has(c.toLowerCase())).length;
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px;font-size:12px">
+        <span><b>${enCount}</b> of <b>${cats.length}</b> device categories have <code>&gt;_ SSH</code> enabled. <span style="color:var(--muted,#64748b)">Tip: To show SSH ONLY on Switches &amp; Firewalls (not Access points), uncheck "Network" and keep "Switch" &amp; "Firewall" checked.</span></span>
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700">
+          <input type="checkbox" id="sshVisRequireIp" ${vSt.requireIp ? 'checked' : ''} onchange="window.nsSshVisibilityModule.setRequireIp(this.checked)" />
+          Require device IP address to show &gt;_ SSH
+        </label>
+      </div>
+      <div class="ns-ssh-cat-grid" id="nsSshCatGrid">
+        ${cats.map(cat => {
+          const on = vSt.enabled.has(cat.toLowerCase());
+          return `<label class="ns-ssh-cat-chip ${on ? 'on' : ''}">
+            <input type="checkbox" data-ssh-cat="${esc(cat)}" ${on ? 'checked' : ''} onchange="window.nsSshVisibilityModule.toggleCat('${esc(cat)}',this.checked)" />
+            <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cat)}</span>
+            <span style="font-size:10px;font-weight:800;opacity:.8">${on ? 'SSH ON' : 'OFF'}</span>
+          </label>`;
+        }).join('')}
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding-top:10px;border-top:1px solid var(--border,#e2e8f0)">
+        <input id="sshVisCustomCatInp" class="filter-input" style="max-width:280px" placeholder="Add future/custom category (e.g. UPS, CNC, IoT)…" />
+        <button type="button" class="btn" id="btnAddSshCustomCat" onclick="window.nsSshVisibilityModule.addCustomCat()">＋ Add &amp; Enable Category</button>
+      </div>
+    `;
+  }
+
+  function applyPolicy(policy, avail) {
+    if (policy && Array.isArray(policy.enabledCategories)) {
+      vSt.enabledRaw = [...policy.enabledCategories];
+      vSt.enabled = new Set(policy.enabledCategories.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+    }
+    if (policy && Array.isArray(policy.customCategories)) vSt.custom = [...policy.customCategories];
+    if (policy && typeof policy.requireIp === 'boolean') vSt.requireIp = policy.requireIp;
+    if (Array.isArray(avail) && avail.length) vSt.available = [...avail];
+    vSt.loaded = true;
+    renderPanel();
+    _refreshAllDeviceTables();
+  }
+
+  async function load() {
+    try {
+      const res = await fetch('/api/infra/ssh/visibility', { credentials: 'same-origin', headers: { 'X-Requested-With': 'NorthstarIT' } });
+      if (!res.ok) { renderPanel(); return; }
+      const d = await res.json();
+      if (d && d.policy) applyPolicy(d.policy, d.availableCategories);
+      else renderPanel();
+    } catch (_) {
+      renderPanel();
+    }
+  }
+
+  function toggleCat(cat, checked) {
+    const k = String(cat || '').trim().toLowerCase();
+    if (!k) return;
+    if (checked) {
+      vSt.enabled.add(k);
+      if (!vSt.enabledRaw.some(x => x.toLowerCase() === k)) vSt.enabledRaw.push(cat);
+    } else {
+      vSt.enabled.delete(k);
+      vSt.enabledRaw = vSt.enabledRaw.filter(x => x.toLowerCase() !== k);
+    }
+    renderPanel();
+  }
+
+  function setRequireIp(val) { vSt.requireIp = Boolean(val); }
+
+  function addCustomCat() {
+    const inp = document.getElementById('sshVisCustomCatInp');
+    const val = (inp?.value || '').trim();
+    if (!val) return toast('Enter a device category name (e.g. UPS or NAS).');
+    if (!vSt.custom.some(x => x.toLowerCase() === val.toLowerCase())) vSt.custom.push(val);
+    toggleCat(val, true);
+    if (inp) inp.value = '';
+    toast(`Added "${val}" — click "💾 Save SSH Visibility" to publish.`);
+  }
+
+  function applyPreset(name) {
+    if (name === 'servers_net') {
+      vSt.enabledRaw = ['Server', 'VM', 'Switch', 'Router', 'Firewall'];
+    } else {
+      vSt.enabledRaw = [...DEFAULT_ENABLED];
+    }
+    vSt.enabled = new Set(vSt.enabledRaw.map(x => x.toLowerCase()));
+    renderPanel();
+    toast('Preset applied — click "💾 Save SSH Visibility" to save.');
+  }
+
+  async function save() {
+    const btn = document.getElementById('btnSaveSshVis');
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch('/api/infra/ssh/visibility', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'NorthstarIT', 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          enabledCategories: vSt.enabledRaw,
+          customCategories: vSt.custom,
+          requireIp: vSt.requireIp,
+        }),
+      });
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || ('HTTP ' + res.status));
+      applyPolicy(d.policy, d.availableCategories);
+      toast('✅ SSH button visibility saved & applied across all device lists!');
+    } catch (e) {
+      toast('Could not save SSH visibility: ' + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // Re-render panel whenever user opens Settings so any newly added future categories show up immediately
+  document.addEventListener('click', e => {
+    if (e.target?.closest?.('[data-view="settings"]')) {
+      setTimeout(() => { if (vSt.loaded) renderPanel(); else load(); }, 120);
+    }
+  });
+  setTimeout(load, 450);
+
+  window.nsSshVisibilityModule = { load, renderPanel, toggleCat, setRequireIp, addCustomCat, applyPreset, save, getState: () => vSt };
 })();
 </script>
 </body>

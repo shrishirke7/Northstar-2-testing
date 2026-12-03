@@ -827,6 +827,114 @@ def register_infra_routes(app, deps):
             _save_state_doc(conn, "infra_pin_policy", norm)
         return jsonify(ok=True, policy=norm)
 
+    # ── Wave 29: Dynamic SSH Button Visibility Policy per Device Category (Current + Future) ──
+    DEFAULT_SSH_ENABLED_CATEGORIES = [
+        "Server", "Desktop", "Laptop", "Workstation", "VM",
+        "Network", "Switch", "Router", "Firewall", "Access point",
+    ]
+    BUILTIN_SSH_CATEGORY_CATALOG = [
+        "Server", "Desktop", "Laptop", "Workstation", "VM",
+        "Network", "Switch", "Router", "Firewall", "Access point",
+        "NAS / Storage", "CCTV", "NVR", "DVR", "Surveillance",
+        "Printer", "Mobile", "Tablet", "Biometric",
+    ]
+
+    def _normalize_ssh_visibility(raw) -> dict:
+        d = raw if isinstance(raw, dict) else {}
+        if "enabledCategories" in d and isinstance(d["enabledCategories"], list):
+            seen = set()
+            enabled = []
+            for x in d["enabledCategories"]:
+                s = str(x or "").strip()[:60]
+                if s and s.casefold() not in seen:
+                    seen.add(s.casefold())
+                    enabled.append(s)
+        else:
+            enabled = list(DEFAULT_SSH_ENABLED_CATEGORIES)
+        custom = []
+        c_seen = set()
+        for x in (d.get("customCategories") or []):
+            s = str(x or "").strip()[:60]
+            if s and s.casefold() not in c_seen:
+                c_seen.add(s.casefold())
+                custom.append(s)
+        return {
+            "enabledCategories": enabled,
+            "customCategories": custom,
+            "requireIp": bool(d.get("requireIp", True)),
+            "updatedAt": str(d.get("updatedAt") or ""),
+            "updatedBy": str(d.get("updatedBy") or ""),
+        }
+
+    def _collect_dynamic_device_categories(conn, policy: dict) -> list[str]:
+        seen = {}
+        def _add(val):
+            s = str(val or "").strip()[:60]
+            if s and s.casefold() not in seen:
+                seen[s.casefold()] = s
+
+        for c in BUILTIN_SSH_CATEGORY_CATALOG:
+            _add(c)
+        settings = _get_state_doc(conn, "settings", {})
+        if isinstance(settings, dict):
+            for c in (settings.get("assetTypes") or []):
+                _add(c)
+            sub_map = settings.get("assetSubcategories") or {}
+            if isinstance(sub_map, dict):
+                for cat_k, sub_list in sub_map.items():
+                    _add(cat_k)
+                    if isinstance(sub_list, list):
+                        for sub in sub_list:
+                            _add(sub.get("name") if isinstance(sub, dict) else sub)
+            for c in (settings.get("assetCategories") or settings.get("categories") or []):
+                if isinstance(c, dict):
+                    _add(c.get("name") or c.get("label") or c.get("id"))
+                    for sub in (c.get("subtypes") or c.get("subcategories") or []):
+                        _add(sub.get("name") if isinstance(sub, dict) else sub)
+                else:
+                    _add(c)
+        assets = _get_state_doc(conn, "assets", [])
+        if isinstance(assets, list):
+            for a in assets:
+                if not isinstance(a, dict):
+                    continue
+                _add(a.get("type"))
+                _add(a.get("subtype"))
+        for c in (policy.get("customCategories") or []):
+            _add(c)
+        for c in (policy.get("enabledCategories") or []):
+            _add(c)
+        return list(seen.values())
+
+    @app.get("/api/infra/ssh/visibility")
+    @signed_in
+    def ssh_get_visibility():
+        with db_fn() as conn:
+            raw = _get_state_doc(conn, "ssh_visibility_policy", {})
+            policy = _normalize_ssh_visibility(raw)
+            cats = _collect_dynamic_device_categories(conn, policy)
+        return jsonify(ok=True, policy=policy, availableCategories=cats)
+
+    @app.put("/api/infra/ssh/visibility")
+    @admin_required
+    def ssh_save_visibility():
+        body = request.get_json(silent=True) or {}
+        with db_fn() as conn:
+            cur = _normalize_ssh_visibility(_get_state_doc(conn, "ssh_visibility_policy", {}))
+            merged = dict(cur)
+            if "enabledCategories" in body and isinstance(body["enabledCategories"], list):
+                merged["enabledCategories"] = body["enabledCategories"]
+            if "customCategories" in body and isinstance(body["customCategories"], list):
+                merged["customCategories"] = body["customCategories"]
+            if "requireIp" in body:
+                merged["requireIp"] = bool(body["requireIp"])
+            norm = _normalize_ssh_visibility(merged)
+            norm["updatedAt"] = _now_iso()
+            norm["updatedBy"] = _current_user_key()
+            _save_state_doc(conn, "ssh_visibility_policy", norm)
+            cats = _collect_dynamic_device_categories(conn, norm)
+        return jsonify(ok=True, policy=norm, availableCategories=cats)
+
     @app.get("/api/infra/pin/users")
     @admin_required
     def infra_pin_list_users():
@@ -3727,4 +3835,6 @@ echo "Official Wazuh Agent installed and connected to {mgr}!"
         "ssh_upsert_profile": ssh_upsert_profile,
         "ssh_delete_profile": ssh_delete_profile,
         "ssh_send_input": ssh_send_input,
+        "ssh_get_visibility": ssh_get_visibility,
+        "ssh_save_visibility": ssh_save_visibility,
     }
