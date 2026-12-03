@@ -36,6 +36,7 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import tarfile
 import time
 import urllib.error
@@ -439,6 +440,7 @@ def _default_nas_doc() -> dict:
         ],
         "backupRuns": [],
         "auditLogs": [],
+        "smbUsers": [],
     }
 
 
@@ -600,7 +602,7 @@ def render_share_smb_conf(share: dict, ad_joined: bool = False, zfs_backed: bool
     return "\n".join(lines) + "\n"
 
 
-def render_full_smb_conf(nas_doc: dict) -> str:
+def render_full_smb_conf(nas_doc: dict, drive_users: list | None = None) -> str:
     cfg = nas_doc.get("config") or {}
     ad_joined = bool(cfg.get("adJoined") and cfg.get("adRealm"))
     realm = str(cfg.get("adRealm") or "").upper()
@@ -647,9 +649,41 @@ def render_full_smb_conf(nas_doc: dict) -> str:
     else:
         lines.append("    security = user")
     lines.append("")
+    used_names = set()
     for sh in (nas_doc.get("shares") or []):
         if sh.get("enabled", True):
+            used_names.add(str(sh.get("name") or "").strip().casefold())
             lines.append(render_share_smb_conf(sh, ad_joined=ad_joined, zfs_backed=True))
+    # Per-user Cloud Drive SMB shares (\\<server>\<username> -> unified My Drive folder)
+    for raw_u in (drive_users or []):
+        uname = re.sub(r"[^a-z0-9._-]", "", str(raw_u or "").strip().lower())[:32]
+        if not uname or uname in used_names:
+            continue
+        used_names.add(uname)
+        lines.append("\n".join([
+            f"[{uname}]",
+            f"    comment = {uname} Personal Cloud Drive",
+            f"    path = /opt/northstar-it/uploads/cloud_drive/{uname}",
+            "    browseable = yes",
+            "    read only = no",
+            "    hide dot files = yes",
+            f'    valid users = "{uname}" @sambashare',
+            "    force group = sambashare",
+            "    create mask = 0664",
+            "    force create mode = 0664",
+            "    directory mask = 2775",
+            "    force directory mode = 2775",
+            "    vfs objects = recycle full_audit",
+            "    recycle:repository = .recycle/%U",
+            "    recycle:keeptree = yes",
+            "    recycle:versions = yes",
+            "    full_audit:prefix = %u|%I|%m|%S",
+            "    full_audit:success = connect disconnect mkdirat unlinkat renameat pwrite",
+            "    full_audit:failure = connect openat unlinkat",
+            "    full_audit:facility = LOCAL7",
+            "    full_audit:priority = NOTICE",
+            "",
+        ]))
     return "\n".join(lines)
 
 
@@ -879,6 +913,25 @@ def register_nas_office_routes(app, deps: dict):
             for u in (manual_users if isinstance(manual_users, list) else [])
             if isinstance(u, dict) and u.get("username")
         })
+        host_smb_users = list(host_status.get("smbUsers") or [])
+        host_smb_detail = {str(x.get("username") or "").lower(): x for x in (host_status.get("smbUsersDetail") or []) if isinstance(x, dict)}
+        db_smb_map = {str(x.get("username") or "").lower(): dict(x) for x in (doc.get("smbUsers") or []) if isinstance(x, dict) and x.get("username")}
+        merged_smb_users = []
+        for un in sorted(set(list(db_smb_map.keys()) + [str(u).lower() for u in host_smb_users if u])):
+            meta = db_smb_map.get(un) or {}
+            hd = host_smb_detail.get(un) or {}
+            on_host = un in [str(x).lower() for x in host_smb_users]
+            merged_smb_users.append({
+                "username": un,
+                "enabled": hd.get("enabled") if "enabled" in hd else bool(meta.get("enabled", True)),
+                "onHost": on_host,
+                "allowedShares": list(meta.get("allowedShares") or []),
+                "personalDrive": bool(meta.get("personalDrive", True)),
+                "notes": str(meta.get("notes") or ""),
+                "createdAt": str(meta.get("createdAt") or ""),
+                "updatedAt": str(meta.get("updatedAt") or ""),
+            })
+        drive_users = sorted({u["username"] for u in merged_smb_users if u.get("enabled", True)} | {u.lower() for u in user_names if u})
 
         return jsonify(
             ok=True,
@@ -892,6 +945,7 @@ def register_nas_office_routes(app, deps: dict):
             backupRuns=(doc.get("backupRuns") or [])[:50],
             auditLogs=(doc.get("auditLogs") or [])[:120],
             hostStatus=host_status,
+            smbUsersList=merged_smb_users,
             adDomains=ad_list,
             departments=dept_names,
             users=user_names,
@@ -904,7 +958,7 @@ def register_nas_office_routes(app, deps: dict):
                 "replicaPeers": len((doc.get("replication") or {}).get("peers") or []),
                 "backupRuns": len(doc.get("backupRuns") or []),
             },
-            smbConfPreview=render_full_smb_conf(doc),
+            smbConfPreview=render_full_smb_conf(doc, drive_users=drive_users),
             lsyncdPreview=render_lsyncd_lua(doc),
         )
 
@@ -930,18 +984,20 @@ def register_nas_office_routes(app, deps: dict):
             doc["config"] = cfg
             _add_nas_audit(doc, "config_updated", detail=f"NAS config saved ({cfg.get('serverName')}, pool={cfg.get('defaultPool')})")
             save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
 
         host_apply = None
         if body.get("applyHost"):
             try:
                 host_apply = updater_ipc({
                     "action": "nas_smb_apply",
-                    "smbConf": render_full_smb_conf(doc),
+                    "smbConf": render_full_smb_conf(doc, drive_users=drive_users),
                     "shares": doc.get("shares") or [],
+                    "driveUsers": drive_users,
                 }, timeout=45)
             except Exception as exc:
                 host_apply = {"ok": False, "error": str(exc)}
-        return jsonify(ok=True, config=cfg, smbConfPreview=render_full_smb_conf(doc), hostApply=host_apply)
+        return jsonify(ok=True, config=cfg, smbConfPreview=render_full_smb_conf(doc, drive_users=drive_users), hostApply=host_apply)
 
     @app.post("/api/nas/ad/join")
     @admin_only
@@ -1104,18 +1160,35 @@ def register_nas_office_routes(app, deps: dict):
             _share_local_dir(rec)
             _add_nas_audit(doc, "share_saved", share_name=name, path=path, detail=f"dataset={dataset}, quota={rec['quotaGb']}GB, recycle={rec['recycleEnabled']}")
             save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
 
         host_apply = None
         try:
             host_apply = updater_ipc({
                 "action": "nas_smb_apply",
-                "smbConf": render_full_smb_conf(doc),
+                "smbConf": render_full_smb_conf(doc, drive_users=drive_users),
                 "shares": doc.get("shares") or [],
+                "driveUsers": drive_users,
             }, timeout=45)
         except Exception as exc:
             host_apply = {"ok": False, "error": str(exc)}
 
         return jsonify(ok=True, share=rec, smbConf=render_share_smb_conf(rec, ad_joined=bool((doc.get("config") or {}).get("adJoined"))), hostApply=host_apply), 201
+
+    def _collect_drive_users_list(conn, nas_doc: dict) -> list[str]:
+        manual_users = get_state_doc(conn, "manual_users", [])
+        docs_doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+        names = set()
+        for u in (nas_doc.get("smbUsers") or []):
+            if isinstance(u, dict) and u.get("username") and u.get("enabled", True) and u.get("personalDrive", True):
+                names.add(str(u["username"]).strip().lower())
+        for u in (manual_users if isinstance(manual_users, list) else []):
+            if isinstance(u, dict) and u.get("username") and u.get("enabled", True):
+                names.add(str(u["username"]).strip().lower())
+        for it in (docs_doc.get("items") or []):
+            if isinstance(it, dict) and it.get("owner"):
+                names.add(str(it["owner"]).strip().lower())
+        return sorted(n for n in names if re.match(r"^[a-z][a-z0-9._-]{1,31}$", n))
 
     @app.post("/api/nas/apply-host")
     @admin_only
@@ -1125,9 +1198,10 @@ def register_nas_office_routes(app, deps: dict):
             if guard:
                 return guard
             doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
-        smb_conf = render_full_smb_conf(doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+        smb_conf = render_full_smb_conf(doc, drive_users=drive_users)
         try:
-            res = updater_ipc({"action": "nas_smb_apply", "smbConf": smb_conf, "shares": doc.get("shares") or []}, timeout=45)
+            res = updater_ipc({"action": "nas_smb_apply", "smbConf": smb_conf, "shares": doc.get("shares") or [], "driveUsers": drive_users}, timeout=45)
         except Exception as exc:
             res = {"ok": False, "error": str(exc)}
         return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), hostApply=res, smbConfPreview=smb_conf)
@@ -1155,12 +1229,48 @@ def register_nas_office_routes(app, deps: dict):
             )
         return jsonify(**res)
 
+    @app.get("/api/nas/smb-users")
+    @admin_only
+    def nas_list_smb_users():
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+        host_users = []
+        try:
+            hr = updater_ipc({"action": "nas_smb_user_manage", "op": "list"}, timeout=10)
+            if isinstance(hr, dict) and hr.get("ok"):
+                host_users = hr.get("users") or []
+        except Exception:
+            pass
+        hmap = {str(u.get("username") or "").lower(): u for u in host_users if isinstance(u, dict)}
+        db_map = {str(u.get("username") or "").lower(): dict(u) for u in (doc.get("smbUsers") or []) if isinstance(u, dict) and u.get("username")}
+        out = []
+        for un in sorted(set(list(hmap.keys()) + list(db_map.keys()))):
+            m = db_map.get(un) or {}
+            h = hmap.get(un) or {}
+            out.append({
+                "username": un,
+                "enabled": h.get("enabled") if "enabled" in h else bool(m.get("enabled", True)),
+                "onHost": un in hmap,
+                "allowedShares": list(m.get("allowedShares") or []),
+                "personalDrive": bool(m.get("personalDrive", True)),
+                "notes": str(m.get("notes") or ""),
+                "createdAt": str(m.get("createdAt") or ""),
+                "updatedAt": str(m.get("updatedAt") or ""),
+            })
+        return jsonify(ok=True, users=out)
+
     @app.post("/api/nas/smb-users")
     @admin_only
     def nas_set_smb_user():
         body = request.get_json(silent=True) or {}
         username = str(body.get("username") or "").strip().lower()
         password = str(body.get("password") or "")
+        allowed_shares = [str(x).strip() for x in (body.get("allowedShares") or []) if str(x).strip()]
+        personal_drive = bool(body.get("personalDrive", True))
+        notes = str(body.get("notes") or "").strip()[:160]
         if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", username):
             return jsonify(error="Username must start with a lowercase letter (2–32 chars, letters/digits/._-)."), 400
         if len(password) < 4:
@@ -1174,9 +1284,99 @@ def register_nas_office_routes(app, deps: dict):
                 res = updater_ipc({"action": "nas_smb_user_set", "username": username, "password": password}, timeout=30)
             except Exception as exc:
                 res = {"ok": False, "error": str(exc)}
+            users_list = [u for u in (doc.get("smbUsers") or []) if isinstance(u, dict) and str(u.get("username") or "").lower() != username]
+            prev = next((u for u in (doc.get("smbUsers") or []) if isinstance(u, dict) and str(u.get("username") or "").lower() == username), None) or {}
+            rec = {
+                "username": username,
+                "enabled": True,
+                "allowedShares": allowed_shares if "allowedShares" in body else list(prev.get("allowedShares") or []),
+                "personalDrive": personal_drive,
+                "notes": notes if "notes" in body else str(prev.get("notes") or ""),
+                "createdAt": str(prev.get("createdAt") or _now_iso()),
+                "updatedAt": _now_iso(),
+            }
+            users_list.append(rec)
+            doc["smbUsers"] = users_list
+            # Ensure personal Cloud Drive folder exists on disk immediately
+            (docs_storage_root / _safe_slug(username, "user")).mkdir(parents=True, exist_ok=True)
             _add_nas_audit(doc, "smb_user_saved", detail=f"Local Samba user '{username}' ({'applied' if res.get('ok') else 'pending host'})")
             save_state_doc(conn, "infra_nas", doc)
-        return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), username=username, result=res)
+            drive_users = _collect_drive_users_list(conn, doc)
+        # Auto-sync smb.conf so \\server\<username> is live right away!
+        try:
+            if res.get("ok"):
+                updater_ipc({"action": "nas_smb_apply", "smbConf": render_full_smb_conf(doc, drive_users=drive_users), "shares": doc.get("shares") or [], "driveUsers": drive_users}, timeout=30)
+        except Exception:
+            pass
+        return jsonify(ok=bool(isinstance(res, dict) and res.get("ok")), username=username, user=rec, result=res)
+
+    @app.put("/api/nas/smb-users/<username>")
+    @admin_only
+    def nas_update_smb_user(username):
+        uname = str(username or "").strip().lower()
+        if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", uname):
+            return jsonify(error="Invalid Samba username."), 400
+        body = request.get_json(silent=True) or {}
+        password = str(body.get("password") or "")
+        if password and len(password) < 4:
+            return jsonify(error="New password must be at least 4 characters."), 400
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            users_list = list(doc.get("smbUsers") or [])
+            prev = next((u for u in users_list if isinstance(u, dict) and str(u.get("username") or "").lower() == uname), None) or {"username": uname, "enabled": True, "createdAt": _now_iso()}
+            enabled = bool(body.get("enabled", prev.get("enabled", True)))
+            res = {"ok": True}
+            if password:
+                res = updater_ipc({"action": "nas_smb_user_set", "username": uname, "password": password}, timeout=30)
+            if "enabled" in body:
+                en_res = updater_ipc({"action": "nas_smb_user_manage", "op": "enable" if enabled else "disable", "username": uname}, timeout=20)
+                if not password:
+                    res = en_res
+            rec = {
+                "username": uname,
+                "enabled": enabled,
+                "allowedShares": [str(x).strip() for x in body.get("allowedShares", prev.get("allowedShares") or []) if str(x).strip()],
+                "personalDrive": bool(body.get("personalDrive", prev.get("personalDrive", True))),
+                "notes": str(body.get("notes", prev.get("notes") or "")).strip()[:160],
+                "createdAt": str(prev.get("createdAt") or _now_iso()),
+                "updatedAt": _now_iso(),
+            }
+            users_list = [u for u in users_list if isinstance(u, dict) and str(u.get("username") or "").lower() != uname]
+            users_list.append(rec)
+            doc["smbUsers"] = users_list
+            _add_nas_audit(doc, "smb_user_updated", detail=f"Updated Samba user '{uname}' (enabled={enabled})")
+            save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+        try:
+            updater_ipc({"action": "nas_smb_apply", "smbConf": render_full_smb_conf(doc, drive_users=drive_users), "shares": doc.get("shares") or [], "driveUsers": drive_users}, timeout=30)
+        except Exception:
+            pass
+        return jsonify(ok=True, hostApplied=bool(isinstance(res, dict) and res.get("ok")), user=rec, result=res)
+
+    @app.delete("/api/nas/smb-users/<username>")
+    @admin_only
+    def nas_delete_smb_user(username):
+        uname = str(username or "").strip().lower()
+        if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", uname):
+            return jsonify(error="Invalid Samba username."), 400
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            res = updater_ipc({"action": "nas_smb_user_manage", "op": "delete", "username": uname}, timeout=25)
+            doc["smbUsers"] = [u for u in (doc.get("smbUsers") or []) if isinstance(u, dict) and str(u.get("username") or "").lower() != uname]
+            _add_nas_audit(doc, "smb_user_deleted", detail=f"Removed Samba user '{uname}'")
+            save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
+        try:
+            updater_ipc({"action": "nas_smb_apply", "smbConf": render_full_smb_conf(doc, drive_users=drive_users), "shares": doc.get("shares") or [], "driveUsers": drive_users}, timeout=30)
+        except Exception:
+            pass
+        return jsonify(ok=True, username=uname, hostDeleted=bool(isinstance(res, dict) and res.get("ok")), result=res)
 
     @app.delete("/api/nas/shares/<share_id>")
     @admin_only
@@ -1192,8 +1392,9 @@ def register_nas_office_routes(app, deps: dict):
             doc["shares"] = [x for x in (doc.get("shares") or []) if x.get("id") != share_id]
             _add_nas_audit(doc, "share_deleted", share_name=target.get("name", ""), path=target.get("path", ""))
             save_state_doc(conn, "infra_nas", doc)
+            drive_users = _collect_drive_users_list(conn, doc)
         try:
-            updater_ipc({"action": "nas_smb_apply", "smbConf": render_full_smb_conf(doc), "shares": doc.get("shares") or []}, timeout=30)
+            updater_ipc({"action": "nas_smb_apply", "smbConf": render_full_smb_conf(doc, drive_users=drive_users), "shares": doc.get("shares") or [], "driveUsers": drive_users}, timeout=30)
         except Exception:
             pass
         return jsonify(ok=True)
@@ -2148,6 +2349,122 @@ def register_nas_office_routes(app, deps: dict):
                     return True
         return False
 
+    def _user_drive_dir(username: str) -> Path:
+        slug = _safe_slug(str(username or "admin").strip().lower(), "user")
+        d = docs_storage_root / slug
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _drive_folder_rel(doc: dict, parent_id: str) -> str:
+        by_id = {x["id"]: x for x in (doc.get("items") or []) if isinstance(x, dict) and x.get("id")}
+        segs = []
+        cur = str(parent_id or "")
+        hops = 0
+        while cur and cur in by_id and hops < 20:
+            nm = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", str(by_id[cur].get("name") or "")).strip()
+            if nm:
+                segs.insert(0, nm)
+            cur = str(by_id[cur].get("parentId") or "")
+            hops += 1
+        return "/".join(segs)
+
+    def _resolve_drive_item_path(doc: dict, item: dict) -> Path:
+        owner = str(item.get("owner") or _cur_user() or "admin").strip().lower()
+        udir = _user_drive_dir(owner)
+        rel = str(item.get("userRelPath") or "").strip()
+        if not rel:
+            frel = _drive_folder_rel(doc, str(item.get("parentId") or ""))
+            fname = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", str(item.get("name") or "file.bin")).strip() or "file.bin"
+            rel = f"{frel}/{fname}" if frel else fname
+        target = _resolve_under(udir, rel)
+        # Auto-migrate legacy flat doc-xxx.ext into the user's SMB-visible folder <username>/<name>
+        if not target.exists() and item.get("diskFile"):
+            legacy = docs_storage_root / str(item["diskFile"])
+            if legacy.is_file():
+                try:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(legacy, target)
+                    item["userRelPath"] = rel
+                except Exception:
+                    return legacy
+        return target
+
+    def _sync_user_smb_drive_folder(doc: dict, username: str) -> bool:
+        """2-way unify Cloud Drive <-> \\<server>\\<username> SMB folder:
+        1) Ensures every active file owned by `username` exists cleanly under uploads/cloud_drive/<username>/
+        2) Auto-indexes any new file dropped via Windows Explorer into \\<server>\\<username>/!
+        """
+        uname = str(username or "").strip().lower()
+        if not uname:
+            return False
+        udir = _user_drive_dir(uname)
+        changed = False
+        items = list(doc.get("items") or [])
+        known_rels = set()
+        for it in items:
+            if not isinstance(it, dict) or it.get("trashed"):
+                continue
+            if str(it.get("owner") or "").strip().lower() != uname:
+                continue
+            if it.get("itemType") == "folder":
+                frel = _drive_folder_rel(doc, it["id"])
+                if frel:
+                    try:
+                        _resolve_under(udir, frel).mkdir(parents=True, exist_ok=True)
+                    except Exception:
+                        pass
+                continue
+            p = _resolve_drive_item_path(doc, it)
+            if p.is_file():
+                try:
+                    r = str(p.relative_to(udir)).replace("\\", "/")
+                    known_rels.add(r.casefold())
+                    if it.get("userRelPath") != r:
+                        it["userRelPath"] = r
+                        changed = True
+                    sz = int(p.stat().st_size)
+                    if sz != int(it.get("size") or 0):
+                        it["size"] = sz
+                        changed = True
+                except Exception:
+                    pass
+        # Discover files dropped directly via Windows SMB into \\<server>\\<username>
+        try:
+            for entry in sorted(udir.iterdir()):
+                if entry.name.startswith(".") or entry.name == ".recycle":
+                    continue
+                if entry.is_file() and entry.name.casefold() not in known_rels:
+                    ext = entry.suffix.lower().lstrip(".") or "bin"
+                    fid = "doc-" + uuid.uuid4().hex[:10]
+                    rec = {
+                        "id": fid,
+                        "name": entry.name,
+                        "itemType": "file",
+                        "docType": _office_doc_type(entry.name) if _is_office_editable(entry.name) else "file",
+                        "ext": ext,
+                        "parentId": "",
+                        "owner": uname,
+                        "ownerName": _cur_display() if uname == _cur_user().lower() else uname,
+                        "size": int(entry.stat().st_size),
+                        "diskFile": f"{_safe_slug(uname, 'user')}/{entry.name}",
+                        "userRelPath": entry.name,
+                        "docKey": uuid.uuid4().hex[:16],
+                        "starred": False,
+                        "trashed": False,
+                        "sharedWith": [],
+                        "officeEditable": _is_office_editable(entry.name),
+                        "createdAt": _now_iso(),
+                        "updatedAt": _now_iso(),
+                    }
+                    items.insert(0, rec)
+                    known_rels.add(entry.name.casefold())
+                    changed = True
+        except Exception:
+            pass
+        if changed:
+            doc["items"] = items
+        return changed
+
     def _snapshot_drive_version(doc: dict, item: dict, src_path: Path, note: str = "Auto-saved before update"):
         if not src_path.is_file():
             return
@@ -2237,6 +2554,8 @@ def register_nas_office_routes(app, deps: dict):
             if guard:
                 return guard
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            if _sync_user_smb_drive_folder(doc, _cur_user()):
+                save_state_doc(conn, "infra_docs", doc)
             nas_doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
             manual_users = get_state_doc(conn, "manual_users", [])
             departments = get_state_doc(conn, "departments", [])
@@ -2257,8 +2576,13 @@ def register_nas_office_routes(app, deps: dict):
         cell_cnt = sum(1 for x in active_items if x.get("docType") == "cell")
         slide_cnt = sum(1 for x in active_items if x.get("docType") == "slide")
 
+        host_only = (request.host or "server").split(":")[0]
+        user_slug = _safe_slug(_cur_user().lower(), "user")
         return jsonify(
             ok=True,
+            isAdmin=_is_admin(),
+            currentUser=_cur_user(),
+            smbDrivePath=f"\\\\{host_only}\\{user_slug}",
             onlyoffice=oo_safe,
             stats={
                 "totalFiles": sum(1 for x in active_items if x.get("itemType") == "file"),
@@ -2289,6 +2613,8 @@ def register_nas_office_routes(app, deps: dict):
             if guard:
                 return guard
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            if _sync_user_smb_drive_folder(doc, _cur_user()):
+                save_state_doc(conn, "infra_docs", doc)
 
         uname = _cur_user().casefold()
         items = [x for x in (doc.get("items") or []) if _can_access_drive_item(x)]
@@ -2396,6 +2722,9 @@ def register_nas_office_routes(app, deps: dict):
                 return jsonify(error=f"A file or folder named '{clean_name}' already exists in this folder. Please choose a different name."), 409
 
             fid = ("fld-" if kind == "folder" else "doc-") + uuid.uuid4().hex[:10]
+            owner_u = _cur_user().lower()
+            folder_rel = _drive_folder_rel(doc, parent_id)
+            user_rel = f"{folder_rel}/{clean_name}" if folder_rel else clean_name
             rec = {
                 "id": fid,
                 "name": clean_name,
@@ -2406,6 +2735,7 @@ def register_nas_office_routes(app, deps: dict):
                 "owner": _cur_user(),
                 "ownerName": _cur_display(),
                 "size": len(content_bytes),
+                "userRelPath": user_rel,
                 "docKey": uuid.uuid4().hex[:16],
                 "starred": False,
                 "trashed": False,
@@ -2414,10 +2744,14 @@ def register_nas_office_routes(app, deps: dict):
                 "createdAt": _now_iso(),
                 "updatedAt": _now_iso(),
             }
-            if kind != "folder":
-                disk_path = docs_storage_root / f"{fid}.{kind}"
+            if kind == "folder":
+                _resolve_under(_user_drive_dir(owner_u), user_rel).mkdir(parents=True, exist_ok=True)
+            else:
+                disk_path = _resolve_under(_user_drive_dir(owner_u), user_rel)
+                disk_path.parent.mkdir(parents=True, exist_ok=True)
                 disk_path.write_bytes(content_bytes)
-                rec["diskFile"] = disk_path.name
+                rec["diskFile"] = f"{_safe_slug(owner_u, 'user')}/{user_rel}"
+                _snapshot_drive_version(doc, rec, disk_path, note="Initial file created (v1)")
             items.insert(0, rec)
             doc["items"] = items
             save_state_doc(conn, "infra_docs", doc)
@@ -2434,12 +2768,13 @@ def register_nas_office_routes(app, deps: dict):
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
             items = list(doc.get("items") or [])
             created = []
+            owner_u = _cur_user().lower()
 
             def _unique_upload_name(base_name: str, pid: str) -> str:
                 existing_low = {
                     str(x.get("name") or "").casefold()
                     for x in items
-                    if not x.get("trashed") and str(x.get("parentId") or "") == pid
+                    if not x.get("trashed") and str(x.get("parentId") or "") == pid and _can_access_drive_item(x)
                 }
                 if base_name.casefold() not in existing_low:
                     return base_name
@@ -2453,6 +2788,7 @@ def register_nas_office_routes(app, deps: dict):
 
             if request.files:
                 parent_id = str(request.form.get("parentId") or "").strip()
+                folder_rel = _drive_folder_rel(doc, parent_id)
                 files_list = request.files.getlist("file") or list(request.files.values())
                 for f in files_list:
                     raw = Path(str(f.filename or "file.bin")).name
@@ -2462,7 +2798,9 @@ def register_nas_office_routes(app, deps: dict):
                     fname = _unique_upload_name(fname, parent_id)
                     ext = Path(fname).suffix.lower().lstrip(".") or "bin"
                     fid = "doc-" + uuid.uuid4().hex[:10]
-                    disk_path = docs_storage_root / f"{fid}.{ext}"
+                    user_rel = f"{folder_rel}/{fname}" if folder_rel else fname
+                    disk_path = _resolve_under(_user_drive_dir(owner_u), user_rel)
+                    disk_path.parent.mkdir(parents=True, exist_ok=True)
                     f.save(str(disk_path))
                     rec = {
                         "id": fid,
@@ -2474,7 +2812,8 @@ def register_nas_office_routes(app, deps: dict):
                         "owner": _cur_user(),
                         "ownerName": _cur_display(),
                         "size": int(disk_path.stat().st_size),
-                        "diskFile": disk_path.name,
+                        "userRelPath": user_rel,
+                        "diskFile": f"{_safe_slug(owner_u, 'user')}/{user_rel}",
                         "docKey": uuid.uuid4().hex[:16],
                         "starred": False,
                         "trashed": False,
@@ -2483,17 +2822,22 @@ def register_nas_office_routes(app, deps: dict):
                         "createdAt": _now_iso(),
                         "updatedAt": _now_iso(),
                     }
+                    _snapshot_drive_version(doc, rec, disk_path, note="Initial uploaded file (v1)")
                     items.insert(0, rec)
                     created.append(rec)
             else:
                 body = request.get_json(silent=True) or {}
                 parent_id = str(body.get("parentId") or "").strip()
+                folder_rel = _drive_folder_rel(doc, parent_id)
                 fname = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", str(body.get("filename") or "").strip())
                 if not fname:
                     return jsonify(error="Filename is required."), 400
+                fname = _unique_upload_name(fname, parent_id)
                 ext = Path(fname).suffix.lower().lstrip(".") or "txt"
                 fid = "doc-" + uuid.uuid4().hex[:10]
-                disk_path = docs_storage_root / f"{fid}.{ext}"
+                user_rel = f"{folder_rel}/{fname}" if folder_rel else fname
+                disk_path = _resolve_under(_user_drive_dir(owner_u), user_rel)
+                disk_path.parent.mkdir(parents=True, exist_ok=True)
                 if body.get("contentBase64"):
                     disk_path.write_bytes(base64.b64decode(body["contentBase64"]))
                 else:
@@ -2508,7 +2852,8 @@ def register_nas_office_routes(app, deps: dict):
                     "owner": _cur_user(),
                     "ownerName": _cur_display(),
                     "size": int(disk_path.stat().st_size),
-                    "diskFile": disk_path.name,
+                    "userRelPath": user_rel,
+                    "diskFile": f"{_safe_slug(owner_u, 'user')}/{user_rel}",
                     "docKey": uuid.uuid4().hex[:16],
                     "starred": False,
                     "trashed": False,
@@ -2517,6 +2862,7 @@ def register_nas_office_routes(app, deps: dict):
                     "createdAt": _now_iso(),
                     "updatedAt": _now_iso(),
                 }
+                _snapshot_drive_version(doc, rec, disk_path, note="Initial uploaded file (v1)")
                 items.insert(0, rec)
                 created.append(rec)
 
@@ -2535,7 +2881,7 @@ def register_nas_office_routes(app, deps: dict):
         item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
         if not item or item.get("itemType") != "file" or not _can_access_drive_item(item):
             return jsonify(error="File not found."), 404
-        fp = docs_storage_root / str(item.get("diskFile") or "")
+        fp = _resolve_drive_item_path(doc, item)
         if not fp.is_file():
             return jsonify(error="Stored file missing."), 404
         return send_from_directory(str(fp.parent), fp.name, as_attachment=True, download_name=item["name"])
@@ -2564,9 +2910,9 @@ def register_nas_office_routes(app, deps: dict):
         with db_fn() as conn:
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
         item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
-        if not item or not item.get("diskFile"):
+        if not item or item.get("itemType") != "file":
             return jsonify(error="Drive file not found."), 404
-        fp = docs_storage_root / item["diskFile"]
+        fp = _resolve_drive_item_path(doc, item)
         if not fp.is_file():
             return jsonify(error="Stored file missing."), 404
         return send_from_directory(str(fp.parent), fp.name, as_attachment=False, download_name=item["name"])
@@ -2598,7 +2944,21 @@ def register_nas_office_routes(app, deps: dict):
             )
             if dup:
                 return jsonify(error=f"An item named '{new_name}' already exists in this folder."), 409
+            old_fp = _resolve_drive_item_path(doc, item)
             item["name"] = new_name
+            owner_u = str(item.get("owner") or _cur_user()).lower()
+            folder_rel = _drive_folder_rel(doc, str(item.get("parentId") or ""))
+            new_rel = f"{folder_rel}/{new_name}" if folder_rel else new_name
+            try:
+                new_fp = _resolve_under(_user_drive_dir(owner_u), new_rel)
+                if old_fp.exists() and old_fp != new_fp:
+                    new_fp.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(old_fp), str(new_fp))
+                item["userRelPath"] = new_rel
+                if item.get("itemType") == "file":
+                    item["diskFile"] = f"{_safe_slug(owner_u, 'user')}/{new_rel}"
+            except Exception:
+                pass
             item["updatedAt"] = _now_iso()
             save_state_doc(conn, "infra_docs", doc)
         return jsonify(ok=True, item=item)
@@ -2690,11 +3050,14 @@ def register_nas_office_routes(app, deps: dict):
             item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
             if not item or not _can_access_drive_item(item, need_edit=True):
                 return jsonify(error="Item not found."), 404
-            if item.get("diskFile"):
-                try:
-                    (docs_storage_root / item["diskFile"]).unlink(missing_ok=True)
-                except Exception:
-                    pass
+            try:
+                fp = _resolve_drive_item_path(doc, item)
+                if fp.is_file():
+                    fp.unlink(missing_ok=True)
+                elif fp.is_dir():
+                    shutil.rmtree(fp, ignore_errors=True)
+            except Exception:
+                pass
             doc["items"] = [x for x in (doc.get("items") or []) if x.get("id") != file_id]
             save_state_doc(conn, "infra_docs", doc)
         return jsonify(ok=True)
@@ -2707,10 +3070,59 @@ def register_nas_office_routes(app, deps: dict):
             if guard:
                 return guard
             doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
-        item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
-        if not item or not _can_access_drive_item(item):
-            return jsonify(error="File not found."), 404
-        vers = [v for v in (doc.get("versions") or []) if v.get("fileId") == file_id]
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or not _can_access_drive_item(item):
+                return jsonify(error="File not found."), 404
+            vers = [v for v in (doc.get("versions") or []) if v.get("fileId") == file_id]
+            if not vers and item.get("itemType") == "file":
+                fp = _resolve_drive_item_path(doc, item)
+                if fp.is_file():
+                    _snapshot_drive_version(doc, item, fp, note="Baseline snapshot (v1)")
+                    save_state_doc(conn, "infra_docs", doc)
+                    vers = [v for v in (doc.get("versions") or []) if v.get("fileId") == file_id]
+        return jsonify(ok=True, versions=vers)
+
+    @app.post("/api/docs/files/<file_id>/versions/snapshot")
+    @signed_in
+    def docs_create_version_snapshot(file_id):
+        """Manually save a restorable version snapshot (also sends ONLYOFFICE forcesave if editor is open)."""
+        body = request.get_json(silent=True) or {}
+        note = str(body.get("note") or "Manual version snapshot").strip()[:160]
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or item.get("itemType") != "file" or not _can_access_drive_item(item, need_edit=True):
+                return jsonify(error="File not found or permission denied."), 404
+            oo_cfg = dict(doc.get("onlyoffice") or _default_docs_doc()["onlyoffice"])
+            # Best-effort trigger ONLYOFFICE Command Service forcesave so active edits flush immediately
+            try:
+                cmd_base = str(oo_cfg.get("internalUrl") or f"http://127.0.0.1:{int(oo_cfg.get('port') or 8086)}").rstrip("/")
+                cmd_payload = {"c": "forcesave", "key": str(item.get("docKey") or "")}
+                jwt_sec = str(oo_cfg.get("jwtSecret") or "")
+                hdrs = {"Content-Type": "application/json"}
+                if oo_cfg.get("jwtEnabled", True) and jwt_sec:
+                    tok = jwt_sign_hs256(cmd_payload, jwt_sec)
+                    cmd_payload["token"] = tok
+                    hdrs["Authorization"] = f"Bearer {tok}"
+                req_cmd = urllib.request.Request(
+                    f"{cmd_base}/coauthoring/CommandService.ashx",
+                    data=json.dumps(cmd_payload).encode("utf-8"),
+                    headers=hdrs,
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_cmd, timeout=3) as _r:
+                    _r.read()
+            except Exception:
+                pass
+            fp = _resolve_drive_item_path(doc, item)
+            if not fp.is_file():
+                return jsonify(error="Stored file missing on disk."), 404
+            _snapshot_drive_version(doc, item, fp, note=note)
+            save_state_doc(conn, "infra_docs", doc)
+            vers = [v for v in (doc.get("versions") or []) if v.get("fileId") == file_id]
         return jsonify(ok=True, versions=vers)
 
     @app.post("/api/docs/files/<file_id>/versions/<ver_id>/restore")
@@ -2728,10 +3140,12 @@ def register_nas_office_routes(app, deps: dict):
             if not ver:
                 return jsonify(error="Version not found."), 404
             ver_path = docs_versions_root / str(ver.get("storagePath") or "")
-            dest = docs_storage_root / str(item.get("diskFile") or "")
+            dest = _resolve_drive_item_path(doc, item)
             if not ver_path.is_file():
                 return jsonify(error="Version file missing on disk."), 404
-            _snapshot_drive_version(doc, item, dest, note=f"Auto-backup before restoring {ver_id}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():
+                _snapshot_drive_version(doc, item, dest, note=f"Auto-backup before restoring {ver_id}")
             shutil.copy2(ver_path, dest)
             item["size"] = int(dest.stat().st_size)
             item["docKey"] = uuid.uuid4().hex[:16]
@@ -2888,11 +3302,30 @@ def register_nas_office_routes(app, deps: dict):
                     parsed = urllib.parse.urlparse(dl_url)
                     if parsed.scheme not in ("http", "https"):
                         return jsonify(error=1, message="Invalid download URL scheme"), 400
-                    try:
-                        with urllib.request.urlopen(dl_url, timeout=30) as resp:
-                            raw_bytes = resp.read()
-                    except Exception as exc:
-                        return jsonify(error=1, message=f"Failed fetching saved doc: {exc}"), 502
+                    # Rewrite proxied `/onlyoffice/...` URLs directly to internal Docker `http://onlyoffice:80/...`
+                    # so self-signed HTTPS certs NEVER break ONLYOFFICE auto-save or Version History!
+                    candidate_urls = []
+                    oo_int = str(oo_cfg.get("internalUrl") or "http://onlyoffice:80").rstrip("/")
+                    if "/onlyoffice/" in parsed.path:
+                        rest = parsed.path.split("/onlyoffice/", 1)[1].lstrip("/")
+                        q_s = ("?" + parsed.query) if parsed.query else ""
+                        candidate_urls.append(f"{oo_int}/{rest}{q_s}")
+                    candidate_urls.append(dl_url)
+                    unverified_ctx = ssl._create_unverified_context()
+                    last_dl_err = None
+                    for cand in candidate_urls:
+                        try:
+                            kw = {"timeout": 30}
+                            if cand.lower().startswith("https://"):
+                                kw["context"] = unverified_ctx
+                            with urllib.request.urlopen(cand, **kw) as resp:
+                                raw_bytes = resp.read()
+                            break
+                        except Exception as exc:
+                            last_dl_err = exc
+                            continue
+                    if raw_bytes is None:
+                        return jsonify(error=1, message=f"Failed fetching saved doc: {last_dl_err}"), 502
 
                 if raw_bytes is not None:
                     if claims.get("source") == "nas":
@@ -2906,9 +3339,11 @@ def register_nas_office_routes(app, deps: dict):
                             save_state_doc(conn, "infra_nas", nas_doc)
                     else:
                         item = next((x for x in (doc.get("items") or []) if x.get("id") == claims.get("fileId")), None)
-                        if item and item.get("diskFile"):
-                            dest = docs_storage_root / item["diskFile"]
-                            _snapshot_drive_version(doc, item, dest, note=f"ONLYOFFICE auto-save ({claims.get('actor', 'User')})")
+                        if item and item.get("itemType") == "file":
+                            dest = _resolve_drive_item_path(doc, item)
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            if dest.is_file():
+                                _snapshot_drive_version(doc, item, dest, note=f"ONLYOFFICE auto-save ({claims.get('actor', 'User')})")
                             dest.write_bytes(raw_bytes)
                             item["size"] = len(raw_bytes)
                             item["docKey"] = uuid.uuid4().hex[:16]
@@ -2973,7 +3408,10 @@ def register_nas_office_routes(app, deps: dict):
         "nas_delete_share": nas_delete_share,
         "nas_apply_host": nas_apply_host,
         "nas_diagnose_host": nas_diagnose_host,
+        "nas_list_smb_users": nas_list_smb_users,
         "nas_set_smb_user": nas_set_smb_user,
+        "nas_update_smb_user": nas_update_smb_user,
+        "nas_delete_smb_user": nas_delete_smb_user,
         "nas_share_smbconf": nas_share_smbconf,
         "nas_share_map_script": nas_share_map_script,
         "nas_browse_share": nas_browse_share,
@@ -3007,6 +3445,7 @@ def register_nas_office_routes(app, deps: dict):
         "docs_restore_item": docs_restore_item,
         "docs_purge_item": docs_purge_item,
         "docs_list_versions": docs_list_versions,
+        "docs_create_version_snapshot": docs_create_version_snapshot,
         "docs_restore_version": docs_restore_version,
         "docs_onlyoffice_editor_config": docs_onlyoffice_editor_config,
         "docs_onlyoffice_callback": docs_onlyoffice_callback,

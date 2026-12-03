@@ -23112,6 +23112,7 @@ from infra_suite import (
     _save_state_doc as _infra_save_state_doc,
 )
 from nas_office_suite import register_nas_office_routes as _register_nas_office_routes
+from migration_suite import register_migration_routes as _register_migration_routes
 
 _register_infra_routes(app, {
     "db": lambda: db(),
@@ -23133,6 +23134,20 @@ _register_nas_office_routes(app, {
     "updater_ipc": lambda payload, timeout=180: _updater_ipc(payload, timeout=timeout),
     "app_secret": APP_SECRET,
     "base_dir": ROOT,
+    "uploads_dir": UPLOAD_DIR,
+    "get_state_doc": _infra_get_state_doc,
+    "save_state_doc": _infra_save_state_doc,
+    "check_module_pin": lambda _conn, mod: app.infra_helpers["check_global_module_pin"](
+        mod, write=request.method in ("POST", "PUT", "PATCH", "DELETE")
+    ),
+})
+
+_register_migration_routes(app, {
+    "db": lambda: db(),
+    "signed_in": signed_in,
+    "admin_only": administrator,
+    "updater_ipc": lambda payload, timeout=180: _updater_ipc(payload, timeout=timeout),
+    "app_secret": APP_SECRET,
     "uploads_dir": UPLOAD_DIR,
     "get_state_doc": _infra_get_state_doc,
     "save_state_doc": _infra_save_state_doc,

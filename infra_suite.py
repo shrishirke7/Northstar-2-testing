@@ -51,7 +51,7 @@ INFRA_MODULE_IDS = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
 PIN_PROTECTED_MODULES = ("pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster")
 ALL_LOCKABLE_MODULES = (
     "overview", "assets", "data_center", "surveillance", "tickets", "messages", "tasks",
-    "ad", "printers", "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster", "nas", "docs",
+    "ad", "printers", "pxe", "remotedesk", "endpoint", "kvm", "ssh", "cluster", "nas", "docs", "migration",
     "visitors", "gatepass", "maintenance", "ageing", "parts", "users", "departments",
     "factories", "software", "firmware", "credentials", "network", "networkmap",
     "snmp", "notifications", "reports", "valuation", "billing", "backups", "settings",

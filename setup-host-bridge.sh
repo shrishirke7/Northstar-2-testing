@@ -31,12 +31,12 @@ echo "======================================================================"
 export DEBIAN_FRONTEND=noninteractive
 export NEEDRESTART_MODE=a
 
-echo "==> [1/6] Installing native Ubuntu KVM & Samba NAS packages (non-interactive)..."
+echo "==> [1/6] Installing native Ubuntu KVM, Samba NAS & RSYNC Migration packages (non-interactive)..."
 if command -v apt-get >/dev/null 2>&1; then
   apt-get update -y >/dev/null 2>&1 || true
   apt-get install -y --no-install-recommends \
     python3 git curl qemu-kvm libvirt-daemon-system libvirt-clients virtinst bridge-utils qemu-utils \
-    samba smbclient acl rsync lsyncd || true
+    samba smbclient cifs-utils sshpass acl rsync lsyncd || true
   apt-get install -y zfsutils-linux >/dev/null 2>&1 || true
 fi
 
@@ -53,9 +53,9 @@ if command -v virsh >/dev/null 2>&1; then
   virsh net-autostart default >/dev/null 2>&1 || true
 fi
 
-echo "==> [3/6] Preparing unified NAS shared storage, KVM ISOs & PXE config..."
+echo "==> [3/6] Preparing unified NAS shared storage, Cloud Drive SMB folders, KVM ISOs & Migration mount root..."
 groupadd -f sambashare 2>/dev/null || true
-mkdir -p "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" "$INSTALL_DIR/pxe-config" "$INSTALL_DIR/rustdesk-data"
+mkdir -p "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/cloud_drive" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" "$INSTALL_DIR/pxe-config" "$INSTALL_DIR/rustdesk-data" /mnt/northstar-migrate
 if [[ ! -f "$INSTALL_DIR/pxe-config/dnsmasq.conf" ]]; then
   cat > "$INSTALL_DIR/pxe-config/dnsmasq.conf" <<EOF
 # Managed by Northstar PXE Module
@@ -66,11 +66,23 @@ dhcp-range=$SERVER_IP,proxy
 EOF
 fi
 chmod 755 "$INSTALL_DIR/uploads" "$INSTALL_DIR/uploads/kvm_isos" "$INSTALL_DIR/uploads/pxe_images" 2>/dev/null || true
-chgrp -R sambashare "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
-chmod -R 2775 "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
+# Grant traverse-only (--x) ACL to group sambashare on ancestor directories (e.g. /home/erpclusture1)
+# so Samba users can cleanly enter uploads/nas_shares & uploads/cloud_drive without listing parent home dirs!
 if command -v setfacl >/dev/null 2>&1; then
-  setfacl -R -m g:sambashare:rwx -m d:g:sambashare:rwx -m u:10001:rwx -m d:u:10001:rwx "$INSTALL_DIR/uploads/nas_shares" 2>/dev/null || true
+  CUR_ANC="$INSTALL_DIR/uploads"
+  while [[ "$CUR_ANC" != "/" && -n "$CUR_ANC" ]]; do
+    setfacl -m g:sambashare:--x "$CUR_ANC" 2>/dev/null || true
+    CUR_ANC="$(dirname "$CUR_ANC")"
+  done
 fi
+for SMB_DIR in "$INSTALL_DIR/uploads/nas_shares" "$INSTALL_DIR/uploads/cloud_drive"; do
+  chgrp -R sambashare "$SMB_DIR" 2>/dev/null || true
+  chmod 2775 "$SMB_DIR" 2>/dev/null || true
+  chmod -R g+rwX "$SMB_DIR" 2>/dev/null || true
+  if command -v setfacl >/dev/null 2>&1; then
+    setfacl -R -m g:sambashare:rwx -m d:g:sambashare:rwx -m u:10001:rwx -m d:u:10001:rwx "$SMB_DIR" 2>/dev/null || true
+  fi
+done
 
 echo "==> [4/6] Opening UFW firewall ports (Samba, ONLYOFFICE, Wazuh, RustDesk, Guacamole)..."
 if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then

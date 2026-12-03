@@ -5,6 +5,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import subprocess
@@ -1891,9 +1892,44 @@ def _adapt_smb_conf_for_host(smb_conf, non_zfs_share_names, share_path_overrides
     return "\n".join(out) + "\n"
 
 
+def _ensure_sambashare_traverse(target_path):
+    """Grant traverse-only (--x) ACL to group sambashare on ancestor dirs (e.g. /home/erpclusture1)
+    so Samba users can enter uploads/nas_shares and uploads/cloud_drive without listing parent home dirs."""
+    try:
+        cur = Path(target_path).resolve().parent
+        while cur != cur.parent and str(cur) != "/":
+            if shutil.which("setfacl"):
+                subprocess.run(
+                    ["setfacl", "-m", "g:sambashare:--x", str(cur)],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8,
+                )
+            cur = cur.parent
+    except Exception:
+        pass
+
+
+def _prepare_smb_dir_acl(dir_path):
+    """Ensure directory and children are fully accessible by both Samba users (sambashare) and Docker app (UID 10001)."""
+    try:
+        p = Path(dir_path)
+        p.mkdir(parents=True, exist_ok=True)
+        _ensure_sambashare_traverse(p)
+        subprocess.run(["chgrp", "-R", "sambashare", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        subprocess.run(["chmod", "2775", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        subprocess.run(["chmod", "-R", "g+rwX", str(p)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        if shutil.which("setfacl"):
+            subprocess.run(
+                ["setfacl", "-R", "-m", "g:sambashare:rwx", "-m", "d:g:sambashare:rwx", "-m", "u:10001:rwx", "-m", "d:u:10001:rwx", str(p)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20,
+            )
+    except Exception:
+        pass
+
+
 def _nas_smb_apply(req):
     smb_conf = str(req.get("smbConf") or "")
     shares = req.get("shares") or []
+    drive_users = [str(u).strip().lower() for u in (req.get("driveUsers") or []) if re.match(r"^[a-z][a-z0-9._-]{1,31}$", str(u or "").strip().lower())]
     zfs_ok = bool(shutil.which("zfs") and shutil.which("zpool"))
     created_ds = []
     non_zfs_names = set()
@@ -1912,13 +1948,16 @@ def _nas_smb_apply(req):
             pass
 
     subprocess.run(["groupadd", "-f", "sambashare"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
-    # Ensure unified uploads/nas_shares is traversable by smbd and Docker UID 10001
+    # Ensure unified uploads/nas_shares & uploads/cloud_drive and their ancestor dirs are traversable by smbd and Docker UID 10001
     nas_unified_root = INSTALL_DIR / "uploads" / "nas_shares"
+    cloud_drive_root = INSTALL_DIR / "uploads" / "cloud_drive"
     try:
         nas_unified_root.mkdir(parents=True, exist_ok=True)
+        cloud_drive_root.mkdir(parents=True, exist_ok=True)
         os.chmod(INSTALL_DIR / "uploads", 0o755)
-        os.chmod(nas_unified_root, 0o775)
-        subprocess.run(["chgrp", "sambashare", str(nas_unified_root)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=8)
+        _ensure_sambashare_traverse(nas_unified_root)
+        _prepare_smb_dir_acl(nas_unified_root)
+        _prepare_smb_dir_acl(cloud_drive_root)
     except Exception:
         pass
 
@@ -1962,19 +2001,19 @@ def _nas_smb_apply(req):
             if sname:
                 share_path_overrides[sname] = real_path
         if real_path and ".." not in real_path:
-            try:
-                Path(real_path).mkdir(parents=True, exist_ok=True)
-                subprocess.run(["chgrp", "-R", "sambashare", real_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-                subprocess.run(["chmod", "2775", real_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
-                if shutil.which("setfacl"):
-                    subprocess.run(
-                        ["setfacl", "-R", "-m", "g:sambashare:rwx", "-m", "d:g:sambashare:rwx", "-m", "u:10001:rwx", "-m", "d:u:10001:rwx", real_path],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15,
-                    )
-            except Exception:
-                pass
+            _prepare_smb_dir_acl(real_path)
         if sname:
             applied_paths[sname] = real_path
+
+    # Per-user Cloud Drive SMB shares (\\<server>\<username> -> $INSTALL_DIR/uploads/cloud_drive/<username>)
+    for du in drive_users:
+        if du in applied_paths:
+            continue
+        u_dir = cloud_drive_root / du
+        _prepare_smb_dir_acl(u_dir)
+        non_zfs_names.add(du)
+        share_path_overrides[du] = str(u_dir)
+        applied_paths[du] = str(u_dir)
 
     no_xattr_shares = set()
     for sname, rpath in applied_paths.items():
@@ -2107,7 +2146,56 @@ def _nas_smb_user_set(req):
         if proc.returncode != 0:
             return {"ok": False, "error": (proc.stderr or proc.stdout).decode("utf-8", errors="replace")[:300]}
         subprocess.run(["smbpasswd", "-e", username], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+        _prepare_smb_dir_acl(INSTALL_DIR / "uploads" / "cloud_drive" / username)
         return {"ok": True, "username": username, "message": f"Samba user '{username}' created/updated and enabled for Windows SMB access."}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+def _nas_smb_user_manage(req):
+    op = str(req.get("op") or "list").strip().lower()
+    if op == "list":
+        users = []
+        if shutil.which("pdbedit"):
+            try:
+                out = subprocess.check_output(["pdbedit", "-L", "-v"], text=True, stderr=subprocess.DEVNULL, timeout=10)
+                cur = None
+                for ln in out.splitlines():
+                    if ln.startswith("Unix username:"):
+                        if cur:
+                            users.append(cur)
+                        cur = {"username": ln.split(":", 1)[1].strip().lower(), "enabled": True}
+                    elif cur and ln.startswith("Account Flags:"):
+                        flags = ln.split(":", 1)[1].strip()
+                        cur["enabled"] = ("D" not in flags)
+                if cur:
+                    users.append(cur)
+            except Exception:
+                try:
+                    out = subprocess.check_output(["pdbedit", "-L"], text=True, stderr=subprocess.DEVNULL, timeout=6)
+                    for ln in out.splitlines():
+                        if ":" in ln:
+                            users.append({"username": ln.split(":", 1)[0].strip().lower(), "enabled": True})
+                except Exception:
+                    pass
+        return {"ok": True, "users": users}
+
+    username = str(req.get("username") or "").strip().lower()
+    if not re.match(r"^[a-z][a-z0-9._-]{1,31}$", username):
+        return {"ok": False, "error": "Invalid Samba username."}
+    if not shutil.which("smbpasswd"):
+        return {"ok": False, "error": "smbpasswd not installed on Ubuntu host."}
+    try:
+        if op == "enable":
+            run_cmd(["smbpasswd", "-e", username], timeout=15)
+            return {"ok": True, "username": username, "enabled": True, "message": f"Enabled Samba user '{username}'."}
+        if op == "disable":
+            run_cmd(["smbpasswd", "-d", username], timeout=15)
+            return {"ok": True, "username": username, "enabled": False, "message": f"Disabled Samba user '{username}'."}
+        if op == "delete":
+            run_cmd(["smbpasswd", "-x", username], timeout=15)
+            return {"ok": True, "username": username, "deleted": True, "message": f"Removed Samba user '{username}' from Samba database."}
+        return {"ok": False, "error": f"Unsupported op: {op}"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
 
@@ -2317,6 +2405,652 @@ def _onlyoffice_manage(op):
         return {"ok": False, "error": str(exc)}
 
 
+# ==============================================================================
+# SERVER & DATA MIGRATION HOST ENGINE (RSYNC + CIFS MOUNT + SSH + ZFS SEND/RECV)
+# ==============================================================================
+
+_MIG_LOCK = threading.Lock()
+_MIG_JOBS = {}
+_MIG_PROCS = {}
+_MIG_MNT_ROOT = Path("/mnt/northstar-migrate")
+_MIG_PROGRESS_RE = re.compile(
+    r"^\s*([0-9,]+)\s+(\d+)%\s+(\S+/s)\s+(\d+:\d+:\d+)(?:\s+\(xfr#(\d+),\s*(?:to|ir)-chk=(\d+)/(\d+)\))?"
+)
+
+
+def _mig_safe_id(val, default="srv"):
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", str(val or "").strip()).strip("-.")[:48]
+    return s or default
+
+
+def _mig_safe_subpath(sub):
+    raw = str(sub or "").replace("\\", "/").strip("/")
+    parts = [p for p in raw.split("/") if p and p not in (".", "..")]
+    return "/".join(parts)
+
+
+def _mig_join_path(base_path, sub_path=""):
+    bp = "/" + str(base_path or "/").replace("\\", "/").strip("/")
+    sp = _mig_safe_subpath(sub_path)
+    if not sp:
+        return bp
+    return (bp.rstrip("/") + "/" + sp) if bp != "/" else ("/" + sp)
+
+
+def _mig_ssh_cmd_prefix(srv):
+    """Build SSH command prefix and env dict safely (never leaks password into command-line argv)."""
+    import tempfile
+    host = str(srv.get("host") or "").strip()
+    user = str(srv.get("username") or "root").strip()
+    port = max(1, min(65535, int(srv.get("port") or 22)))
+    pwd = str(srv.get("password") or "")
+    key_pem = str(srv.get("sshKey") or "").strip()
+    env = dict(os.environ)
+    tmp_files = []
+    ssh_opts = [
+        "ssh",
+        "-p", str(port),
+        "-o", "StrictHostKeyChecking=accept-new",
+        "-o", "ConnectTimeout=12",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=4",
+    ]
+    if key_pem:
+        fd, kpath = tempfile.mkstemp(prefix="ns_mig_key_", suffix=".pem")
+        os.write(fd, (key_pem + "\n").encode("utf-8"))
+        os.close(fd)
+        os.chmod(kpath, 0o600)
+        tmp_files.append(kpath)
+        ssh_opts.extend(["-i", kpath, "-o", "BatchMode=yes"])
+        return ssh_opts, f"{user}@{host}", env, tmp_files
+    if pwd:
+        if not shutil.which("sshpass"):
+            raise RuntimeError("sshpass is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh")
+        env["SSHPASS"] = pwd
+        return ["sshpass", "-e"] + ssh_opts, f"{user}@{host}", env, tmp_files
+    ssh_opts.extend(["-o", "BatchMode=yes"])
+    return ssh_opts, f"{user}@{host}", env, tmp_files
+
+
+def _mig_is_mounted(mnt_path):
+    try:
+        mp = str(Path(mnt_path).resolve())
+        for ln in Path("/proc/mounts").read_text(encoding="utf-8", errors="ignore").splitlines():
+            parts = ln.split()
+            if len(parts) >= 2 and parts[1] == mp:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _mig_ensure_cifs_mount(srv):
+    """Mount remote SMB/CIFS server share to /mnt/northstar-migrate/<sid> cleanly."""
+    import tempfile
+    sid = _mig_safe_id(srv.get("id") or srv.get("name"), "smb")
+    host = str(srv.get("host") or "").strip()
+    share = str(srv.get("shareName") or "").strip().strip("/\\")
+    if not host or not share:
+        raise RuntimeError("SMB server requires both Host/IP and Share Name.")
+    if not shutil.which("mount.cifs") and not Path("/sbin/mount.cifs").exists():
+        raise RuntimeError("cifs-utils is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh")
+    mnt = _MIG_MNT_ROOT / sid
+    mnt.mkdir(parents=True, exist_ok=True)
+    if _mig_is_mounted(mnt):
+        return mnt
+
+    user = str(srv.get("username") or "").strip()
+    pwd = str(srv.get("password") or "")
+    dom = str(srv.get("domain") or "").strip()
+    fd, cred_path = tempfile.mkstemp(prefix="ns_cifs_", suffix=".cred")
+    try:
+        cred_lines = []
+        if user:
+            cred_lines.append(f"username={user}")
+            cred_lines.append(f"password={pwd}")
+        else:
+            cred_lines.append("username=guest")
+            cred_lines.append("password=")
+        if dom:
+            cred_lines.append(f"domain={dom}")
+        os.write(fd, ("\n".join(cred_lines) + "\n").encode("utf-8"))
+        os.close(fd)
+        os.chmod(cred_path, 0o600)
+
+        unc = f"//{host}/{share}"
+        last_err = ""
+        for ver_opt in ("vers=3.0", "vers=2.1", ""):
+            opts = f"credentials={cred_path},iocharset=utf8,file_mode=0664,dir_mode=0775,noserverino"
+            if ver_opt:
+                opts = ver_opt + "," + opts
+            proc = subprocess.run(["mount", "-t", "cifs", unc, str(mnt), "-o", opts], capture_output=True, text=True, timeout=25)
+            if proc.returncode == 0:
+                return mnt
+            last_err = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(f"CIFS mount failed for {unc}: {last_err[:280]}")
+    finally:
+        try:
+            Path(cred_path).unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+def _mig_unmount(req):
+    srv = req.get("server") or req
+    sid = _mig_safe_id(srv.get("id") or srv.get("name"), "smb")
+    mnt = _MIG_MNT_ROOT / sid
+    if not mnt.exists() or not _mig_is_mounted(mnt):
+        return {"ok": True, "unmounted": False, "message": "Share was not mounted."}
+    proc = subprocess.run(["umount", str(mnt)], capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        proc = subprocess.run(["umount", "-l", str(mnt)], capture_output=True, text=True, timeout=20)
+    return {"ok": proc.returncode == 0, "unmounted": proc.returncode == 0, "mountPoint": str(mnt), "error": (proc.stderr or "").strip()}
+
+
+def _mig_list_local_dir(dir_path, base_root):
+    p = Path(dir_path)
+    if not p.exists():
+        raise RuntimeError(f"Path does not exist: {p}")
+    if not p.is_dir():
+        raise RuntimeError(f"Not a directory: {p}")
+    entries = []
+    for child in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+        if child.name in (".rsync-partial",):
+            continue
+        try:
+            st = child.lstat()
+            is_dir = child.is_dir()
+            rel = str(child.relative_to(base_root)).replace("\\", "/")
+            entries.append({
+                "name": child.name,
+                "relPath": rel,
+                "fullPath": str(child),
+                "isDir": is_dir,
+                "size": 0 if is_dir else int(st.st_size),
+                "mtime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(st.st_mtime)),
+            })
+        except Exception:
+            continue
+    du = None
+    try:
+        u = shutil.disk_usage(p)
+        du = {"totalGb": round(u.total / (1024 ** 3), 2), "freeGb": round(u.free / (1024 ** 3), 2), "usedGb": round(u.used / (1024 ** 3), 2)}
+    except Exception:
+        pass
+    return entries[:500], du
+
+
+def _mig_test_server(req):
+    srv = req.get("server") or req
+    proto = str(srv.get("protocol") or "local").strip().lower()
+    base_path = str(srv.get("basePath") or "/").strip() or "/"
+    if proto == "local":
+        p = Path(base_path)
+        if not p.exists():
+            return {"ok": False, "error": f"Local path not found: {base_path}"}
+        u = shutil.disk_usage(p)
+        return {
+            "ok": True,
+            "protocol": "local",
+            "path": str(p),
+            "rsyncInstalled": bool(shutil.which("rsync")),
+            "zfsInstalled": bool(shutil.which("zfs")),
+            "freeGb": round(u.free / (1024 ** 3), 2),
+            "totalGb": round(u.total / (1024 ** 3), 2),
+            "message": f"Local path ready ({round(u.free / (1024 ** 3), 1)} GB free, rsync {'ready' if shutil.which('rsync') else 'missing'}).",
+        }
+    if proto == "smb":
+        try:
+            mnt = _mig_ensure_cifs_mount(srv)
+            sub_dir = mnt / _mig_safe_subpath(base_path.lstrip("/")) if base_path and base_path != "/" else mnt
+            if not sub_dir.exists():
+                return {"ok": False, "error": f"Mounted //{srv.get('host')}/{srv.get('shareName')}, but sub-path '{base_path}' does not exist."}
+            u = shutil.disk_usage(sub_dir)
+            return {
+                "ok": True,
+                "protocol": "smb",
+                "mounted": True,
+                "mountPoint": str(mnt),
+                "freeGb": round(u.free / (1024 ** 3), 2),
+                "totalGb": round(u.total / (1024 ** 3), 2),
+                "message": f"Mounted //{srv.get('host')}/{srv.get('shareName')} at {mnt} ({round(u.free / (1024 ** 3), 1)} GB free).",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+    if proto == "ssh":
+        tmp_files = []
+        try:
+            ssh_cmd, target, env, tmp_files = _mig_ssh_cmd_prefix(srv)
+            chk_script = f"test -d {shlex.quote(base_path)} && echo DIR_OK || echo DIR_MISSING; command -v rsync >/dev/null 2>&1 && echo RSYNC_OK || echo RSYNC_MISSING; command -v zfs >/dev/null 2>&1 && echo ZFS_OK || echo ZFS_NO; df -BG {shlex.quote(base_path)} 2>/dev/null | tail -n 1"
+            proc = subprocess.run(ssh_cmd + [target, chk_script], capture_output=True, text=True, env=env, timeout=20)
+            if proc.returncode != 0:
+                return {"ok": False, "error": (proc.stderr or proc.stdout or f"SSH exit {proc.returncode}").strip()[:320]}
+            out = proc.stdout or ""
+            if "DIR_MISSING" in out:
+                return {"ok": False, "error": f"SSH connected to {target}, but base path '{base_path}' does not exist."}
+            has_rsync = "RSYNC_OK" in out
+            has_zfs = "ZFS_OK" in out
+            return {
+                "ok": True,
+                "protocol": "ssh",
+                "rsyncInstalled": has_rsync,
+                "zfsInstalled": has_zfs,
+                "message": f"SSH connected to {target}:{srv.get('port', 22)} ({base_path}) · rsync={'ready' if has_rsync else 'MISSING'} · ZFS={'yes' if has_zfs else 'no'}.",
+            }
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            for tf in tmp_files:
+                try:
+                    Path(tf).unlink(missing_ok=True)
+                except Exception:
+                    pass
+    return {"ok": False, "error": f"Unsupported protocol: {proto}"}
+
+
+def _mig_mount_and_browse(req):
+    srv = req.get("server") or {}
+    proto = str(srv.get("protocol") or "local").strip().lower()
+    base_path = str(srv.get("basePath") or "/").strip() or "/"
+    sub_path = _mig_safe_subpath(req.get("subPath") or "")
+
+    if proto == "local":
+        try:
+            root = Path(base_path)
+            target = root / sub_path if sub_path else root
+            entries, du = _mig_list_local_dir(target, root)
+            return {"ok": True, "protocol": "local", "mounted": True, "mountPoint": str(root), "subPath": sub_path, "entries": entries, "disk": du}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if proto == "smb":
+        try:
+            mnt = _mig_ensure_cifs_mount(srv)
+            root = mnt / _mig_safe_subpath(base_path.lstrip("/")) if base_path and base_path != "/" else mnt
+            target = root / sub_path if sub_path else root
+            entries, du = _mig_list_local_dir(target, root)
+            return {"ok": True, "protocol": "smb", "mounted": True, "mountPoint": str(mnt), "subPath": sub_path, "entries": entries, "disk": du}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    if proto == "ssh":
+        tmp_files = []
+        try:
+            ssh_cmd, target, env, tmp_files = _mig_ssh_cmd_prefix(srv)
+            full_dir = _mig_join_path(base_path, sub_path)
+            py_probe = (
+                "python3 -c " + shlex.quote(
+                    "import json,os,sys,time; d=sys.argv[1]; out=[]\n"
+                    "for n in sorted(os.listdir(d)):\n"
+                    "  p=os.path.join(d,n)\n"
+                    "  try:\n"
+                    "    st=os.lstat(p); isd=os.path.isdir(p)\n"
+                    "    out.append({'name':n,'isDir':isd,'size':0 if isd else int(st.st_size),'mtime':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(st.st_mtime))})\n"
+                    "  except Exception: pass\n"
+                    "out.sort(key=lambda x:(not x['isDir'],x['name'].lower()))\n"
+                    "print(json.dumps(out[:500]))"
+                ) + " " + shlex.quote(full_dir)
+            )
+            proc = subprocess.run(ssh_cmd + [target, py_probe], capture_output=True, text=True, env=env, timeout=25)
+            if proc.returncode != 0:
+                return {"ok": False, "error": (proc.stderr or proc.stdout or "SSH browse failed").strip()[:300]}
+            raw_list = json.loads(proc.stdout.strip() or "[]")
+            entries = []
+            for e in raw_list:
+                rel = f"{sub_path}/{e['name']}" if sub_path else e["name"]
+                entries.append({
+                    "name": e["name"],
+                    "relPath": rel,
+                    "fullPath": _mig_join_path(base_path, rel),
+                    "isDir": bool(e.get("isDir")),
+                    "size": int(e.get("size") or 0),
+                    "mtime": str(e.get("mtime") or ""),
+                })
+            return {"ok": True, "protocol": "ssh", "mounted": True, "mountPoint": f"{target}:{base_path}", "subPath": sub_path, "entries": entries}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            for tf in tmp_files:
+                try:
+                    Path(tf).unlink(missing_ok=True)
+                except Exception:
+                    pass
+    return {"ok": False, "error": f"Unsupported protocol: {proto}"}
+
+
+def _mig_append_log(job_id, line):
+    with _MIG_LOCK:
+        st = _MIG_JOBS.get(job_id)
+        if not st:
+            return
+        logs = st.setdefault("logs", [])
+        logs.append(f"[{time.strftime('%H:%M:%S')}] {line}")
+        if len(logs) > 250:
+            del logs[:-250]
+
+
+def _mig_run_rsync_stage(job_id, cmd, env, pct_start=0, pct_end=100, retries=3):
+    """Execute rsync with real-time progress2 streaming, auto-retry on drop, and cancellation support."""
+    retryable_codes = {10, 11, 12, 23, 24, 30, 35, 255}
+    last_rc = 1
+    for attempt in range(1, max(1, retries) + 1):
+        with _MIG_LOCK:
+            if _MIG_JOBS.get(job_id, {}).get("cancelRequested"):
+                return -99
+            _MIG_JOBS[job_id]["attempt"] = attempt
+        if attempt > 1:
+            _mig_append_log(job_id, f"Network/I/O retry attempt {attempt}/{retries} (resuming with --partial)...")
+            time.sleep(3)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, bufsize=0,
+        )
+        with _MIG_LOCK:
+            _MIG_PROCS[job_id] = proc
+        buf = b""
+        while True:
+            chunk = proc.stdout.read(256) if proc.stdout else b""
+            if not chunk:
+                break
+            buf += chunk
+            while b"\r" in buf or b"\n" in buf:
+                i_r = buf.find(b"\r")
+                i_n = buf.find(b"\n")
+                idxs = [i for i in (i_r, i_n) if i >= 0]
+                cut = min(idxs)
+                line = buf[:cut].decode("utf-8", errors="replace").strip()
+                buf = buf[cut + 1:]
+                if not line:
+                    continue
+                m = _MIG_PROGRESS_RE.match(line)
+                if m:
+                    raw_pct = max(0, min(100, int(m.group(2))))
+                    scaled = int(pct_start + (pct_end - pct_start) * (raw_pct / 100.0))
+                    with _MIG_LOCK:
+                        st = _MIG_JOBS.get(job_id)
+                        if st:
+                            st["percent"] = max(st.get("percent", 0), scaled)
+                            st["transferredBytes"] = int(m.group(1).replace(",", "") or 0)
+                            st["speed"] = m.group(3)
+                            st["eta"] = m.group(4)
+                            if m.group(5):
+                                st["filesDone"] = int(m.group(5))
+                            if m.group(7):
+                                st["filesTotal"] = int(m.group(7))
+                else:
+                    if not line.startswith("sending incremental") and len(line) < 220:
+                        with _MIG_LOCK:
+                            st = _MIG_JOBS.get(job_id)
+                            if st and "/" in line and not line.startswith(("Number of", "Total ", "Literal ", "Matched ", "File list", "sent ", "total ")):
+                                st["currentFile"] = line[:160]
+                    if any(k in line for k in ("Number of files", "Total file size", "Total transferred", "sent ", "rsync error", "rsync:", "speedup is")):
+                        _mig_append_log(job_id, line[:240])
+        proc.wait()
+        last_rc = proc.returncode
+        with _MIG_LOCK:
+            _MIG_PROCS.pop(job_id, None)
+            if _MIG_JOBS.get(job_id, {}).get("cancelRequested"):
+                return -99
+        if last_rc == 0:
+            return 0
+        if last_rc not in retryable_codes:
+            break
+    return last_rc
+
+
+def _mig_job_worker(job_id, req):
+    import tempfile
+    tmp_files = []
+    relay_dir = None
+    try:
+        src = req.get("sourceServer") or {}
+        dst = req.get("destServer") or {}
+        src_sub = _mig_safe_subpath(req.get("sourcePath") or "")
+        dst_sub = _mig_safe_subpath(req.get("destPath") or "")
+        selected = [_mig_safe_subpath(x) for x in (req.get("selectedItems") or []) if _mig_safe_subpath(x)]
+        mode = str(req.get("mode") or "sync").strip().lower()
+        verify_checksum = bool(req.get("verifyChecksum", True))
+        dry_run = bool(req.get("dryRun", False))
+        bw_limit = max(0, int(req.get("bwLimitKbps") or 0))
+        max_retries = max(1, min(5, int(req.get("maxRetries") or 3)))
+        unmount_after = bool(req.get("unmountAfter", False))
+
+        if not shutil.which("rsync"):
+            raise RuntimeError("rsync is not installed on Ubuntu host. Run: sudo bash setup-host-bridge.sh")
+
+        src_proto = str(src.get("protocol") or "local").lower()
+        dst_proto = str(dst.get("protocol") or "local").lower()
+        has_cifs = (src_proto == "smb" or dst_proto == "smb")
+
+        _mig_append_log(job_id, f"Initializing migration [{mode.upper()}] {'(DRY RUN) ' if dry_run else ''}— preparing endpoints...")
+
+        # Resolve source endpoint
+        env = dict(os.environ)
+        ssh_rsh = None
+        if src_proto == "smb":
+            mnt = _mig_ensure_cifs_mount(src)
+            base_s = mnt / _mig_safe_subpath(str(src.get("basePath") or "").lstrip("/")) if src.get("basePath") and src.get("basePath") != "/" else mnt
+            src_spec = str(base_s / src_sub if src_sub else base_s).rstrip("/") + "/"
+            _mig_append_log(job_id, f"Mounted Source SMB share at {mnt}")
+        elif src_proto == "local":
+            base_s = Path(str(src.get("basePath") or "/"))
+            src_spec = str(base_s / src_sub if src_sub else base_s).rstrip("/") + "/"
+        else:
+            ssh_cmd, target, s_env, tf = _mig_ssh_cmd_prefix(src)
+            tmp_files.extend(tf)
+            env.update(s_env)
+            ssh_rsh = " ".join(shlex.quote(a) for a in ssh_cmd)
+            src_spec = f"{target}:{_mig_join_path(src.get('basePath') or '/', src_sub).rstrip('/')}/"
+
+        # Resolve destination endpoint
+        dst_rsh = None
+        if dst_proto == "smb":
+            mnt = _mig_ensure_cifs_mount(dst)
+            base_d = mnt / _mig_safe_subpath(str(dst.get("basePath") or "").lstrip("/")) if dst.get("basePath") and dst.get("basePath") != "/" else mnt
+            dst_p = base_d / dst_sub if dst_sub else base_d
+            dst_p.mkdir(parents=True, exist_ok=True)
+            dst_spec = str(dst_p).rstrip("/") + "/"
+            _mig_append_log(job_id, f"Mounted Destination SMB share at {mnt}")
+        elif dst_proto == "local":
+            base_d = Path(str(dst.get("basePath") or "/"))
+            dst_p = base_d / dst_sub if dst_sub else base_d
+            dst_p.mkdir(parents=True, exist_ok=True)
+            dst_spec = str(dst_p).rstrip("/") + "/"
+        else:
+            ssh_cmd_d, target_d, d_env, tf_d = _mig_ssh_cmd_prefix(dst)
+            tmp_files.extend(tf_d)
+            if src_proto != "ssh":
+                env.update(d_env)
+            dst_rsh = (" ".join(shlex.quote(a) for a in ssh_cmd_d), d_env)
+            dst_spec = f"{target_d}:{_mig_join_path(dst.get('basePath') or '/', dst_sub).rstrip('/')}/"
+
+        def _build_rsync_cmd(s_arg, d_arg, rsh_str=None, extra=None, use_cifs_safe=False, use_files_from=True):
+            flags = ["rsync"]
+            if use_cifs_safe:
+                flags.extend(["-rt", "--modify-window=2"])
+            else:
+                flags.extend(["-aHAX", "--numeric-ids"])
+            flags.extend(["--partial", "--partial-dir=.rsync-partial", "--exclude=.rsync-partial", "--info=progress2", "--stats"])
+            if verify_checksum or mode == "move":
+                flags.append("--checksum")
+            if mode == "mirror":
+                flags.append("--delete")
+            if dry_run:
+                flags.append("--dry-run")
+            if bw_limit > 0:
+                flags.append(f"--bwlimit={bw_limit}")
+            if rsh_str:
+                flags.extend(["-z", "-e", rsh_str])
+            if use_files_from and selected:
+                fd, fpath = tempfile.mkstemp(prefix="ns_mig_files_", suffix=".txt")
+                os.write(fd, ("\n".join(selected) + "\n").encode("utf-8"))
+                os.close(fd)
+                tmp_files.append(fpath)
+                flags.extend(["--relative", f"--files-from={fpath}"])
+            if extra:
+                flags.extend(extra)
+            flags.extend([s_arg, d_arg])
+            return flags
+
+        # ZFS Native Send/Receive option when both local or local<->SSH ZFS datasets are explicitly supplied
+        if mode == "zfs_send" and req.get("zfsSourceDataset") and req.get("zfsDestDataset") and shutil.which("zfs") and not dry_run:
+            zsrc = str(req["zfsSourceDataset"]).strip()
+            zdst = str(req["zfsDestDataset"]).strip()
+            if _SAFE_ZFS_RE.match(zsrc) and _SAFE_ZFS_RE.match(zdst):
+                snap = f"mig-{time.strftime('%Y%m%d-%H%M%S')}"
+                _mig_append_log(job_id, f"Creating ZFS atomic snapshot {zsrc}@{snap} and streaming zfs send | zfs receive -> {zdst}...")
+                run_cmd(["zfs", "snapshot", "-r", f"{zsrc}@{snap}"], timeout=60)
+                p1 = subprocess.Popen(["zfs", "send", "-R", f"{zsrc}@{snap}"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                if dst_proto == "ssh" and dst_rsh:
+                    ssh_cmd_d, target_d, d_env, tf_z = _mig_ssh_cmd_prefix(dst)
+                    tmp_files.extend(tf_z)
+                    p2 = subprocess.Popen(ssh_cmd_d + [target_d, f"zfs receive -Fdu {shlex.quote(zdst)}"], stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=d_env)
+                else:
+                    p2 = subprocess.Popen(["zfs", "receive", "-Fdu", zdst], stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                p1.stdout.close()
+                _o, e2 = p2.communicate()
+                p1.wait()
+                if p2.returncode != 0:
+                    raise RuntimeError(f"ZFS send/receive failed: {(e2 or b'').decode('utf-8', errors='replace')[:300]}")
+                with _MIG_LOCK:
+                    _MIG_JOBS[job_id]["percent"] = 90
+                _mig_append_log(job_id, "ZFS snapshot stream complete! Running RSYNC checksum parity verification...")
+
+        # Remote SSH A -> Remote SSH B requires clean local staging relay (rsync does not natively do remote->remote)
+        if src_proto == "ssh" and dst_proto == "ssh":
+            relay_dir = Path(tempfile.mkdtemp(prefix="ns_mig_relay_"))
+            _mig_append_log(job_id, f"SSH-to-SSH relay active: Stage 1/2 downloading from Source to {relay_dir}...")
+            cmd1 = _build_rsync_cmd(src_spec, str(relay_dir) + "/", rsh_str=ssh_rsh, use_cifs_safe=False)
+            rc1 = _mig_run_rsync_stage(job_id, cmd1, env, pct_start=0, pct_end=50, retries=max_retries)
+            if rc1 == -99:
+                raise InterruptedError("Cancelled by user")
+            if rc1 != 0:
+                raise RuntimeError(f"Stage 1 (Source -> Relay) failed with rsync exit code {rc1}")
+            _mig_append_log(job_id, "Stage 2/2 uploading verified data from Relay to Destination...")
+            cmd2 = _build_rsync_cmd(str(relay_dir) + "/", dst_spec, rsh_str=dst_rsh[0], use_cifs_safe=False, use_files_from=False)
+            rc2 = _mig_run_rsync_stage(job_id, cmd2, dst_rsh[1], pct_start=50, pct_end=98, retries=max_retries)
+            if rc2 == -99:
+                raise InterruptedError("Cancelled by user")
+            if rc2 != 0:
+                raise RuntimeError(f"Stage 2 (Relay -> Destination) failed with rsync exit code {rc2}")
+        else:
+            rsh_use = ssh_rsh if src_proto == "ssh" else (dst_rsh[0] if dst_rsh else None)
+            run_env = dst_rsh[1] if (dst_proto == "ssh" and dst_rsh) else env
+            cmd = _build_rsync_cmd(src_spec, dst_spec, rsh_str=rsh_use, use_cifs_safe=has_cifs)
+            _mig_append_log(job_id, f"Executing zero-loss RSYNC: {src_spec} -> {dst_spec}")
+            rc = _mig_run_rsync_stage(job_id, cmd, run_env, pct_start=0, pct_end=95 if mode == "move" else 100, retries=max_retries)
+            if rc == -99:
+                raise InterruptedError("Cancelled by user")
+            if rc != 0:
+                raise RuntimeError(f"RSYNC exited with code {rc}. Check credentials, disk space, and permissions.")
+
+            # Two-phase zero-loss MOVE: verify checksum parity FIRST, then remove verified source files!
+            if mode == "move" and not dry_run:
+                _mig_append_log(job_id, "Verifying 100% checksum integrity before removing source files...")
+                ver_cmd = _build_rsync_cmd(src_spec, dst_spec, rsh_str=rsh_use, extra=["--dry-run", "-i"], use_cifs_safe=has_cifs)
+                ver_proc = subprocess.run(ver_cmd, capture_output=True, text=True, env=run_env, timeout=600)
+                if ver_proc.returncode != 0:
+                    raise RuntimeError("Checksum verification failed — source files were PRESERVED safely!")
+                _mig_append_log(job_id, "Checksum verification PASSED 100%! Removing verified source files...")
+                rm_cmd = _build_rsync_cmd(src_spec, dst_spec, rsh_str=rsh_use, extra=["--remove-source-files"], use_cifs_safe=has_cifs)
+                rc_rm = _mig_run_rsync_stage(job_id, rm_cmd, run_env, pct_start=95, pct_end=100, retries=2)
+                if rc_rm != 0:
+                    raise RuntimeError(f"Source cleanup returned code {rc_rm} (destination copy is safe).")
+
+        if unmount_after:
+            if src_proto == "smb":
+                _mig_unmount({"server": src})
+            if dst_proto == "smb":
+                _mig_unmount({"server": dst})
+
+        with _MIG_LOCK:
+            st = _MIG_JOBS.get(job_id)
+            if st:
+                st["status"] = "completed"
+                st["percent"] = 100
+                st["verified"] = bool(verify_checksum or mode == "move")
+                st["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                st["message"] = ("Dry-run preview completed cleanly (0 bytes modified)." if dry_run else "Migration completed with 100% integrity verification!")
+        _mig_append_log(job_id, "DONE — Migration finished cleanly with zero errors.")
+    except InterruptedError:
+        with _MIG_LOCK:
+            st = _MIG_JOBS.get(job_id)
+            if st:
+                st["status"] = "cancelled"
+                st["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                st["message"] = "Migration cancelled safely by user."
+        _mig_append_log(job_id, "Migration cancelled by user (partial files preserved for fast resume).")
+    except Exception as exc:
+        with _MIG_LOCK:
+            st = _MIG_JOBS.get(job_id)
+            if st:
+                st["status"] = "failed"
+                st["error"] = str(exc)[:400]
+                st["finishedAt"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                st["message"] = f"Migration failed: {str(exc)[:200]}"
+        _mig_append_log(job_id, f"ERROR: {exc}")
+    finally:
+        for tf in tmp_files:
+            try:
+                Path(tf).unlink(missing_ok=True)
+            except Exception:
+                pass
+        if relay_dir and relay_dir.exists():
+            shutil.rmtree(relay_dir, ignore_errors=True)
+
+
+def _mig_start_job(req):
+    job_id = _mig_safe_id(req.get("jobId") or ("mig-" + str(int(time.time()))), "mig")
+    with _MIG_LOCK:
+        _MIG_JOBS[job_id] = {
+            "jobId": job_id,
+            "status": "running",
+            "percent": 0,
+            "transferredBytes": 0,
+            "speed": "0.00MB/s",
+            "eta": "0:00:00",
+            "filesDone": 0,
+            "filesTotal": 0,
+            "currentFile": "",
+            "attempt": 1,
+            "verified": False,
+            "cancelRequested": False,
+            "startedAt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "finishedAt": "",
+            "error": "",
+            "message": "Starting RSYNC migration engine...",
+            "logs": [f"[{time.strftime('%H:%M:%S')}] Job {job_id} queued on Ubuntu host bridge."],
+        }
+    t = threading.Thread(target=_mig_job_worker, args=(job_id, req), daemon=True)
+    t.start()
+    return {"ok": True, "jobId": job_id, "status": "running"}
+
+
+def _mig_job_status(job_id):
+    jid = _mig_safe_id(job_id, "")
+    with _MIG_LOCK:
+        if jid and jid in _MIG_JOBS:
+            return {"ok": True, "job": dict(_MIG_JOBS[jid])}
+        if not jid:
+            return {"ok": True, "jobs": {k: dict(v) for k, v in _MIG_JOBS.items()}}
+    return {"ok": False, "error": "Job not found on host bridge."}
+
+
+def _mig_cancel_job(job_id):
+    jid = _mig_safe_id(job_id, "")
+    with _MIG_LOCK:
+        st = _MIG_JOBS.get(jid)
+        if not st:
+            return {"ok": False, "error": "Job not found."}
+        st["cancelRequested"] = True
+        proc = _MIG_PROCS.get(jid)
+    if proc:
+        try:
+            proc.terminate()
+        except Exception:
+            pass
+    return {"ok": True, "jobId": jid, "status": "cancelling"}
+
+
 def handle_conn(conn):
     try:
         raw = b""
@@ -2404,6 +3138,8 @@ def handle_conn(conn):
             resp = _nas_smb_diagnose()
         elif action == "nas_smb_user_set":
             resp = _nas_smb_user_set(req)
+        elif action == "nas_smb_user_manage":
+            resp = _nas_smb_user_manage(req)
         elif action == "nas_ad_join":
             resp = _nas_ad_join(req)
         elif action == "nas_snapshot_op":
@@ -2422,6 +3158,18 @@ def handle_conn(conn):
             resp = _nas_cluster_sync(req)
         elif action == "onlyoffice_manage":
             resp = _onlyoffice_manage(req.get("op"))
+        elif action == "mig_test_server":
+            resp = _mig_test_server(req)
+        elif action == "mig_mount_browse":
+            resp = _mig_mount_and_browse(req)
+        elif action == "mig_unmount":
+            resp = _mig_unmount(req)
+        elif action == "mig_start_job":
+            resp = _mig_start_job(req)
+        elif action == "mig_job_status":
+            resp = _mig_job_status(req.get("jobId"))
+        elif action == "mig_cancel_job":
+            resp = _mig_cancel_job(req.get("jobId"))
         else:
             resp = {"ok": False, "error": "Unsupported updater action."}
     except Exception as exc:

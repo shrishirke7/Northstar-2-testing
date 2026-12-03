@@ -44,6 +44,12 @@
     .btn:hover { border-color: #475569; background: #1e2e47; }
     .btn-primary { background: #10b981; border-color: #10b981; color: #052e16; }
     .btn-primary:hover { background: #34d399; }
+    .btn-lock-icon {
+      width: 38px; height: 34px; padding: 0; justify-content: center;
+      font-size: 18px; line-height: 1;
+      background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.45); color: #fca5a5;
+    }
+    .btn-lock-icon:hover { background: rgba(239,68,68,.28); border-color: #f87171; }
     .btn-danger { background: rgba(239,68,68,.15); border-color: rgba(239,68,68,.4); color: #fca5a5; }
     .editor-stage { flex: 1; position: relative; min-height: 0; background: #1e293b; }
     #ooEditorHost { width: 100%; height: 100%; border: 0; }
@@ -96,13 +102,11 @@
         <span class="doc-icon icon-word" id="docIcon">W</span>
         <span class="doc-title" id="docTitle">Loading document…</span>
         <span class="badge src" id="docSourceBadge">Cloud Drive</span>
-        <span class="badge" id="docModeBadge">Official ONLYOFFICE · Auto-Save</span>
       </div>
       <div class="actions">
         <button class="btn" id="btnVersions" style="display:none;" onclick="toggleVersionDrawer()">🕒 Versions</button>
-        <a class="btn" id="btnDownload" href="#" target="_blank">⬇ Download</a>
-        <button class="btn btn-danger" onclick="lockPinNow()">🔒 Lock PIN</button>
-        <a class="btn" href="/#docs">← Cloud Drive</a>
+        <button class="btn btn-lock-icon" id="btnLockPin" title="Lock PIN" aria-label="Lock PIN" onclick="lockPinNow()">🔒</button>
+        <a class="btn" id="btnReturnDrive" href="/#docs">← Cloud Drive</a>
       </div>
     </header>
     <main class="editor-stage">
@@ -115,6 +119,9 @@
     <div class="drawer-head">
       <span>🕒 Document Version History</span>
       <button class="btn" style="padding:3px 8px;" onclick="toggleVersionDrawer(false)">✕</button>
+    </div>
+    <div style="padding:10px 12px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;">
+      <button class="btn btn-primary" style="flex:1;justify-content:center;" id="btnSaveVersionNow" onclick="saveVersionSnapshotNow()">💾 Save Version Now</button>
     </div>
     <div class="drawer-body" id="verList"><div style="color:var(--muted);font-size:12px;">Loading versions…</div></div>
   </aside>
@@ -310,7 +317,6 @@
         resolvedOoUrl = res.onlyofficeUrl || '/onlyoffice';
         document.title = res.file.name + ' — Northstar Cloud Office';
         document.getElementById('docTitle').textContent = res.file.name;
-        document.getElementById('btnDownload').href = res.file.downloadUrl;
         document.getElementById('docSourceBadge').textContent = res.file.source === 'nas'
           ? ('NAS Share: ' + res.file.shareName)
           : 'Cloud Drive';
@@ -318,9 +324,6 @@
         const iconEl = document.getElementById('docIcon');
         iconEl.className = 'doc-icon icon-' + dt;
         iconEl.textContent = dt === 'cell' ? 'X' : dt === 'slide' ? 'P' : dt === 'pdf' ? 'PDF' : 'W';
-        const modeEl = document.getElementById('docModeBadge');
-        modeEl.textContent = res.canEdit ? 'Live Co-Editing · Auto-Save' : 'View / Read-Only';
-        modeEl.className = 'badge' + (res.canEdit ? '' : ' ro');
         document.getElementById('btnVersions').style.display = res.file.source === 'drive' ? 'inline-flex' : 'none';
 
         if (!res.onlyofficeOnline) {
@@ -383,6 +386,21 @@
         } catch (e) {
           list.innerHTML = `<div style="color:#f87171;font-size:12px;">${esc(e.message)}</div>`;
         }
+      }
+    }
+
+    async function saveVersionSnapshotNow() {
+      if (!currentFile || !currentFile.fileId) return;
+      const btn = document.getElementById('btnSaveVersionNow');
+      if (btn) { btn.disabled = true; btn.textContent = 'Saving version…'; }
+      try {
+        await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/versions/snapshot', 'POST', { note: 'Manual version snapshot' });
+        toast('New version snapshot saved!');
+        await toggleVersionDrawer(true);
+      } catch (e) {
+        toast('Version save failed: ' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '💾 Save Version Now'; }
       }
     }
 
