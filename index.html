@@ -44580,7 +44580,10 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
   font-family: ui-monospace, Consolas, monospace; font-size: 12px; line-height: 1.5;
   overflow: auto; max-height: 360px; white-space: pre; border: 1px solid #1e293b;
 }
-.ns-w24-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.ns-w24-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 12px; }
+.ns-w24-form-grid .field { min-width: 0; }
+.ns-w24-form-grid .field label { display: block; line-height: 1.3; white-space: normal; word-break: break-word; }
+.ns-w24-form-grid input, .ns-w24-form-grid select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; text-overflow: ellipsis; }
 .ns-w24-check-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; padding: 10px; border-radius: 10px; background: rgba(15,118,110,.04); border: 1px solid var(--border, #e2e8f0); }
 .ns-w24-check-grid label { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 600; cursor: pointer; }
 /* Cloud Drive 2-Column Google-Drive Style Layout */
@@ -44739,10 +44742,15 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     browseShowHidden: false,
     browseEntries: [],
     browseAcl: 'full',
+    browseCurrentPolicy: null,
+    browseFolderQuota: null,
     recycleItems: [],
     smbSessions: null,
     shareAclsDraft: [],
     editingShareId: '',
+    folderPolicyShareId: '',
+    folderPolicyPath: '',
+    folderPolicyAclsDraft: [],
     // Cloud Drive state
     docsOverview: null,
     docsView: 'my_drive', // 'my_drive' | 'nas' | 'shared' | 'starred' | 'recent' | 'trash'
@@ -44937,6 +44945,26 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
         </div>
       </div>
 
+      ${(d.driveShares || []).length ? `
+      <div class="ns-w24-card" id="nsNasDriveSharesCard">
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">☁️ Synced Personal Cloud Drive SMB Shares (${(d.driveShares || []).length})</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Each logged-in user's Northstar Cloud Drive files automatically publish to <code>\\\\${esc(location.hostname || 'server')}\\&lt;username&gt;</code> in Windows Explorer.</div>
+          </div>
+          <button type="button" class="btn primary" onclick="window.nsNasDocsModule.syncDriveToSmbNow()">🔄 Sync Cloud Drive → Windows SMB</button>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap">
+          ${(d.driveShares || []).map(ds => `
+            <div style="padding:9px 13px;border:1px solid var(--border,#e2e8f0);border-radius:10px;background:rgba(15,118,110,.04);min-width:210px">
+              <div style="font-weight:800;font-size:13px">👤 ${esc(ds.username)} <span class="ns-w24-badge" style="margin-left:4px">${ds.fileCount || 0} files</span></div>
+              <div style="font-family:monospace;font-size:11.5px;color:#0f766e;margin-top:3px">\\\\${esc(location.hostname || 'server')}\\${esc(ds.username)}</div>
+              <div style="font-size:11px;color:var(--muted,#64748b);margin-top:2px">${fmtBytes(ds.usedBytes || 0)} on disk</div>
+            </div>
+          `).join('')}
+        </div>
+      </div>` : ''}
+
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div>
@@ -44986,6 +45014,8 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     const parts = st.browsePath ? st.browsePath.split('/') : [];
     const crumbs = `<button type="button" class="link-btn" onclick="window.nsNasDocsModule.browseGo('')">/${esc(curShare ? curShare.name : '')}</button>` +
       parts.map((p, i) => ` / <button type="button" class="link-btn" onclick="window.nsNasDocsModule.browseGo('${esc(parts.slice(0, i + 1).join('/'))}')">${esc(p)}</button>`).join('');
+    const curPol = st.browseCurrentPolicy || null;
+    const curQ = st.browseFolderQuota || null;
 
     return `
       <div class="ns-w24-card">
@@ -44995,21 +45025,27 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
               ${shares.map(s => `<option value="${esc(s.id)}" ${s.id === st.browseShareId ? 'selected' : ''}>📂 ${esc(s.name)} (${esc(s.path)})</option>`).join('')}
             </select>
             <span class="ns-w24-badge blue">ACL: ${esc(st.browseAcl)}</span>
+            ${curPol && curPol.inheritParent === false ? '<span class="ns-w24-badge purple">🔒 Private Folder ACL (Inherit OFF)</span>' : (curPol ? '<span class="ns-w24-badge">🔐 Custom Folder ACL</span>' : '')}
+            ${curQ && curQ.quotaGb > 0 ? `<span class="ns-w24-badge warn">📊 Folder Quota: ${fmtBytes(curQ.usedBytes || 0)} / ${curQ.quotaGb} GB</span>` : ''}
             <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer">
               <input type="checkbox" ${st.browseShowHidden ? 'checked' : ''} onchange="window.nsNasDocsModule.toggleBrowseHidden(this.checked)" /> Show hidden (.dot) files
             </label>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
+            ${st.browsePath ? `<button type="button" class="btn" id="btnCurrentFolderPolicy" onclick="window.nsNasDocsModule.openFolderPolicyModal('${esc(st.browseShareId)}','${esc(st.browsePath)}')">🔐 This Folder ACL &amp; Quota</button>` : ''}
             <button type="button" class="btn" onclick="window.nsNasDocsModule.nasMkdir()">📁 + Folder</button>
             <button type="button" class="btn" onclick="window.nsNasDocsModule.nasNewOfficeDoc('docx')">📄 + Word</button>
             <button type="button" class="btn" onclick="window.nsNasDocsModule.nasNewOfficeDoc('xlsx')">📊 + Excel</button>
             <button type="button" class="btn primary" onclick="window.nsNasDocsModule.triggerNasUpload()">⬆ Upload File</button>
           </div>
         </div>
-        <div style="margin-bottom:10px;font-size:12.5px;font-family:monospace;padding:7px 10px;border-radius:8px;background:rgba(15,118,110,.05)">${crumbs}</div>
+        <div style="margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:12.5px;font-family:monospace;padding:7px 10px;border-radius:8px;background:rgba(15,118,110,.05)">
+          <div>${crumbs}</div>
+          <span style="font-family:sans-serif;font-size:11.5px;color:var(--muted,#64748b)">Tip: Click <b>🔐 Permissions &amp; Quota</b> on any nested subfolder (unlimited depth) to isolate per-user folders &amp; hide them from unauthorized users.</span>
+        </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>NAME</th><th>PROTECTION</th><th>SIZE</th><th>MODIFIED</th><th>ACTIONS</th></tr></thead>
+            <thead><tr><th>NAME</th><th>ACCESS &amp; PROTECTION</th><th>SIZE / QUOTA</th><th>MODIFIED</th><th>ACTIONS</th></tr></thead>
             <tbody>
               ${st.browsePath ? `<tr><td colspan="5"><button type="button" class="link-btn" onclick="window.nsNasDocsModule.browseGo('${esc(parts.slice(0, -1).join('/'))}')">⬅ .. (Parent Folder)</button></td></tr>` : ''}
               ${st.browseEntries.map(it => `
@@ -45019,10 +45055,23 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                       ? `<button type="button" class="link-btn" style="font-weight:700" onclick="window.nsNasDocsModule.browseGo('${esc(it.path)}')">📁 ${esc(it.name)}</button>`
                       : `<span>📄 <b>${esc(it.name)}</b></span>`}
                   </td>
-                  <td>${it.immutable ? '<span class="ns-w24-badge red">🔒 WORM Immutable</span>' : '<span style="font-size:11px;color:var(--muted,#64748b)">Writable</span>'}</td>
-                  <td>${it.isDir ? 'Folder' : fmtBytes(it.size)}</td>
+                  <td>
+                    ${it.isDir ? (
+                      it.policy
+                        ? `<span class="ns-w24-badge ${it.policy.inheritParent === false ? 'purple' : 'blue'}">${it.policy.inheritParent === false ? '🔒 Private ACL' : '🔐 Custom ACL'} (${it.policy.aclCount || 0} rule${(it.policy.aclCount||0)===1?'':'s'})</span>${it.policy.hideFromUnauthorized ? ' <span class="ns-w24-badge">👁 Hidden ABE</span>' : ''}`
+                        : '<span style="font-size:11px;color:var(--muted,#64748b)">Inherited from parent</span>'
+                    ) : (
+                      it.immutable ? '<span class="ns-w24-badge red">🔒 WORM Immutable</span>' : '<span style="font-size:11px;color:var(--muted,#64748b)">Writable</span>'
+                    )}
+                  </td>
+                  <td>
+                    ${it.isDir
+                      ? ((it.policy && it.policy.quotaGb > 0) ? `<span class="ns-w24-badge warn">📊 ${it.policy.quotaGb} GB Quota</span>` : 'Folder')
+                      : fmtBytes(it.size)}
+                  </td>
                   <td style="font-size:11.5px;color:var(--muted,#64748b)">${esc((it.mtime || '').slice(0, 19).replace('T', ' '))}</td>
                   <td style="white-space:nowrap">
+                    ${it.isDir ? `<button type="button" class="btn" style="padding:3px 8px;font-size:11px" onclick="window.nsNasDocsModule.openFolderPolicyModal('${esc(st.browseShareId)}','${esc(it.path)}')">🔐 Permissions &amp; Quota</button>` : ''}
                     ${it.officeEditable ? `<a class="btn primary" style="padding:3px 8px;font-size:11px;text-decoration:none" href="/office-editor?nasShare=${encodeURIComponent(st.browseShareId)}&path=${encodeURIComponent(it.path)}" target="_blank">✏️ ONLYOFFICE ↗</a>` : ''}
                     ${!it.isDir ? `<a class="btn" style="padding:3px 8px;font-size:11px;text-decoration:none" href="/api/nas/shares/${encodeURIComponent(st.browseShareId)}/download?path=${encodeURIComponent(it.path)}">⬇</a>` : ''}
                     <button type="button" class="btn" style="padding:3px 8px;font-size:11px" onclick="window.nsNasDocsModule.toggleImmutable('${esc(st.browseShareId)}','${esc(it.path)}',${!it.immutable})">${it.immutable ? '🔓 Unlock' : '🔒 Lock WORM'}</button>
@@ -45368,6 +45417,84 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     `;
   }
 
+  /* ---- Synced Directory Catalog Helpers (AD + Workspace + Local SMB — Zero Typos) ---- */
+  function _getDirCatalog() {
+    const d = st.nasData || {};
+    const c = d.directoryCatalog || {};
+    return {
+      departments: Array.isArray(c.departments) ? c.departments : (d.departments || []),
+      adGroups: Array.isArray(c.adGroups) && c.adGroups.length ? c.adGroups : ['Domain Admins', 'Domain Users'],
+      adUsers: Array.isArray(c.adUsers) ? c.adUsers : [],
+      localSmbUsers: Array.isArray(c.localSmbUsers) ? c.localSmbUsers : ((d.smbUsersList || []).map(u => u.username)),
+      workspaceUsers: Array.isArray(c.workspaceUsers) ? c.workspaceUsers : [],
+      allUsers: Array.isArray(c.allUsers) ? c.allUsers : (d.users || []),
+    };
+  }
+
+  function _deptOptionsHtml(selectedVal = '') {
+    const cat = _getDirCatalog();
+    const list = [...cat.departments];
+    const sel = String(selectedVal || '').trim();
+    if (sel && !list.some(x => x.toLowerCase() === sel.toLowerCase())) list.unshift(sel);
+    return `<option value="">🌐 All Departments (Company-Wide)</option>` +
+      list.map(dp => `<option value="${esc(dp)}" ${sel.toLowerCase() === dp.toLowerCase() ? 'selected' : ''}>🏢 ${esc(dp)}</option>`).join('');
+  }
+
+  function _ownerOptionsHtml(selectedVal = '') {
+    const cat = _getDirCatalog();
+    const sel = String(selectedVal || '').trim();
+    const seen = new Set();
+    const mkOpt = (val, lbl) => {
+      const k = String(val || '').toLowerCase();
+      if (!k || seen.has(k)) return '';
+      seen.add(k);
+      return `<option value="${esc(val)}" ${sel.toLowerCase() === k ? 'selected' : ''}>${esc(lbl)}</option>`;
+    };
+    const localOpts = cat.localSmbUsers.map(u => mkOpt(u, `🔑 ${u} (Local SMB)`)).filter(Boolean).join('');
+    const adOpts = cat.adUsers.map(u => mkOpt(u.username, `🏛️ ${u.username}${u.name && u.name !== u.username ? ' — ' + u.name : ''}${u.department ? ' [' + u.department + ']' : ''}`)).filter(Boolean).join('');
+    const wsOpts = cat.workspaceUsers.map(u => mkOpt(u.username, `💼 ${u.username}${u.name && u.name !== u.username ? ' — ' + u.name : ''}${u.department ? ' [' + u.department + ']' : ''}`)).filter(Boolean).join('');
+    const customOpt = (sel && !seen.has(sel.toLowerCase())) ? `<option value="${esc(sel)}" selected>👤 ${esc(sel)}</option>` : '';
+    return `<option value="">— No Single Owner (Team / Dept) —</option>`
+      + customOpt
+      + (localOpts ? `<optgroup label="🔑 Local Samba SMB Users">${localOpts}</optgroup>` : '')
+      + (adOpts ? `<optgroup label="🏛️ Active Directory Users">${adOpts}</optgroup>` : '')
+      + (wsOpts ? `<optgroup label="💼 Workspace / Portal Users">${wsOpts}</optgroup>` : '');
+  }
+
+  function _principalOptionsHtml(ptype, selectedVal = '') {
+    const cat = _getDirCatalog();
+    const sel = String(selectedVal || '').trim();
+    const seen = new Set();
+    const mk = (val, lbl) => {
+      const k = String(val || '').toLowerCase();
+      if (!k || seen.has(k)) return '';
+      seen.add(k);
+      return `<option value="${esc(val)}" ${sel.toLowerCase() === k ? 'selected' : ''}>${esc(lbl)}</option>`;
+    };
+    let html = '<option value="">— Select synced principal —</option>';
+    if (ptype === 'department') {
+      const opts = cat.departments.map(dp => mk(dp, `🏢 ${dp}`)).filter(Boolean).join('');
+      html += opts;
+    } else if (ptype === 'ad_group') {
+      const opts = cat.adGroups.map(g => mk(g, `🏛️ ${g}`)).filter(Boolean).join('');
+      html += opts;
+    } else if (ptype === 'local_user') {
+      const opts = cat.localSmbUsers.map(u => mk(u, `🔑 ${u}`)).filter(Boolean).join('');
+      html += opts;
+    } else {
+      const localOpts = cat.localSmbUsers.map(u => mk(u, `🔑 ${u} (Local SMB)`)).filter(Boolean).join('');
+      const adOpts = cat.adUsers.map(u => mk(u.username, `🏛️ ${u.username}${u.department ? ' [' + u.department + ']' : ''}`)).filter(Boolean).join('');
+      const wsOpts = cat.workspaceUsers.map(u => mk(u.username, `💼 ${u.username}${u.department ? ' [' + u.department + ']' : ''}`)).filter(Boolean).join('');
+      if (localOpts) html += `<optgroup label="🔑 Local SMB Users">${localOpts}</optgroup>`;
+      if (adOpts) html += `<optgroup label="🏛️ Active Directory Users">${adOpts}</optgroup>`;
+      if (wsOpts) html += `<optgroup label="💼 Workspace Users">${wsOpts}</optgroup>`;
+    }
+    if (sel && !seen.has(sel.toLowerCase())) {
+      html += `<option value="${esc(sel)}" selected>✓ ${esc(sel)}</option>`;
+    }
+    return html;
+  }
+
   /* ---- NAS Share Builder Modal & Actions ---- */
   function openShareModal(shareId = '') {
     const d = st.nasData || {};
@@ -45377,13 +45504,16 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       { principal: 'Domain Admins', principalType: 'ad_group', level: 'full' },
       { principal: 'Domain Users', principalType: 'ad_group', level: 'write_recycle' },
     ];
-    const depts = d.departments || [];
+    const cat = _getDirCatalog();
     const cfg = d.config || {};
     const body = document.getElementById('nsNasShareModalBody');
     body.innerHTML = `
       <div class="ns-w24-card-head">
         <div class="ns-w24-card-title">${existing ? 'Edit Shared Folder: ' + esc(existing.name) : '＋ Create Enterprise ZFS + Samba Shared Folder'}</div>
         <button type="button" class="btn" onclick="document.getElementById('nsNasShareModal').classList.remove('open')">✕</button>
+      </div>
+      <div style="margin-bottom:10px;padding:8px 11px;border-radius:9px;background:rgba(15,118,110,.07);font-size:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+        <span>🔗 <b>Synced Directory Dropdowns Active (Zero Typos):</b> <b>${cat.departments.length}</b> Dept(s) · <b>${cat.adGroups.length}</b> AD Group(s) · <b>${cat.adUsers.length}</b> AD User(s) · <b>${cat.localSmbUsers.length}</b> Local SMB User(s)</span>
       </div>
       <div class="ns-w24-form-grid">
         <div class="field"><label>Share Name *</label><input id="shName" class="filter-input" value="${esc(existing ? existing.name : '')}" placeholder="e.g. Accounts-Data" /></div>
@@ -45392,8 +45522,12 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
             ${[['company','🏢 Company Share'],['department','👥 Department Folder'],['user','👤 User Home Folder'],['group','🔐 Group Share'],['archive','🧊 Immutable Archive'],['public','🌐 Public Read/Write']].map(([v, l]) => `<option value="${v}" ${(existing?.shareType||'department')===v?'selected':''}>${l}</option>`).join('')}
           </select>
         </div>
-        <div class="field"><label>Department</label><input id="shDept" class="filter-input" list="shDeptDl" value="${esc(existing ? existing.department : '')}" placeholder="IT / Accounts / HR" /><datalist id="shDeptDl">${depts.map(x => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>
-        <div class="field"><label>Owner User (optional)</label><input id="shOwner" class="filter-input" value="${esc(existing ? existing.ownerUser : '')}" placeholder="username" /></div>
+        <div class="field"><label>Department (Synced AD + Workspace)</label>
+          <select id="shDept" class="filter-select">${_deptOptionsHtml(existing ? existing.department : '')}</select>
+        </div>
+        <div class="field"><label>Owner User (Synced Local SMB + AD)</label>
+          <select id="shOwner" class="filter-select">${_ownerOptionsHtml(existing ? existing.ownerUser : '')}</select>
+        </div>
         <div class="field"><label>ZFS Pool</label><input id="shPool" class="filter-input" value="${esc(existing ? existing.zfsPool : (cfg.defaultPool || 'tank'))}" /></div>
         <div class="field"><label>ZFS Dataset (auto if blank)</label><input id="shDataset" class="filter-input" value="${esc(existing ? existing.dataset : '')}" placeholder="tank/share" /></div>
         <div class="field"><label>Mount Path (auto if blank)</label><input id="shPath" class="filter-input" value="${esc(existing ? existing.path : '')}" placeholder="/tank/share" /></div>
@@ -45417,7 +45551,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       <div class="field" style="margin-top:10px"><label>Veto Files Pattern (Blocked Extensions / Junk Files)</label><input id="shVeto" class="filter-input" value="${esc(existing ? existing.vetoFiles : '/System Volume Information/$RECYCLE.BIN/.recycle/Thumbs.db/.DS_Store/*.tmp/')}" /></div>
 
       <div style="display:flex;justify-content:space-between;align-items:center;margin:12px 0 6px">
-        <span style="font-size:12px;font-weight:800;color:#0f766e">GRANULAR USER / AD GROUP PERMISSIONS (ACL MATRIX)</span>
+        <span style="font-size:12px;font-weight:800;color:#0f766e">GRANULAR USER / AD GROUP / DEPT PERMISSIONS (SYNCED ACL MATRIX)</span>
         <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsNasDocsModule.addShareAclDraftRow()">＋ Add User / Group Rule</button>
       </div>
       <div id="shAclRows" style="display:flex;flex-direction:column;gap:6px"></div>
@@ -45435,14 +45569,18 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     const box = document.getElementById('shAclRows');
     if (!box) return;
     box.innerHTML = st.shareAclsDraft.map((a, i) => `
-      <div style="display:grid;grid-template-columns:1.3fr 1fr 1.6fr auto;gap:6px;align-items:center">
-        <input class="filter-input" value="${esc(a.principal)}" placeholder="AD User / Group / Dept" onchange="window.nsNasDocsModule.updateAclDraft(${i},'principal',this.value)" />
+      <div style="display:grid;grid-template-columns:1fr 1.4fr 1.6fr auto;gap:6px;align-items:center">
         <select class="filter-select" onchange="window.nsNasDocsModule.updateAclDraft(${i},'principalType',this.value)">
-          <option value="ad_group" ${a.principalType==='ad_group'?'selected':''}>AD Group</option>
-          <option value="ad_user" ${a.principalType==='ad_user'?'selected':''}>AD / Local User</option>
-          <option value="department" ${a.principalType==='department'?'selected':''}>Department</option>
+          <option value="ad_group" ${a.principalType==='ad_group'?'selected':''}>🏛️ AD Group</option>
+          <option value="ad_user" ${a.principalType==='ad_user'?'selected':''}>👤 AD / Portal User</option>
+          <option value="local_user" ${a.principalType==='local_user'?'selected':''}>🔑 Local SMB User</option>
+          <option value="department" ${a.principalType==='department'?'selected':''}>🏢 Department</option>
+        </select>
+        <select class="filter-select" onchange="window.nsNasDocsModule.updateAclDraft(${i},'principal',this.value)">
+          ${_principalOptionsHtml(a.principalType || 'ad_group', a.principal || '')}
         </select>
         <select class="filter-select" onchange="window.nsNasDocsModule.updateAclDraft(${i},'level',this.value)">
+          <option value="none" ${a.level==='none'?'selected':''}>🚫 No Access (Deny &amp; Hide)</option>
           <option value="read" ${a.level==='read'?'selected':''}>👁 Read Only</option>
           <option value="write_no_delete" ${a.level==='write_no_delete'?'selected':''}>✏️ Read + Write (NO Delete!)</option>
           <option value="write_recycle" ${a.level==='write_recycle'?'selected':''}>♻️ Read + Write + Delete (to Recycle Bin)</option>
@@ -45542,7 +45680,140 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       const r = await req(`/api/nas/shares/${encodeURIComponent(st.browseShareId)}/browse?path=${encodeURIComponent(st.browsePath)}&showHidden=${st.browseShowHidden ? '1' : '0'}`);
       st.browseEntries = r.entries || [];
       st.browseAcl = r.effectiveAcl || 'full';
+      st.browseCurrentPolicy = r.currentPolicy || null;
+      st.browseFolderQuota = (r.currentPolicy && r.currentPolicy.quotaGb > 0) ? { quotaGb: r.currentPolicy.quotaGb, usedBytes: r.usedBytes || 0 } : null;
       renderNas();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  /* ---- Wave 27: Unlimited-Depth Recursive Subfolder Permissions, ABE Hide & Quota Modal ---- */
+  async function openFolderPolicyModal(shareId, relPath) {
+    if (!shareId || !relPath) return toast('Select a subfolder to configure its nested permissions & quota.');
+    st.folderPolicyShareId = shareId;
+    st.folderPolicyPath = relPath;
+    try {
+      const r = await req(`/api/nas/shares/${encodeURIComponent(shareId)}/folder-policy?path=${encodeURIComponent(relPath)}`);
+      const pol = r.policy || {};
+      st.folderPolicyAclsDraft = Array.isArray(pol.acls) && pol.acls.length
+        ? pol.acls.map(a => ({ ...a }))
+        : [{ principal: '', principalType: 'ad_user', level: 'full' }];
+      const body = document.getElementById('nsNasShareModalBody');
+      body.innerHTML = `
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">🔐 Nested Folder Permissions, Visibility &amp; Quota</div>
+            <div style="font-family:monospace;font-size:12px;color:#0f766e;margin-top:2px">/${esc(r.shareName || shareId)}/${esc(relPath)} · Used: ${fmtBytes(r.usedBytes || 0)} (${r.fileCount || 0} files)</div>
+          </div>
+          <button type="button" class="btn" onclick="document.getElementById('nsNasShareModal').classList.remove('open')">✕</button>
+        </div>
+
+        <div style="padding:10px 12px;border-radius:10px;background:rgba(15,118,110,.06);font-size:12px;margin-bottom:12px;line-height:1.5">
+          <b>🎯 Unlimited Nested Folder Security:</b> Configure isolated access for any subfolder at any depth (e.g. <code>Accounts/rahul</code> or <code>Accounts/rahul/2026</code>). When <b>Break Inheritance</b> + <b>Hide from Unauthorized</b> are enabled, other users in the parent department will <b>not even see this folder</b> in Northstar Web or Windows Explorer (Linux POSIX <code>setfacl</code> + Samba ABE).
+        </div>
+
+        <div class="ns-w24-form-grid" style="margin-bottom:10px">
+          <div class="field">
+            <label>Permission Inheritance Mode</label>
+            <select id="fpInherit" class="filter-select">
+              <option value="false" ${pol.inheritParent === false || !r.hasCustomPolicy ? 'selected' : ''}>🔒 Break Inheritance (Private — ONLY rules below can access)</option>
+              <option value="true" ${r.hasCustomPolicy && pol.inheritParent === true ? 'selected' : ''}>🔗 Inherit Parent + Override with rules below</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>📊 Subfolder Quota (GB · 0 = Inherit / Unlimited)</label>
+            <input id="fpQuotaGb" type="number" min="0" step="0.1" class="filter-input" value="${Number(pol.quotaGb || 0)}" placeholder="e.g. 10" />
+          </div>
+        </div>
+
+        <div class="ns-w24-check-grid" style="margin-bottom:12px">
+          <label><input type="checkbox" id="fpHideUnauth" ${pol.hideFromUnauthorized !== false ? 'checked' : ''} /> 👁 Hide folder completely from unauthorized users (Access-Based Enumeration)</label>
+          <label><input type="checkbox" id="fpRecursive" ${pol.applyRecursive !== false ? 'checked' : ''} /> 🔁 Apply POSIX ACL recursively to child files &amp; subfolders on Ubuntu</label>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin:10px 0 6px">
+          <span style="font-size:12px;font-weight:800;color:#0f766e">FOLDER ACL MATRIX (SYNCED AD + LOCAL SMB + DEPARTMENTS)</span>
+          <button type="button" class="btn" style="padding:3px 9px;font-size:11px" onclick="window.nsNasDocsModule.addFolderPolicyAclRow()">＋ Add User / Group / Dept Rule</button>
+        </div>
+        <div id="fpAclRows" style="display:flex;flex-direction:column;gap:6px"></div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:16px;flex-wrap:wrap">
+          <div>
+            ${r.hasCustomPolicy ? `<button type="button" class="btn" style="color:#dc2626" onclick="window.nsNasDocsModule.resetFolderPolicy('${esc(shareId)}','${esc(relPath)}')">↩ Reset to Inherit Parent</button>` : ''}
+          </div>
+          <div style="display:flex;gap:8px">
+            <button type="button" class="btn" onclick="document.getElementById('nsNasShareModal').classList.remove('open')">Cancel</button>
+            <button type="button" class="btn primary" id="btnSaveFolderPolicy" onclick="window.nsNasDocsModule.saveFolderPolicyModal()">💾 Save &amp; Apply Folder Policy</button>
+          </div>
+        </div>
+      `;
+      renderFolderPolicyAclRows();
+      document.getElementById('nsNasShareModal').classList.add('open');
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  function renderFolderPolicyAclRows() {
+    const box = document.getElementById('fpAclRows');
+    if (!box) return;
+    box.innerHTML = st.folderPolicyAclsDraft.map((a, i) => `
+      <div style="display:grid;grid-template-columns:1fr 1.4fr 1.6fr auto;gap:6px;align-items:center">
+        <select class="filter-select" onchange="window.nsNasDocsModule.updateFolderPolicyAcl(${i},'principalType',this.value)">
+          <option value="ad_user" ${a.principalType==='ad_user'?'selected':''}>👤 AD / Portal User</option>
+          <option value="local_user" ${a.principalType==='local_user'?'selected':''}>🔑 Local SMB User</option>
+          <option value="ad_group" ${a.principalType==='ad_group'?'selected':''}>🏛️ AD Group</option>
+          <option value="department" ${a.principalType==='department'?'selected':''}>🏢 Department</option>
+        </select>
+        <select class="filter-select" onchange="window.nsNasDocsModule.updateFolderPolicyAcl(${i},'principal',this.value)">
+          ${_principalOptionsHtml(a.principalType || 'ad_user', a.principal || '')}
+        </select>
+        <select class="filter-select" onchange="window.nsNasDocsModule.updateFolderPolicyAcl(${i},'level',this.value)">
+          <option value="none" ${a.level==='none'?'selected':''}>🚫 No Access (Deny &amp; Hide)</option>
+          <option value="read" ${a.level==='read'?'selected':''}>👁 Read Only</option>
+          <option value="write_no_delete" ${a.level==='write_no_delete'?'selected':''}>✏️ Read + Write (NO Delete!)</option>
+          <option value="write_recycle" ${a.level==='write_recycle'?'selected':''}>♻️ Read + Write + Delete (Recycle)</option>
+          <option value="full" ${a.level==='full'?'selected':''}>👑 Full Control</option>
+        </select>
+        <button type="button" class="btn" style="color:#dc2626;padding:4px 8px" onclick="window.nsNasDocsModule.removeFolderPolicyAcl(${i})">✕</button>
+      </div>
+    `).join('') || '<div style="font-size:12px;color:var(--muted,#64748b);padding:6px">No explicit rules yet — click "+ Add User / Group / Dept Rule" above.</div>';
+  }
+
+  async function saveFolderPolicyModal() {
+    const payload = {
+      path: st.folderPolicyPath,
+      inheritParent: document.getElementById('fpInherit')?.value === 'true',
+      hideFromUnauthorized: Boolean(document.getElementById('fpHideUnauth')?.checked),
+      applyRecursive: Boolean(document.getElementById('fpRecursive')?.checked),
+      quotaGb: parseFloat(document.getElementById('fpQuotaGb')?.value || '0') || 0,
+      acls: st.folderPolicyAclsDraft.filter(x => x.principal && x.principal.trim()),
+    };
+    try {
+      await req(`/api/nas/shares/${encodeURIComponent(st.folderPolicyShareId)}/folder-policy`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      document.getElementById('nsNasShareModal').classList.remove('open');
+      toast(`Saved permissions & quota for "/${st.folderPolicyPath}"!`);
+      await loadNasBrowse();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function resetFolderPolicy(shareId, relPath) {
+    if (!confirm(`Remove custom folder policy on "/${relPath}" and inherit parent permissions?`)) return;
+    try {
+      await req(`/api/nas/shares/${encodeURIComponent(shareId)}/folder-policy?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' });
+      document.getElementById('nsNasShareModal').classList.remove('open');
+      toast('Folder policy reset to inherit parent.');
+      await loadNasBrowse();
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function syncDriveToSmbNow() {
+    toast('Syncing all Cloud Drive files to Windows SMB folders & reloading Samba…');
+    try {
+      const r = await req('/api/docs/sync-smb', { method: 'POST', body: '{}' });
+      toast(r.message || `Synced ${r.syncedCount || 0} file(s) to Windows SMB!`);
+      if (document.getElementById('view-docs')?.classList.contains('active')) await loadDocs(true);
+      if (document.getElementById('view-nas')?.classList.contains('active')) await loadNas(true);
     } catch (e) { if (!e.pinLocked) toast(e.message); }
   }
   async function nasMkdir() {
@@ -45980,9 +46251,13 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
           <div>
             <b>📁 Synced Personal Windows SMB Drive:</b>
             <code style="font-weight:800;margin-left:4px">${esc(smbDrivePath)}</code>
+            <span class="ns-w24-badge" style="margin-left:6px">✅ ${ov.smbFilesOnDisk || 0} file(s) synced on disk</span>
             <span style="color:var(--muted,#64748b);margin-left:6px">Files created or uploaded here auto-sync 2-way with your personal Windows SMB folder!</span>
           </div>
-          <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.copyDriveSmbPath('${esc(smbDrivePath.replace(/\\/g, '\\\\'))}')">📋 Copy SMB Path</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button type="button" class="btn primary" id="btnSyncDriveSmb" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.syncDriveToSmbNow()">🔄 Sync to Windows SMB</button>
+            <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.copyDriveSmbPath('${esc(smbDrivePath.replace(/\\/g, '\\\\'))}')">📋 Copy SMB Path</button>
+          </div>
         </div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
           <div style="font-size:13px;font-weight:700">${crumbsHtml}</div>
@@ -46445,11 +46720,23 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     createSmbUser, openChangeSmbPassModal, confirmChangeSmbPass, toggleSmbUserEnabled, deleteSmbUser,
     showFullSmbConf, openMapDriveModal,
     openShareBrowser, browseGo, toggleBrowseHidden, nasMkdir, nasNewOfficeDoc, triggerNasUpload, nasDeleteItem,
+    openFolderPolicyModal, saveFolderPolicyModal, resetFolderPolicy, syncDriveToSmbNow,
+    addFolderPolicyAclRow: () => { st.folderPolicyAclsDraft.push({ principal: '', principalType: 'ad_user', level: 'write_recycle' }); renderFolderPolicyAclRows(); },
+    updateFolderPolicyAcl: (i, k, v) => {
+      if (!st.folderPolicyAclsDraft[i]) return;
+      st.folderPolicyAclsDraft[i][k] = v;
+      if (k === 'principalType') { st.folderPolicyAclsDraft[i].principal = ''; renderFolderPolicyAclRows(); }
+    },
+    removeFolderPolicyAcl: (i) => { st.folderPolicyAclsDraft.splice(i, 1); renderFolderPolicyAclRows(); },
     loadNasRecycle, restoreRecycle, purgeRecycle, quickSnapshot, rollbackSnap, deleteSnap, addCronRow, saveCronJobs,
     toggleImmutable, lockImmutableFromBar, saveNasGlobalConfig, joinNasAd, addReplicaPeerRow, saveClusterReplication,
     syncClusterNow, onBkpScopeChange, runNasBackup, saveNasBackupJob, restoreNasBackup, loadNasSessions, disconnectSmbPid,
     addShareAclDraftRow: () => { st.shareAclsDraft.push({ principal: '', principalType: 'ad_user', level: 'write_recycle' }); renderShareAclDraftRows(); },
-    updateAclDraft: (i, k, v) => { if (st.shareAclsDraft[i]) st.shareAclsDraft[i][k] = v; },
+    updateAclDraft: (i, k, v) => {
+      if (!st.shareAclsDraft[i]) return;
+      st.shareAclsDraft[i][k] = v;
+      if (k === 'principalType') { st.shareAclsDraft[i].principal = ''; renderShareAclDraftRows(); }
+    },
     removeAclDraft: (i) => { st.shareAclsDraft.splice(i, 1); renderShareAclDraftRows(); },
     loadDocs, setDocsView, createDriveItem, triggerDriveUpload, openDriveFolder, openDocsNasPath,
     searchDrive, toggleDriveLayout, starDriveItem, trashDriveItem, restoreDriveItem, purgeDriveItem,
@@ -46515,13 +46802,32 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     zfsSourceDataset: '',
     zfsDestDataset: '',
     pollTimer: null,
+    // Wave 27: Real-Time Multi-Node HA Cluster Builder state
+    ha: {
+      name: 'ERP-2026-HA',
+      workloadStack: 'erpnext',
+      sourceServerId: '',
+      readOnlySource: true,
+      nodes: [],
+      vip: '192.168.130.200',
+      vipPrefix: 24,
+      vrid: 61,
+      siteDomain: 'erp-2026.ar-gold.in',
+      appBackendPort: 80,
+      dbEngine: 'mariadb_galera',
+      fileEngine: 'glusterfs',
+      sharedFilesPath: '/srv/ha-shared',
+      glusterBrickMount: '/bricks/ha-data',
+    },
   };
 
   function _ensurePoll() {
     clearInterval(st.pollTimer);
     st.pollTimer = null;
     const jobs = (st.data && st.data.jobs) || [];
-    const hasActive = jobs.some(j => j.status === 'running' || j.status === 'queued' || j.status === 'cancelling');
+    const clusters = (st.data && st.data.clusters) || [];
+    const hasActive = jobs.some(j => j.status === 'running' || j.status === 'queued' || j.status === 'cancelling')
+      || clusters.some(c => c.status === 'running' || c.status === 'queued' || c.status === 'cancelling');
     if (hasActive && document.getElementById('view-migration')?.classList.contains('active')) {
       st.pollTimer = setInterval(() => {
         if (!document.getElementById('view-migration')?.classList.contains('active')) {
@@ -46529,6 +46835,23 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
         }
         load(false, true);
       }, 2200);
+    }
+  }
+
+  function _ensureDefaultHaNodes(srvs) {
+    if (st.ha.nodes.length >= 2) return;
+    const sshOrAll = srvs.filter(s => s.protocol === 'ssh');
+    const pool = sshOrAll.length >= 2 ? sshOrAll : srvs;
+    if (pool.length >= 2) {
+      st.ha.nodes = [
+        { serverId: pool[0].id, role: 'primary', nic: (pool[0].lastAnalysis?.nics?.[0]?.name) || 'eth0' },
+        { serverId: pool[1].id, role: 'secondary', nic: (pool[1].lastAnalysis?.nics?.[0]?.name) || 'eth0' },
+      ];
+    } else if (pool.length === 1) {
+      st.ha.nodes = [
+        { serverId: pool[0].id, role: 'primary', nic: 'eth0' },
+        { serverId: '', role: 'secondary', nic: 'eth0', customName: 'node-2', customHost: '' },
+      ];
     }
   }
 
@@ -46545,6 +46868,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       if (!st.srcId && srvs.length) st.srcId = srvs[0].id;
       if (!st.dstId && srvs.length > 1) st.dstId = srvs[1].id;
       else if (!st.dstId && srvs.length) st.dstId = srvs[0].id;
+      _ensureDefaultHaNodes(srvs);
       render();
       _ensurePoll();
     } catch (e) {
@@ -46578,16 +46902,19 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     const sum = d.summary || {};
     const servers = d.servers || [];
     const jobs = d.jobs || [];
+    const clusters = d.clusters || [];
 
     const tabs = [
       ['servers', `🖥️ Registered Servers (${servers.length})`],
       ['wizard', '🚀 New Migration Wizard (A → B)'],
       ['jobs', `📊 Live Migration Jobs (${jobs.length})`],
+      ['cluster', `⚡ Real-Time HA Cluster Builder (${clusters.length})`],
     ];
 
     let bodyHtml = '';
     if (st.tab === 'servers') bodyHtml = renderServersTab(servers);
     else if (st.tab === 'wizard') bodyHtml = renderWizardTab(servers);
+    else if (st.tab === 'cluster') bodyHtml = renderClusterTab(servers, clusters);
     else bodyHtml = renderJobsTab(jobs);
 
     root.innerHTML = `
@@ -46605,12 +46932,12 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
         <div class="ns-w24-kpi clickable" onclick="window.nsMigrationModule.setTab('jobs')" style="border-top-color:#059669">
           <div class="k-lbl"><span>Completed Verified</span><span>🛡️</span></div>
           <div class="k-val">${sum.completedJobs || 0}</div>
-          <div class="k-sub">Zero-file-loss checksum parity</div>
+          <div class="k-sub">Zero-file-loss · ${fmtBytes(sum.totalBytesTransferred || 0)}</div>
         </div>
-        <div class="ns-w24-kpi clickable" onclick="window.nsMigrationModule.setTab('jobs')" style="border-top-color:#7c3aed">
-          <div class="k-lbl"><span>Data Migrated</span><span>💾</span></div>
-          <div class="k-val">${fmtBytes(sum.totalBytesTransferred || 0)}</div>
-          <div class="k-sub">Failed jobs: ${sum.failedJobs || 0}</div>
+        <div class="ns-w24-kpi clickable" onclick="window.nsMigrationModule.setTab('cluster')" style="border-top-color:#7c3aed">
+          <div class="k-lbl"><span>Real-Time HA Clusters</span><span>⚡</span></div>
+          <div class="k-val">${sum.totalClusters || 0}</div>
+          <div class="k-sub">Galera · GlusterFS · VIP · Runbook</div>
         </div>
       </div>
 
@@ -46660,11 +46987,14 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       <div class="ns-w24-card">
         <div class="ns-w24-card-head">
           <div class="ns-w24-card-title">🖥️ Registered Data &amp; NAS Servers (${servers.length})</div>
-          <button type="button" class="btn primary" onclick="window.nsMigrationModule.setTab('wizard')">🚀 Open A → B Migration Wizard →</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn" onclick="window.nsMigrationModule.setTab('cluster')">⚡ Build Real-Time HA Cluster →</button>
+            <button type="button" class="btn primary" onclick="window.nsMigrationModule.setTab('wizard')">🚀 Open A → B Migration Wizard →</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>SERVER NAME</th><th>PROTOCOL</th><th>ENDPOINT / PATH</th><th>STATUS</th><th>ACTIONS</th></tr></thead>
+            <thead><tr><th>SERVER NAME</th><th>PROTOCOL</th><th>ENDPOINT / PATH</th><th>STATUS &amp; ANALYSIS</th><th>ACTIONS</th></tr></thead>
             <tbody>
               ${servers.map(s => `
                 <tr>
@@ -46675,9 +47005,11 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                   </td>
                   <td>
                     <span class="ns-w24-badge ${s.lastTestStatus==='online'||s.lastTestStatus==='ready' ? '' : (s.lastTestStatus==='error'?'red':'warn')}">${esc(s.lastTestStatus || 'untested')}</span>
+                    ${s.lastAnalysis ? `<span class="ns-w24-badge purple" style="margin-left:4px;cursor:pointer" onclick="window.nsMigrationModule.showAnalysisModal('${esc(s.id)}')">🔍 ${(s.lastAnalysis.detectedStack||[]).slice(0,2).join(', ') || 'Analyzed'}</span>` : ''}
                     <div style="font-size:11px;color:var(--muted,#64748b);max-width:240px;white-space:normal">${esc(s.lastTestMessage || '')}</div>
                   </td>
                   <td style="white-space:nowrap">
+                    <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsMigrationModule.analyzeServer('${esc(s.id)}')">🔍 Analyze Server</button>
                     <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsMigrationModule.testServer('${esc(s.id)}')">🔌 Test &amp; Mount</button>
                     <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsMigrationModule.useInWizard('src','${esc(s.id)}')">A: Source</button>
                     <button type="button" class="btn" style="padding:4px 8px;font-size:11px" onclick="window.nsMigrationModule.useInWizard('dst','${esc(s.id)}')">B: Dest</button>
@@ -47031,10 +47363,477 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     document.getElementById('nsW24InfoModal').classList.add('open');
   }
 
+  /* ---- Wave 27: Universal Read-Only Server Analyzer & Real-Time Multi-Node HA Cluster Builder ---- */
+  function _haRoleLabel(r) {
+    const map = {
+      primary: '👑 Primary (DB + App + LB Master)',
+      secondary: '🔁 Secondary (DB + App + LB Backup)',
+      db_node: '🗄️ Additional DB / App Node (3rd/4th+)',
+      arbiter: '⚖️ Independent Quorum Arbiter (garbd + Gluster)',
+      lb_primary: '🌐 Dedicated Load Balancer Primary',
+      lb_secondary: '🌐 Dedicated Load Balancer Backup',
+    };
+    return map[r] || r;
+  }
+
+  function renderClusterTab(servers, clusters) {
+    const ha = st.ha;
+    const votingCount = ha.nodes.filter(n => ['primary', 'secondary', 'db_node', 'arbiter'].includes(n.role)).length;
+    return `
+      <div class="ns-w24-card" style="border-top:3px solid #7c3aed">
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">⚡ Real-Time Multi-Node HA Cluster Builder (ERPNext &amp; Universal Linux)</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">
+              Analyzes source servers <b>100% Read-Only</b>, installs &amp; configures synchronous DB replication (MariaDB Galera / PostgreSQL), shared files (GlusterFS / lsyncd — <code>/var/lib/mysql</code> strictly isolated), HAProxy + Keepalived Floating VIP, supports 2, 3, 4+ nodes, and auto-generates complete Operations Runbook &amp; Printable PDF.
+            </div>
+          </div>
+        </div>
+
+        <div class="ns-w24-form-grid" style="grid-template-columns:repeat(auto-fit,minmax(265px,1fr));gap:12px">
+          <div class="field">
+            <label>Cluster Name *</label>
+            <input id="haClusterName" class="filter-input" value="${esc(ha.name)}" placeholder="e.g. ERP-2026-HA" oninput="window.nsMigrationModule.setHaOpt('name',this.value)" />
+          </div>
+          <div class="field">
+            <label>Workload Stack Profile</label>
+            <select id="haWorkload" class="filter-select" onchange="window.nsMigrationModule.setHaOpt('workloadStack',this.value)">
+              <option value="erpnext" ${ha.workloadStack==='erpnext'?'selected':''}>🏭 Frappe / ERPNext (MariaDB Galera + Gluster/lsyncd + VIP)</option>
+              <option value="universal_linux" ${ha.workloadStack==='universal_linux'?'selected':''}>🐧 Universal Linux Web + Database App</option>
+              <option value="postgresql_app" ${ha.workloadStack==='postgresql_app'?'selected':''}>🐘 PostgreSQL + App Backend</option>
+              <option value="docker_stack" ${ha.workloadStack==='docker_stack'?'selected':''}>🐳 Docker Compose Services + Shared Volumes</option>
+              <option value="file_nas" ${ha.workloadStack==='file_nas'?'selected':''}>🗄️ High-Availability File / NAS Cluster</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Optional Production Source Server (Analyzed Read-Only)</label>
+            <select id="haSourceSrv" class="filter-select" onchange="window.nsMigrationModule.setHaOpt('sourceServerId',this.value)">
+              <option value="">— No separate source (Build directly on cluster nodes) —</option>
+              ${servers.map(s => `<option value="${esc(s.id)}" ${ha.sourceServerId===s.id?'selected':''}>${esc(s.name)} (${esc(s.host)})</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label>Site / Application Domain FQDN</label>
+            <input id="haSiteDomain" class="filter-input" value="${esc(ha.siteDomain)}" placeholder="e.g. erp-2026.ar-gold.in" oninput="window.nsMigrationModule.setHaOpt('siteDomain',this.value)" />
+          </div>
+          <div class="field">
+            <label>Floating Virtual IP (VIP) *</label>
+            <input id="haVip" class="filter-input" value="${esc(ha.vip)}" placeholder="e.g. 192.168.130.200" oninput="window.nsMigrationModule.setHaOpt('vip',this.value)" />
+          </div>
+          <div class="field">
+            <label>VIP Subnet Prefix / VRRP Router ID</label>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+              <input id="haVipPrefix" type="number" min="8" max="32" class="filter-input" value="${ha.vipPrefix}" title="Subnet Prefix" oninput="window.nsMigrationModule.setHaOpt('vipPrefix',parseInt(this.value||'24',10))" />
+              <input id="haVrid" type="number" min="1" max="255" class="filter-input" value="${ha.vrid}" title="VRRP Router ID (1-255)" oninput="window.nsMigrationModule.setHaOpt('vrid',parseInt(this.value||'61',10))" />
+            </div>
+          </div>
+          <div class="field">
+            <label>Database Real-Time HA Engine</label>
+            <select id="haDbEngine" class="filter-select" onchange="window.nsMigrationModule.setHaOpt('dbEngine',this.value);window.nsMigrationModule.render()">
+              <option value="mariadb_galera" ${ha.dbEngine==='mariadb_galera'?'selected':''}>🐬 MariaDB Galera Cluster (Active-Active Synchronous)</option>
+              <option value="postgresql_streaming" ${ha.dbEngine==='postgresql_streaming'?'selected':''}>🐘 PostgreSQL Streaming Replication (Hot Standby)</option>
+              <option value="none" ${ha.dbEngine==='none'?'selected':''}>⚪ None (Files / Stateless App Only)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Shared Files Real-Time Sync Engine</label>
+            <select id="haFileEngine" class="filter-select" onchange="window.nsMigrationModule.setHaOpt('fileEngine',this.value);window.nsMigrationModule.render()">
+              <option value="glusterfs" ${ha.fileEngine==='glusterfs'?'selected':''}>🧬 GlusterFS Distributed Shared Volume (App Files Only)</option>
+              <option value="lsyncd_rsync" ${ha.fileEngine==='lsyncd_rsync'?'selected':''}>⚡ lsyncd + RSYNC Real-Time Mirror</option>
+              <option value="none" ${ha.fileEngine==='none'?'selected':''}>⚪ None</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>App Backend Port</label>
+            <input id="haAppPort" type="number" min="1" max="65535" class="filter-input" value="${ha.appBackendPort}" oninput="window.nsMigrationModule.setHaOpt('appBackendPort',parseInt(this.value||'80',10))" />
+          </div>
+          <div class="field">
+            <label>Shared Files Path</label>
+            <input id="haSharedPath" class="filter-input" value="${esc(ha.sharedFilesPath)}" placeholder="/srv/ha-shared" oninput="window.nsMigrationModule.setHaOpt('sharedFilesPath',this.value)" />
+          </div>
+          ${ha.fileEngine === 'glusterfs' ? `<div class="field">
+            <label>GlusterFS Brick Mount Path</label>
+            <input id="haGlusterBrick" class="filter-input" value="${esc(ha.glusterBrickMount)}" placeholder="/bricks/ha-data" oninput="window.nsMigrationModule.setHaOpt('glusterBrickMount',this.value)" />
+          </div>` : ''}
+        </div>
+
+        <div class="ns-w24-check-grid" style="margin-top:10px">
+          <label><input type="checkbox" id="haReadOnlySource" ${ha.readOnlySource ? 'checked' : ''} onchange="window.nsMigrationModule.setHaOpt('readOnlySource',this.checked)" /> 🛡️ <b>Keep Production Source Server 100% Read-Only</b> (Never edits configs or restarts services on source!)</label>
+        </div>
+
+        <div style="margin-top:14px;padding:12px;border:1px solid var(--border,#e2e8f0);border-radius:12px;background:rgba(124,58,237,.04)">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+            <div>
+              <div style="font-size:12.5px;font-weight:800;color:#6d28d9">CLUSTER NODE TOPOLOGY (${ha.nodes.length} NODES — SCALES TO 2, 3, 4+ SERVERS)</div>
+              <div style="font-size:11.5px;margin-top:2px;color:${votingCount >= 3 ? '#047857' : '#b45309'}">
+                ${votingCount >= 3
+                  ? `✅ ${votingCount} voting nodes configured — Split-Brain Safe Quorum enabled!`
+                  : `⚠️ 2-Node Pair configured — Recommended: click "＋ Add Cluster Node" to add a 3rd Independent Arbiter/DB node for production quorum.`}
+              </div>
+            </div>
+            <button type="button" class="btn" id="btnAddHaNode" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.addHaNode()">＋ Add Cluster Node (3rd Arbiter / 4th+)</button>
+          </div>
+          <div id="haNodesList" style="display:flex;flex-direction:column;gap:8px">
+            ${ha.nodes.map((n, i) => `
+              <div style="display:grid;grid-template-columns:1.5fr 1.6fr 0.7fr auto;gap:8px;align-items:center">
+                <select class="filter-select" onchange="window.nsMigrationModule.updateHaNode(${i},'serverId',this.value)">
+                  <option value="">— Select Registered Server —</option>
+                  ${servers.map(s => `<option value="${esc(s.id)}" ${n.serverId===s.id?'selected':''}>🖥️ ${esc(s.name)} (${esc(s.host)})</option>`).join('')}
+                </select>
+                <select class="filter-select" onchange="window.nsMigrationModule.updateHaNode(${i},'role',this.value)">
+                  ${['primary','secondary','db_node','arbiter','lb_primary','lb_secondary'].map(r => `<option value="${r}" ${n.role===r?'selected':''}>${_haRoleLabel(r)}</option>`).join('')}
+                </select>
+                <input class="filter-input" value="${esc(n.nic || 'eth0')}" placeholder="NIC (ens18)" title="Network interface name (discovered by Analyze Server)" onchange="window.nsMigrationModule.updateHaNode(${i},'nic',this.value)" />
+                ${ha.nodes.length > 2 ? `<button type="button" class="btn" style="color:#dc2626;padding:4px 8px" onclick="window.nsMigrationModule.removeHaNode(${i})">✕</button>` : '<span style="font-size:11px;color:var(--muted,#64748b);padding:0 6px">Core</span>'}
+              </div>
+            `).join('')}
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;margin-top:14px">
+          <button type="button" class="btn" id="btnHaDryRun" onclick="window.nsMigrationModule.startCluster(true)">🧪 Dry-Run Plan &amp; Generate Runbook</button>
+          <button type="button" class="btn primary" id="btnHaBuildLive" onclick="window.nsMigrationModule.startCluster(false)">🚀 Build Real-Time HA Cluster Live</button>
+        </div>
+      </div>
+
+      <div class="ns-w24-card">
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">🏗️ Provisioned &amp; Running HA Clusters (${clusters.length})</div>
+            <div style="font-size:12px;color:var(--muted,#64748b)">Real-time 8-phase provisioning progress, live health telemetry, 1-click node scaling (3rd/4th+ nodes), and auto-generated HA Operations Runbook.</div>
+          </div>
+        </div>
+        ${clusters.map(cl => {
+          const pct = Math.max(0, Math.min(100, Number(cl.percent || 0)));
+          const isRunning = cl.status === 'running' || cl.status === 'queued' || cl.status === 'cancelling';
+          const cfgCount = Object.keys(cl.generatedConfigs || {}).length;
+          return `
+            <div style="border:1px solid var(--border,#e2e8f0);border-radius:12px;padding:15px;margin-bottom:14px;background:var(--card,#fff)">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+                <div>
+                  <div style="font-size:15px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span>⚡ ${esc(cl.name)}</span>
+                    <span class="ns-w24-badge purple">${esc((cl.workloadStack || 'erpnext').toUpperCase())}</span>
+                    ${cl.dryRun ? '<span class="ns-w24-badge warn">DRY-RUN BLUEPRINT</span>' : '<span class="ns-w24-badge">LIVE CLUSTER</span>'}
+                    ${cl.readOnlySource && cl.sourceHost ? `<span class="ns-w24-badge blue">🛡️ Source ${esc(cl.sourceHost)} Read-Only</span>` : ''}
+                  </div>
+                  <div style="font-size:12px;color:var(--muted,#64748b);margin-top:4px">
+                    VIP: <code style="font-weight:700;color:#0f766e">${esc(cl.vip || '—')}/${cl.vipPrefix || 24}</code> ·
+                    FQDN: <code>${esc(cl.siteDomain || '—')}</code> ·
+                    DB: <b>${esc(cl.dbEngine || '—')}</b> ·
+                    Files: <b>${esc(cl.fileEngine || '—')}</b> ·
+                    Nodes: <b>${(cl.nodes || []).length}</b>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  ${_jobStatusBadge(cl.status, cl.status === 'completed')}
+                  <span style="font-size:19px;font-weight:900;color:#7c3aed">${pct}%</span>
+                </div>
+              </div>
+
+              <div class="ns-mig-prog-track"><div class="ns-mig-prog-fill" style="width:${pct}%"></div></div>
+
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+                ${(cl.nodes || []).map(n => `<span class="ns-w24-badge blue">🖥️ ${esc(n.name)} · <b>${esc(n.role)}</b> · ${esc(n.host)} (${esc(n.nic || 'eth0')})</span>`).join('')}
+              </div>
+
+              ${(cl.phases || []).length ? `
+                <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:6px;margin-top:10px">
+                  ${(cl.phases || []).map(ph => {
+                    const ico = ph.status === 'done' ? '✅' : (ph.status === 'running' ? '🔄' : (ph.status === 'failed' ? '❌' : '⏳'));
+                    return `<div style="padding:7px 10px;border-radius:8px;border:1px solid var(--border,#e2e8f0);font-size:11.5px;background:rgba(15,118,110,.03)">
+                      <div style="font-weight:700">${ico} ${esc(ph.title)}</div>
+                      <div style="color:var(--muted,#64748b);margin-top:2px">${esc(ph.detail || '')}</div>
+                    </div>`;
+                  }).join('')}
+                </div>
+              ` : ''}
+
+              ${cl.message ? `<div style="margin-top:8px;font-size:12px;font-weight:600;color:${cl.status==='failed'?'#dc2626':'#047857'}">${esc(cl.message)}</div>` : ''}
+
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--border,#e2e8f0)">
+                <button type="button" class="btn primary" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.showClusterDoc('${esc(cl.id)}')">📄 View HA Documentation</button>
+                <a class="btn" style="padding:4px 10px;font-size:11.5px;text-decoration:none" href="/api/migration/clusters/${encodeURIComponent(cl.id)}/doc?format=html" target="_blank">🖨️ Print / Save PDF ↗</a>
+                <a class="btn" style="padding:4px 10px;font-size:11.5px;text-decoration:none" href="/api/migration/clusters/${encodeURIComponent(cl.id)}/doc?format=md&download=1">⬇ Runbook (.md)</a>
+                <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.showClusterConfigs('${esc(cl.id)}')">⚙️ Configs (${cfgCount})</button>
+                <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.checkClusterHealth('${esc(cl.id)}')">🩺 Health Check</button>
+                <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.openAddClusterNodeModal('${esc(cl.id)}')">➕ Add Node (Scale)</button>
+                <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsMigrationModule.showClusterLogs('${esc(cl.id)}')">📜 Logs</button>
+                ${isRunning ? `<button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;color:#dc2626" onclick="window.nsMigrationModule.cancelCluster('${esc(cl.id)}')">⏹ Cancel</button>` : `<button type="button" class="btn" style="padding:4px 10px;font-size:11.5px;color:#dc2626" onclick="window.nsMigrationModule.deleteCluster('${esc(cl.id)}')">🗑 Delete</button>`}
+              </div>
+            </div>
+          `;
+        }).join('') || '<div class="empty-state" style="padding:32px">No HA clusters built yet. Configure your Primary + Secondary (+ optional 3rd Arbiter) nodes above and click <b>🧪 Dry-Run Plan &amp; Generate Runbook</b> or <b>🚀 Build Real-Time HA Cluster Live</b>!</div>'}
+      </div>
+    `;
+  }
+
+  async function analyzeServer(sid) {
+    toast('Running 100% Read-Only Server Analysis (OS, NICs, Services, ERPNext/DB, Packages)…');
+    try {
+      const r = await req(`/api/migration/servers/${encodeURIComponent(sid)}/analyze`, { method: 'POST', body: '{}' });
+      await load(true, true);
+      showAnalysisModal(sid, r.analysis);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  function showAnalysisModal(sid, analysisOverride = null) {
+    const srv = (st.data?.servers || []).find(s => s.id === sid);
+    const a = analysisOverride || srv?.lastAnalysis;
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!a || !body) return toast('No analysis data available yet. Click Analyze Server first.');
+    const nics = a.nics || [];
+    const disks = a.disks || [];
+    const stack = a.detectedStack || [];
+    const svcs = a.runningServices || [];
+    const pkgs = a.recommendedPackages || [];
+    const warns = a.warnings || [];
+    const erp = a.erpnext || {};
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div>
+          <div class="ns-w24-card-title">🔍 Read-Only Server Analysis — ${esc(srv?.name || a.hostname || sid)}</div>
+          <div style="font-size:12px;color:#047857;font-weight:600">🛡️ 100% Read-Only Inspection — Zero files changed, zero services restarted.</div>
+        </div>
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+      </div>
+      <div class="ns-w24-kpi-grid" style="margin-bottom:12px">
+        <div class="ns-w24-kpi" style="border-top-color:#0284c7"><div class="k-lbl">OS &amp; Host</div><div class="k-val" style="font-size:13px">${esc(a.hostname || srv?.host || '—')}</div><div class="k-sub">${esc(a.os || 'Linux')}</div></div>
+        <div class="ns-w24-kpi" style="border-top-color:#0f766e"><div class="k-lbl">Compute</div><div class="k-val" style="font-size:15px">${a.cpuCores || '—'} vCPU · ${a.ramTotalGb || '—'} GB</div><div class="k-sub">Mode: ${esc(a.mode || 'ssh_probe')}</div></div>
+        <div class="ns-w24-kpi" style="border-top-color:#7c3aed"><div class="k-lbl">Real NICs</div><div class="k-val" style="font-size:13px">${nics.map(x => esc(x.name)).join(', ') || 'eth0'}</div><div class="k-sub">${nics.map(x => (x.ips||[]).join(' ')).join(' · ')}</div></div>
+        <div class="ns-w24-kpi" style="border-top-color:#059669"><div class="k-lbl">Detected Stack</div><div class="k-val" style="font-size:13px">${stack.join(', ') || 'Linux'}</div><div class="k-sub">DB: ${esc(a.database?.engine || 'auto')}</div></div>
+      </div>
+      ${erp.detected ? `<div style="padding:10px 12px;border-radius:10px;background:rgba(15,118,110,.08);margin-bottom:10px;font-size:12px">
+        <b>🏭 ERPNext / Frappe Detected:</b> Sites: <code>${esc((erp.sites||[]).join(', ') || '—')}</code> · Apps: <code>${esc((erp.apps||[]).join(', ') || '—')}</code>
+      </div>` : ''}
+      ${disks.length ? `<div style="margin-bottom:10px;font-size:12px"><b>💾 Disks:</b> ${disks.map(d => `<span class="ns-w24-badge blue">${esc(d.mount)}: ${d.freeGb} GB free / ${d.totalGb} GB</span>`).join(' ')}</div>` : ''}
+      ${svcs.length ? `<div style="margin-bottom:10px;font-size:12px"><b>⚙️ Active Services:</b> ${svcs.slice(0, 14).map(x => `<span class="ns-w24-badge">${esc(x)}</span>`).join(' ')}</div>` : ''}
+      <div style="margin-bottom:10px;font-size:12px"><b>📦 Recommended HA Packages:</b> ${pkgs.map(p => `<code style="margin-right:5px">${esc(p)}</code>`).join('')}</div>
+      ${warns.length ? `<div style="padding:9px 11px;border-radius:8px;background:#fffbeb;border-left:4px solid #f59e0b;color:#92400e;font-size:12px;margin-bottom:12px">${warns.map(w => `<div>⚠️ ${esc(w)}</div>`).join('')}</div>` : ''}
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="window.nsMigrationModule.useAnalysisInHa('${esc(sid)}','source')">🛡️ Use as Read-Only Source in HA Builder</button>
+        <button type="button" class="btn primary" onclick="window.nsMigrationModule.useAnalysisInHa('${esc(sid)}','node')">⚡ Add as Cluster Node in HA Builder →</button>
+      </div>
+    `;
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
+  function useAnalysisInHa(sid, mode) {
+    const srv = (st.data?.servers || []).find(s => s.id === sid);
+    if (!srv) return;
+    const nic = srv.lastAnalysis?.nics?.[0]?.name || 'eth0';
+    if (mode === 'source') {
+      st.ha.sourceServerId = sid;
+      st.ha.readOnlySource = true;
+    } else {
+      if (!st.ha.nodes.some(n => n.serverId === sid)) {
+        const role = st.ha.nodes.length === 0 ? 'primary' : (st.ha.nodes.length === 1 ? 'secondary' : 'arbiter');
+        st.ha.nodes.push({ serverId: sid, role, nic });
+      }
+    }
+    document.getElementById('nsW24InfoModal').classList.remove('open');
+    st.tab = 'cluster';
+    render();
+    toast(mode === 'source' ? `Set ${srv.name} as 100% Read-Only Source!` : `Added ${srv.name} to HA Cluster topology!`);
+  }
+
+  function setHaOpt(k, v) { st.ha[k] = v; }
+  function addHaNode() {
+    const srvs = st.data?.servers || [];
+    const used = new Set(st.ha.nodes.map(n => n.serverId));
+    const nextSrv = srvs.find(s => !used.has(s.id));
+    const role = st.ha.nodes.length === 2 ? 'arbiter' : 'db_node';
+    st.ha.nodes.push({ serverId: nextSrv ? nextSrv.id : '', role, nic: nextSrv?.lastAnalysis?.nics?.[0]?.name || 'eth0' });
+    render();
+  }
+  function removeHaNode(idx) {
+    if (st.ha.nodes.length <= 2) return toast('At least 2 cluster nodes are required.');
+    st.ha.nodes.splice(idx, 1);
+    render();
+  }
+  function updateHaNode(idx, k, v) {
+    if (!st.ha.nodes[idx]) return;
+    st.ha.nodes[idx][k] = v;
+    if (k === 'serverId') {
+      const srv = (st.data?.servers || []).find(s => s.id === v);
+      if (srv?.lastAnalysis?.nics?.[0]?.name) st.ha.nodes[idx].nic = srv.lastAnalysis.nics[0].name;
+    }
+    if (k === 'role') render();
+  }
+
+  async function startCluster(dryRun) {
+    const ha = st.ha;
+    if (!ha.name || !ha.name.trim()) return toast('Cluster Name is required.');
+    const validNodes = ha.nodes.filter(n => n.serverId);
+    if (validNodes.length < 2) return toast('Select at least 2 registered servers for your HA Cluster nodes.');
+    if (!dryRun && !confirm(`Build LIVE Real-Time HA Cluster "${ha.name}" across ${validNodes.length} node(s)?${ha.readOnlySource && ha.sourceServerId ? ' (Source server stays 100% Read-Only!)' : ''}`)) return;
+    try {
+      const r = await req('/api/migration/clusters', {
+        method: 'POST',
+        body: JSON.stringify({ ...ha, nodes: validNodes, dryRun: Boolean(dryRun) }),
+      });
+      toast(r.ok ? (dryRun ? 'Dry-Run HA Blueprint & Documentation generated!' : 'Live HA Cluster build started!') : (r.cluster?.error || 'Could not start HA build.'));
+      await load(true);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function cancelCluster(cid) {
+    try { await req(`/api/migration/clusters/${encodeURIComponent(cid)}/cancel`, { method: 'POST', body: '{}' }); toast('Cluster build cancelled.'); await load(true); } catch (e) { toast(e.message); }
+  }
+
+  async function deleteCluster(cid) {
+    if (!confirm('Delete this HA cluster record from Northstar? (Does not touch remote servers)')) return;
+    try { await req(`/api/migration/clusters/${encodeURIComponent(cid)}`, { method: 'DELETE' }); toast('Cluster removed.'); await load(true); } catch (e) { toast(e.message); }
+  }
+
+  async function checkClusterHealth(cid) {
+    toast('Checking live Galera / DB, VIP, HAProxy & File Sync health across all cluster nodes…');
+    try {
+      const r = await req(`/api/migration/clusters/${encodeURIComponent(cid)}/health`, { method: 'POST', body: '{}' });
+      const h = r.health || {};
+      const body = document.getElementById('nsW24InfoModalBody');
+      body.innerHTML = `
+        <div class="ns-w24-card-head">
+          <div class="ns-w24-card-title">🩺 Live HA Cluster Health Check — ${esc(r.cluster?.name || cid)}</div>
+          <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+        </div>
+        ${h.message ? `<div style="margin-bottom:10px;font-size:12.5px;color:#0f766e;font-weight:600">${esc(h.message)}</div>` : ''}
+        <div class="table-wrap"><table><thead><tr><th>NODE</th><th>ROLE</th><th>IP</th><th>STATUS</th><th>TELEMETRY</th></tr></thead><tbody>
+          ${(h.nodes || []).map(n => `<tr>
+            <td><b>${esc(n.name || '—')}</b></td>
+            <td><code>${esc(n.role || '—')}</code></td>
+            <td><code>${esc(n.host || '—')}</code></td>
+            <td><span class="ns-w24-badge ${n.reachable ? '' : 'warn'}">${n.reachable ? '🟢 Online' : '⚪ Offline / Standby'}</span></td>
+            <td style="font-size:11.5px">${esc(n.summary || n.error || JSON.stringify(n.checks || {}))}</td>
+          </tr>`).join('')}
+        </tbody></table></div>
+      `;
+      document.getElementById('nsW24InfoModal').classList.add('open');
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  function openAddClusterNodeModal(cid) {
+    const cl = (st.data?.clusters || []).find(c => c.id === cid);
+    const srvs = st.data?.servers || [];
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!cl || !body) return;
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div class="ns-w24-card-title">➕ Scale Cluster — Add Node to ${esc(cl.name)}</div>
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+      </div>
+      <div style="font-size:12px;color:var(--muted,#64748b);margin-bottom:12px">Add a 3rd Independent Quorum Arbiter (recommended for split-brain safety!) or 4th+ DB/App node. Configs (<code>wsrep_cluster_address</code>, GlusterFS <code>replica 2 arbiter 1</code>, UFW) and the Operations Runbook automatically regenerate!</div>
+      <div class="ns-w24-form-grid">
+        <div class="field"><label>Registered Server (optional)</label>
+          <select id="haScaleSrv" class="filter-select" onchange="const o=this.selectedOptions[0];if(o&&o.dataset.host){document.getElementById('haScaleHost').value=o.dataset.host;document.getElementById('haScaleName').value=o.dataset.name;}">
+            <option value="">— Or enter IP &amp; Name manually —</option>
+            ${srvs.map(s => `<option value="${esc(s.id)}" data-host="${esc(s.host)}" data-name="${esc(s.name)}">${esc(s.name)} (${esc(s.host)})</option>`).join('')}
+          </select>
+        </div>
+        <div class="field"><label>Node Role *</label>
+          <select id="haScaleRole" class="filter-select">
+            <option value="arbiter">⚖️ Independent Quorum Arbiter (3rd Node — Recommended)</option>
+            <option value="db_node">🗄️ Additional DB / App Node (3rd/4th+)</option>
+            <option value="lb_secondary">🌐 Additional Load Balancer</option>
+          </select>
+        </div>
+        <div class="field"><label>Node Name *</label><input id="haScaleName" class="filter-input" placeholder="e.g. erp-arbiter-3" /></div>
+        <div class="field"><label>Node IP Address *</label><input id="haScaleHost" class="filter-input" placeholder="e.g. 192.168.130.45" /></div>
+        <div class="field"><label>Network Interface (NIC)</label><input id="haScaleNic" class="filter-input" value="eth0" /></div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">Cancel</button>
+        <button type="button" class="btn primary" id="btnConfirmScaleNode" onclick="window.nsMigrationModule.confirmAddClusterNode('${esc(cid)}')">➕ Add Node &amp; Update Configs</button>
+      </div>
+    `;
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
+  async function confirmAddClusterNode(cid) {
+    const payload = {
+      serverId: document.getElementById('haScaleSrv')?.value || '',
+      role: document.getElementById('haScaleRole')?.value || 'arbiter',
+      name: document.getElementById('haScaleName')?.value.trim() || '',
+      host: document.getElementById('haScaleHost')?.value.trim() || '',
+      nic: document.getElementById('haScaleNic')?.value.trim() || 'eth0',
+    };
+    if (!payload.host) return toast('Node IP address is required.');
+    try {
+      await req(`/api/migration/clusters/${encodeURIComponent(cid)}/add-node`, { method: 'POST', body: JSON.stringify(payload) });
+      document.getElementById('nsW24InfoModal').classList.remove('open');
+      toast(`Added node ${payload.name || payload.host} — configs & HA Runbook regenerated!`);
+      await load(true);
+    } catch (e) { if (!e.pinLocked) toast(e.message); }
+  }
+
+  async function showClusterDoc(cid) {
+    const cl = (st.data?.clusters || []).find(c => c.id === cid);
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!body) return;
+    let md = cl?.runbookMarkdown || '';
+    if (!md) {
+      try {
+        const res = await fetch(`/api/migration/clusters/${encodeURIComponent(cid)}/doc?format=md`, { credentials: 'same-origin' });
+        md = await res.text();
+      } catch (e) { return toast(e.message); }
+    }
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div class="ns-w24-card-title">📄 Auto-Generated HA Operations Runbook — ${esc(cl?.name || cid)}</div>
+        <div style="display:flex;gap:6px">
+          <a class="btn primary" style="padding:4px 10px;font-size:11.5px;text-decoration:none" href="/api/migration/clusters/${encodeURIComponent(cid)}/doc?format=html" target="_blank">🖨️ Print / Save PDF ↗</a>
+          <a class="btn" style="padding:4px 10px;font-size:11.5px;text-decoration:none" href="/api/migration/clusters/${encodeURIComponent(cid)}/doc?format=md&download=1">⬇ Download .md</a>
+          <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+        </div>
+      </div>
+      <pre class="ns-w24-pre" style="max-height:68vh;white-space:pre-wrap">${esc(md)}</pre>
+    `;
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
+  function showClusterConfigs(cid) {
+    const cl = (st.data?.clusters || []).find(c => c.id === cid);
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!cl || !body) return;
+    const cfgs = cl.generatedConfigs || {};
+    const names = Object.keys(cfgs);
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div class="ns-w24-card-title">⚙️ Generated Production HA Configs — ${esc(cl.name)} (${names.length} files)</div>
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+      </div>
+      ${names.map(fn => `
+        <div style="margin-bottom:12px">
+          <div style="font-weight:800;font-size:12.5px;margin-bottom:4px;color:#0f766e">📄 ${esc(fn)}</div>
+          <pre class="ns-w24-pre" style="max-height:220px">${esc(cfgs[fn])}</pre>
+        </div>
+      `).join('') || '<div class="empty-state">No configs generated yet.</div>'}
+    `;
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
+  function showClusterLogs(cid) {
+    const cl = (st.data?.clusters || []).find(c => c.id === cid);
+    const body = document.getElementById('nsW24InfoModalBody');
+    if (!cl || !body) return;
+    body.innerHTML = `
+      <div class="ns-w24-card-head">
+        <div class="ns-w24-card-title">📜 HA Cluster Provisioning Logs — ${esc(cl.name)} (${cl.percent || 0}%)</div>
+        <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+      </div>
+      <pre class="ns-w24-pre">${esc((cl.logs || []).join('\n') || 'No logs recorded yet.')}</pre>
+    `;
+    document.getElementById('nsW24InfoModal').classList.add('open');
+  }
+
   window.nsMigrationModule = {
     load, render, setTab, onProtoChange, saveServer, editServer, cancelEditServer, deleteServer,
-    testServer, unmountServer, useInWizard, selectServer, browseSide, toggleSelectedItem, clearSelectedItems,
+    testServer, unmountServer, analyzeServer, showAnalysisModal, useAnalysisInHa,
+    useInWizard, selectServer, browseSide, toggleSelectedItem, clearSelectedItems,
     setDstSub, setOpt, startJob, cancelJob, retryJob, deleteJob, showJobLogs,
+    setHaOpt, addHaNode, removeHaNode, updateHaNode, startCluster, cancelCluster, deleteCluster,
+    checkClusterHealth, openAddClusterNodeModal, confirmAddClusterNode,
+    showClusterDoc, showClusterConfigs, showClusterLogs,
   };
 })();
 </script>

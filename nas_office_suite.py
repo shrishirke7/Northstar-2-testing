@@ -441,6 +441,7 @@ def _default_nas_doc() -> dict:
         "backupRuns": [],
         "auditLogs": [],
         "smbUsers": [],
+        "folderPolicies": {},
     }
 
 
@@ -816,28 +817,214 @@ def register_nas_office_routes(app, deps: dict):
         })
         doc["auditLogs"] = logs[:400]
 
-    def _user_acl_level_for_share(share: dict) -> str:
+    def _eval_acl_list(acls: list, share_read_only: bool = False, default_when_unmatched: str = "none") -> str:
         if _is_admin():
             return "full"
         uname = _cur_user().casefold()
         prof = session.get("profile") or {}
-        udept = str(prof.get("department") or "").casefold()
+        udept = str(prof.get("department") or prof.get("dept") or "").strip().casefold()
+        ugroups = {str(g).strip().casefold() for g in (prof.get("adGroups") or prof.get("groups") or []) if g}
         rank = {"none": 0, "read": 1, "write_no_delete": 2, "write_recycle": 3, "full": 4}
+        explicit_deny = False
+        matched_any = False
         best = "none"
-        for a in (share.get("acls") or []):
+        for a in (acls or []):
+            if not isinstance(a, dict):
+                continue
             p = str(a.get("principal") or "").strip().casefold()
             pt = str(a.get("principalType") or "").lower()
             lvl = str(a.get("level") or "read").lower()
+            if not p:
+                continue
             matched = (
                 p in ("everyone", "domain users", "authenticated users", "*")
-                or p == uname
+                or (pt in ("ad_user", "local_user", "user", "") and p == uname)
                 or (pt == "department" and udept and p == udept)
+                or (pt == "ad_group" and (p in ugroups or (udept and p == udept)))
             )
-            if matched and rank.get(lvl, 0) > rank.get(best, 0):
+            if not matched:
+                continue
+            matched_any = True
+            if lvl == "none":
+                explicit_deny = True
+            elif rank.get(lvl, 0) > rank.get(best, 0):
                 best = lvl
-        if best == "none":
-            return "read" if share.get("readOnly") else "write_recycle"
+        if explicit_deny:
+            return "none"
+        if not matched_any:
+            return default_when_unmatched
+        if share_read_only and rank.get(best, 0) > 1:
+            return "read"
         return best
+
+    def _user_acl_level_for_share(share: dict) -> str:
+        if _is_admin():
+            return "full"
+        acls = list(share.get("acls") or [])
+        if not acls:
+            return "read" if share.get("readOnly") else "write_recycle"
+        # If share has explicit department restriction (not All Departments) and user has no matching ACL, deny!
+        dept = str(share.get("department") or "").strip().casefold()
+        prof = session.get("profile") or {}
+        udept = str(prof.get("department") or prof.get("dept") or "").strip().casefold()
+        has_everyone = any(str(a.get("principal") or "").strip().casefold() in ("everyone", "domain users", "authenticated users", "*") for a in acls if isinstance(a, dict))
+        default_lvl = "none" if (not has_everyone) else ("read" if share.get("readOnly") else "write_recycle")
+        if dept and dept not in ("all", "all departments") and udept and dept == udept and not has_everyone:
+            res = _eval_acl_list(acls, share_read_only=bool(share.get("readOnly")), default_when_unmatched="none")
+            return res if res != "none" else ("read" if share.get("readOnly") else "write_recycle")
+        return _eval_acl_list(acls, share_read_only=bool(share.get("readOnly")), default_when_unmatched=default_lvl)
+
+    def _folder_policy_key(share_id: str, rel_path: str) -> str:
+        return f"{share_id}::{_safe_rel_path(rel_path)}"
+
+    def _get_folder_policy(doc: dict, share_id: str, rel_path: str) -> dict | None:
+        fp_map = doc.get("folderPolicies") or {}
+        pol = fp_map.get(_folder_policy_key(share_id, rel_path))
+        return dict(pol) if isinstance(pol, dict) else None
+
+    def _effective_folder_acl(doc: dict, share: dict, rel_path: str) -> tuple[str, bool]:
+        """Walk recursively from share root down to `rel_path` (unlimited nesting depth!).
+        Returns (effective_acl_level, hide_from_unauthorized)."""
+        if _is_admin():
+            return "full", False
+        sid = str(share.get("id") or "")
+        cur_lvl = _user_acl_level_for_share(share)
+        hide_unauth = bool(share.get("hideUnreadable", True))
+        clean = _safe_rel_path(rel_path)
+        if not clean:
+            return cur_lvl, hide_unauth
+        parts = clean.split("/")
+        acc = ""
+        fp_map = doc.get("folderPolicies") or {}
+        for seg in parts:
+            acc = f"{acc}/{seg}" if acc else seg
+            pol = fp_map.get(_folder_policy_key(sid, acc))
+            if not isinstance(pol, dict):
+                continue
+            hide_unauth = bool(pol.get("hideFromUnauthorized", True))
+            inherit = bool(pol.get("inheritParent", True))
+            acls = list(pol.get("acls") or [])
+            if not inherit:
+                # Broken inheritance: strictly only principals listed on THIS folder can see/access it!
+                cur_lvl = _eval_acl_list(acls, share_read_only=bool(share.get("readOnly")), default_when_unmatched="none")
+            elif acls:
+                # Inheriting parent + extra overrides/explicit denies on this subfolder
+                cur_lvl = _eval_acl_list(acls, share_read_only=bool(share.get("readOnly")), default_when_unmatched=cur_lvl)
+        return cur_lvl, hide_unauth
+
+    def _check_folder_quota(doc: dict, share: dict, rel_path: str, extra_bytes: int = 0) -> str:
+        """Enforce both root share quota and any recursive ancestor/current subfolder quota (GB). Returns error string or ''."""
+        sid = str(share.get("id") or "")
+        root = _share_local_dir(share)
+        # 1. Check root share quota
+        root_q = float(share.get("quotaGb") or 0)
+        if root_q > 0:
+            used_b, _ = _dir_size_and_count(root)
+            if used_b + extra_bytes > int(root_q * (1024 ** 3)):
+                return f"Share '{share.get('name')}' exceeded its {root_q:g} GB quota."
+        # 2. Check every ancestor subfolder policy quota down to rel_path
+        clean = _safe_rel_path(rel_path)
+        if not clean:
+            return ""
+        fp_map = doc.get("folderPolicies") or {}
+        parts = clean.split("/")
+        acc = ""
+        for seg in parts:
+            acc = f"{acc}/{seg}" if acc else seg
+            pol = fp_map.get(_folder_policy_key(sid, acc))
+            if not isinstance(pol, dict):
+                continue
+            q_gb = float(pol.get("quotaGb") or 0)
+            if q_gb > 0:
+                sub_dir = _resolve_under(root, acc)
+                used_b, _ = _dir_size_and_count(sub_dir) if sub_dir.exists() else (0, 0)
+                if used_b + extra_bytes > int(q_gb * (1024 ** 3)):
+                    return f"Folder '/{share.get('name')}/{acc}' exceeded its {q_gb:g} GB quota."
+        return ""
+
+    def _collect_directory_catalog(conn, nas_doc: dict, host_smb_users: list) -> dict:
+        """Unify Active Directory (users/groups/OUs/depts) + Northstar Workspace (depts/users) + Local SMB Users."""
+        ad_cache = get_state_doc(conn, "ad_cache", {})
+        departments = get_state_doc(conn, "departments", [])
+        manual_users = get_state_doc(conn, "manual_users", [])
+
+        dept_set = set()
+        for d in (departments if isinstance(departments, list) else []):
+            if isinstance(d, dict):
+                nm = str(d.get("name") or d.get("department") or "").strip()
+                if nm:
+                    dept_set.add(nm)
+            elif isinstance(d, (list, tuple)) and d:
+                nm = str(d[0] or "").strip()
+                if nm:
+                    dept_set.add(nm)
+
+        ws_users = []
+        ws_seen = set()
+        for u in (manual_users if isinstance(manual_users, list) else []):
+            if not isinstance(u, dict) or not u.get("username"):
+                continue
+            un = str(u["username"]).strip()
+            if un.casefold() in ws_seen:
+                continue
+            ws_seen.add(un.casefold())
+            dp = str(u.get("department") or u.get("dept") or "").strip()
+            if dp:
+                dept_set.add(dp)
+            ws_users.append({"username": un, "name": str(u.get("name") or un), "department": dp, "source": "ad" if u.get("adDn") else "local"})
+        # Also include SQL auth users (like primary 'admin')
+        try:
+            rows = conn.execute("SELECT username, name, role FROM users").fetchall()
+            for r in (rows or []):
+                un = str(r[0] or "").strip()
+                if un and un.casefold() not in ws_seen:
+                    ws_seen.add(un.casefold())
+                    ws_users.append({"username": un, "name": str(r[1] or un), "department": "IT", "source": "local"})
+        except Exception:
+            pass
+
+        ad_groups = {"Domain Admins", "Domain Users"}
+        ad_users = []
+        ad_u_seen = set()
+        by_dom = (ad_cache.get("byDomain") if isinstance(ad_cache, dict) else {}) or {}
+        for dom_id, entry in by_dom.items():
+            if not isinstance(entry, dict):
+                continue
+            for g in (entry.get("groups") or []):
+                gn = str(g.get("name") or g.get("cn") or g.get("samAccountName") or "").strip() if isinstance(g, dict) else str(g or "").strip()
+                if gn:
+                    ad_groups.add(gn)
+            for ou in (entry.get("ous") or []):
+                on = str(ou.get("name") or ou.get("ou") or "").strip() if isinstance(ou, dict) else str(ou or "").strip()
+                if on and on.lower() not in ("domain controllers", "computers", "users", "builtin"):
+                    dept_set.add(on)
+            for au in (entry.get("users") or []):
+                if not isinstance(au, dict):
+                    continue
+                sam = str(au.get("samAccountName") or au.get("username") or "").strip()
+                if not sam or sam.endswith("$") or sam.casefold() in ad_u_seen:
+                    continue
+                ad_u_seen.add(sam.casefold())
+                dp = str(au.get("department") or "").strip()
+                if dp:
+                    dept_set.add(dp)
+                ad_users.append({
+                    "username": sam,
+                    "name": str(au.get("displayName") or au.get("name") or sam),
+                    "department": dp,
+                    "domain": str(dom_id),
+                })
+
+        smb_names = sorted({str(u.get("username") or "").strip().lower() for u in (nas_doc.get("smbUsers") or []) if isinstance(u, dict) and u.get("username")} | {str(x).strip().lower() for x in (host_smb_users or []) if x})
+        all_u = sorted({u["username"] for u in ws_users} | {u["username"] for u in ad_users} | set(smb_names))
+        return {
+            "departments": sorted(dept_set, key=str.lower),
+            "adGroups": sorted(ad_groups, key=str.lower),
+            "adUsers": sorted(ad_users, key=lambda x: x["username"].lower()),
+            "localSmbUsers": smb_names,
+            "workspaceUsers": sorted(ws_users, key=lambda x: x["username"].lower()),
+            "allUsers": all_u,
+        }
 
     def _is_immutable_locked(doc: dict, share_id: str, rel_path: str) -> bool:
         target = _safe_rel_path(rel_path)
@@ -864,13 +1051,14 @@ def register_nas_office_routes(app, deps: dict):
                 return guard
             doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
             ad_domains = get_state_doc(conn, "ad_domains", [])
-            departments = get_state_doc(conn, "departments", [])
-            manual_users = get_state_doc(conn, "manual_users", [])
+            drive_users_from_db = _collect_drive_users_list(conn, doc)
+            dir_catalog = _collect_directory_catalog(conn, doc, [])
 
         # Enrich shares with live disk usage stats
         shares_out = []
         total_used_bytes = 0
         total_files = 0
+        fp_map = doc.get("folderPolicies") or {}
         for sh in (doc.get("shares") or []):
             sdir = _share_local_dir(sh)
             used_b, fcnt = _dir_size_and_count(sdir)
@@ -883,6 +1071,7 @@ def register_nas_office_routes(app, deps: dict):
             item["fileCount"] = fcnt
             item["recycleCount"] = rec_cnt
             item["effectiveAcl"] = _user_acl_level_for_share(sh)
+            item["subfolderPolicyCount"] = sum(1 for k in fp_map if k.startswith(f"{sh.get('id')}::"))
             shares_out.append(item)
 
         host_status = {"available": False, "zfsInstalled": False, "sambaRunning": False, "lsyncdRunning": False, "pools": [], "datasets": []}
@@ -903,16 +1092,6 @@ def register_nas_office_routes(app, deps: dict):
             for d in (ad_domains if isinstance(ad_domains, list) else [])
             if isinstance(d, dict)
         ]
-        dept_names = sorted({
-            str(d.get("name") or d.get("department") or "").strip()
-            for d in (departments if isinstance(departments, list) else [])
-            if isinstance(d, dict) and (d.get("name") or d.get("department"))
-        })
-        user_names = sorted({
-            str(u.get("username") or "").strip()
-            for u in (manual_users if isinstance(manual_users, list) else [])
-            if isinstance(u, dict) and u.get("username")
-        })
         host_smb_users = list(host_status.get("smbUsers") or [])
         host_smb_detail = {str(x.get("username") or "").lower(): x for x in (host_status.get("smbUsersDetail") or []) if isinstance(x, dict)}
         db_smb_map = {str(x.get("username") or "").lower(): dict(x) for x in (doc.get("smbUsers") or []) if isinstance(x, dict) and x.get("username")}
@@ -931,12 +1110,24 @@ def register_nas_office_routes(app, deps: dict):
                 "createdAt": str(meta.get("createdAt") or ""),
                 "updatedAt": str(meta.get("updatedAt") or ""),
             })
-        drive_users = sorted({u["username"] for u in merged_smb_users if u.get("enabled", True)} | {u.lower() for u in user_names if u})
+        dir_catalog["localSmbUsers"] = sorted(set(dir_catalog.get("localSmbUsers") or []) | {u["username"] for u in merged_smb_users})
+        dir_catalog["allUsers"] = sorted(set(dir_catalog.get("allUsers") or []) | set(dir_catalog["localSmbUsers"]))
+        dept_names = dir_catalog["departments"]
+        user_names = dir_catalog["allUsers"]
+        drive_users = sorted(set(drive_users_from_db) | {u["username"] for u in merged_smb_users if u.get("enabled", True)})
+        drive_shares_summary = []
+        for du in drive_users:
+            udir = docs_storage_root / _safe_slug(du, "user")
+            ub, uc = _dir_size_and_count(udir) if udir.exists() else (0, 0)
+            drive_shares_summary.append({"username": du, "fileCount": uc, "usedBytes": ub})
 
         return jsonify(
             ok=True,
             config=doc.get("config") or {},
             shares=shares_out,
+            folderPolicies=fp_map,
+            driveShares=drive_shares_summary,
+            directoryCatalog=dir_catalog,
             snapshots=doc.get("snapshots") or [],
             cronJobs=doc.get("cronJobs") or [],
             immutablePaths=doc.get("immutablePaths") or [],
@@ -957,6 +1148,7 @@ def register_nas_office_routes(app, deps: dict):
                 "immutableCount": sum(1 for x in (doc.get("immutablePaths") or []) if x.get("locked", True)),
                 "replicaPeers": len((doc.get("replication") or {}).get("peers") or []),
                 "backupRuns": len(doc.get("backupRuns") or []),
+                "folderPolicyCount": len(fp_map),
             },
             smbConfPreview=render_full_smb_conf(doc, drive_users=drive_users),
             lsyncdPreview=render_lsyncd_lua(doc),
@@ -1179,6 +1371,18 @@ def register_nas_office_routes(app, deps: dict):
         manual_users = get_state_doc(conn, "manual_users", [])
         docs_doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
         names = set()
+        try:
+            cur_u = _cur_user().strip().lower()
+            if cur_u:
+                names.add(cur_u)
+        except Exception:
+            pass
+        try:
+            for r in (conn.execute("SELECT username FROM users").fetchall() or []):
+                if r and r[0]:
+                    names.add(str(r[0]).strip().lower())
+        except Exception:
+            pass
         for u in (nas_doc.get("smbUsers") or []):
             if isinstance(u, dict) and u.get("username") and u.get("enabled", True) and u.get("personalDrive", True):
                 names.add(str(u["username"]).strip().lower())
@@ -1188,6 +1392,13 @@ def register_nas_office_routes(app, deps: dict):
         for it in (docs_doc.get("items") or []):
             if isinstance(it, dict) and it.get("owner"):
                 names.add(str(it["owner"]).strip().lower())
+        try:
+            if docs_storage_root.is_dir():
+                for child in docs_storage_root.iterdir():
+                    if child.is_dir() and not child.name.startswith("."):
+                        names.add(child.name.strip().lower())
+        except Exception:
+            pass
         return sorted(n for n in names if re.match(r"^[a-z][a-z0-9._-]{1,31}$", n))
 
     @app.post("/api/nas/apply-host")
@@ -1476,6 +1687,9 @@ def register_nas_office_routes(app, deps: dict):
         sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
         if not sh:
             return jsonify(error="Share not found."), 404
+        cur_acl, _cur_hide = _effective_folder_acl(doc, sh, rel)
+        if cur_acl == "none":
+            return jsonify(error="Access denied to this folder."), 403
         root = _share_local_dir(sh)
         try:
             target = _resolve_under(root, rel)
@@ -1483,6 +1697,7 @@ def register_nas_office_routes(app, deps: dict):
             return jsonify(error="Invalid path."), 400
         if not target.exists():
             target.mkdir(parents=True, exist_ok=True)
+        fp_map = doc.get("folderPolicies") or {}
         entries = []
         for child in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
             if child.name == ".recycle":
@@ -1490,7 +1705,20 @@ def register_nas_office_routes(app, deps: dict):
             if child.name.startswith(".") and sh.get("hideDotFiles", True) and not show_hidden:
                 continue
             child_rel = f"{rel}/{child.name}" if rel else child.name
+            child_acl, child_hide = _effective_folder_acl(doc, sh, child_rel)
+            if child_acl == "none" and child_hide:
+                # Access-Based Enumeration: completely hide folders/files the logged-in user cannot access!
+                continue
             st = child.stat()
+            pol = fp_map.get(_folder_policy_key(share_id, child_rel))
+            pol_meta = None
+            if isinstance(pol, dict):
+                pol_meta = {
+                    "inheritParent": bool(pol.get("inheritParent", True)),
+                    "hideFromUnauthorized": bool(pol.get("hideFromUnauthorized", True)),
+                    "quotaGb": float(pol.get("quotaGb") or 0),
+                    "aclCount": len(pol.get("acls") or []),
+                }
             entries.append({
                 "name": child.name,
                 "path": child_rel,
@@ -1498,18 +1726,168 @@ def register_nas_office_routes(app, deps: dict):
                 "size": 0 if child.is_dir() else int(st.st_size),
                 "mtime": datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
                 "immutable": _is_immutable_locked(doc, share_id, child_rel),
+                "effectiveAcl": child_acl,
+                "policy": pol_meta,
                 "officeEditable": (not child.is_dir()) and _is_office_editable(child.name),
                 "officeType": _office_doc_type(child.name) if not child.is_dir() else "",
             })
+        cur_pol = _get_folder_policy(doc, share_id, rel) if rel else None
         return jsonify(
             ok=True,
             shareId=share_id,
             shareName=sh.get("name"),
             path=rel,
-            effectiveAcl=_user_acl_level_for_share(sh),
+            effectiveAcl=cur_acl,
+            currentPolicy=cur_pol,
             recycleEnabled=bool(sh.get("recycleEnabled", True)),
             entries=entries,
         )
+
+    @app.get("/api/nas/shares/<share_id>/folder-policy")
+    @signed_in
+    def nas_get_folder_policy(share_id):
+        rel = _safe_rel_path(request.args.get("path") or "")
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+        sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
+        if not sh:
+            return jsonify(error="Share not found."), 404
+        pol = _get_folder_policy(doc, share_id, rel)
+        target = _resolve_under(_share_local_dir(sh), rel)
+        used_b, fcnt = _dir_size_and_count(target) if target.exists() else (0, 0)
+        return jsonify(
+            ok=True,
+            shareId=share_id,
+            shareName=sh.get("name"),
+            path=rel,
+            policy=pol or {
+                "shareId": share_id,
+                "path": rel,
+                "inheritParent": True,
+                "hideFromUnauthorized": True,
+                "quotaGb": 0,
+                "acls": [],
+            },
+            hasCustomPolicy=bool(pol),
+            usedBytes=used_b,
+            fileCount=fcnt,
+        )
+
+    @app.post("/api/nas/shares/<share_id>/folder-policy")
+    @admin_only
+    def nas_set_folder_policy(share_id):
+        body = request.get_json(silent=True) or {}
+        rel = _safe_rel_path(body.get("path") or "")
+        if not rel:
+            return jsonify(error="Subfolder relative path is required (edit root share permissions via Share Edit)."), 400
+        inherit_parent = bool(body.get("inheritParent", False))
+        hide_unauth = bool(body.get("hideFromUnauthorized", True))
+        apply_recursive = bool(body.get("applyRecursive", True))
+        try:
+            quota_gb = max(0.0, round(float(body.get("quotaGb") or 0), 6))
+        except Exception:
+            quota_gb = 0.0
+        clean_acls = []
+        for a in (body.get("acls") or []):
+            if not isinstance(a, dict):
+                continue
+            principal = str(a.get("principal") or "").strip()[:80]
+            if not principal:
+                continue
+            ptype = str(a.get("principalType") or "ad_user").strip().lower()
+            if ptype not in ("ad_user", "ad_group", "local_user", "department"):
+                ptype = "ad_user"
+            lvl = str(a.get("level") or "read").strip().lower()
+            if lvl not in ("none", "read", "write_no_delete", "write_recycle", "full"):
+                lvl = "read"
+            clean_acls.append({"principal": principal, "principalType": ptype, "level": lvl})
+
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
+            if not sh:
+                return jsonify(error="Share not found."), 404
+            target = _resolve_under(_share_local_dir(sh), rel)
+            target.mkdir(parents=True, exist_ok=True)
+            fp_map = dict(doc.get("folderPolicies") or {})
+            rec = {
+                "shareId": share_id,
+                "shareName": sh.get("name"),
+                "path": rel,
+                "inheritParent": inherit_parent,
+                "hideFromUnauthorized": hide_unauth,
+                "quotaGb": quota_gb,
+                "acls": clean_acls,
+                "applyRecursive": apply_recursive,
+                "updatedBy": _cur_display(),
+                "updatedAt": _now_iso(),
+            }
+            fp_map[_folder_policy_key(share_id, rel)] = rec
+            doc["folderPolicies"] = fp_map
+            _add_nas_audit(
+                doc, "folder_policy_saved", share_name=sh["name"], path=rel,
+                detail=f"inherit={inherit_parent}, hide={hide_unauth}, quota={quota_gb}GB, rules={len(clean_acls)}",
+            )
+            save_state_doc(conn, "infra_nas", doc)
+
+        host_res = None
+        try:
+            host_res = updater_ipc({
+                "action": "nas_apply_folder_policy",
+                "shareId": share_id,
+                "sharePath": sh.get("path") or "",
+                "dataset": sh.get("dataset") or "",
+                "relPath": rel,
+                "inheritParent": inherit_parent,
+                "hideFromUnauthorized": hide_unauth,
+                "quotaGb": quota_gb,
+                "acls": clean_acls,
+                "applyRecursive": apply_recursive,
+            }, timeout=30)
+        except Exception as exc:
+            host_res = {"ok": False, "error": str(exc)}
+        return jsonify(ok=True, policy=rec, hostApply=host_res)
+
+    @app.delete("/api/nas/shares/<share_id>/folder-policy")
+    @admin_only
+    def nas_delete_folder_policy(share_id):
+        rel = _safe_rel_path(request.args.get("path") or (request.get_json(silent=True) or {}).get("path") or "")
+        if not rel:
+            return jsonify(error="Subfolder path is required."), 400
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "nas")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
+            if not sh:
+                return jsonify(error="Share not found."), 404
+            fp_map = dict(doc.get("folderPolicies") or {})
+            fp_map.pop(_folder_policy_key(share_id, rel), None)
+            doc["folderPolicies"] = fp_map
+            _add_nas_audit(doc, "folder_policy_reset", share_name=sh["name"], path=rel, detail="Reset to inherit parent ACLs")
+            save_state_doc(conn, "infra_nas", doc)
+        try:
+            updater_ipc({
+                "action": "nas_apply_folder_policy",
+                "shareId": share_id,
+                "sharePath": sh.get("path") or "",
+                "relPath": rel,
+                "inheritParent": True,
+                "hideFromUnauthorized": False,
+                "quotaGb": 0,
+                "acls": [],
+                "applyRecursive": True,
+            }, timeout=25)
+        except Exception:
+            pass
+        return jsonify(ok=True, path=rel)
 
     @app.post("/api/nas/shares/<share_id>/mkdir")
     @signed_in
@@ -1527,8 +1905,9 @@ def register_nas_office_routes(app, deps: dict):
             sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
             if not sh:
                 return jsonify(error="Share not found."), 404
-            if _user_acl_level_for_share(sh) == "read" or sh.get("readOnly"):
-                return jsonify(error="Read-only permission on this share."), 403
+            eff_acl, _ = _effective_folder_acl(doc, sh, parent_rel)
+            if eff_acl in ("none", "read") or sh.get("readOnly"):
+                return jsonify(error="Write permission denied on this folder."), 403
             if _match_veto(folder_name, sh.get("vetoFiles") or ""):
                 _add_nas_audit(doc, "veto_blocked", share_name=sh["name"], path=folder_name, status="blocked", detail="Matched veto files rule")
                 save_state_doc(conn, "infra_nas", doc)
@@ -1551,13 +1930,14 @@ def register_nas_office_routes(app, deps: dict):
             sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
             if not sh:
                 return jsonify(error="Share not found."), 404
-            if _user_acl_level_for_share(sh) == "read" or sh.get("readOnly"):
-                return jsonify(error="Read-only permission on this share."), 403
             root = _share_local_dir(sh)
             uploaded = []
 
             if request.files:
                 parent_rel = _safe_rel_path(request.form.get("path") or "")
+                eff_acl, _ = _effective_folder_acl(doc, sh, parent_rel)
+                if eff_acl in ("none", "read") or sh.get("readOnly"):
+                    return jsonify(error="Write permission denied on this folder."), 403
                 files_list = request.files.getlist("file") or list(request.files.values())
                 for f in files_list:
                     raw_name = Path(str(f.filename or "upload.bin")).name
@@ -1571,14 +1951,25 @@ def register_nas_office_routes(app, deps: dict):
                     rel = f"{parent_rel}/{fname}" if parent_rel else fname
                     if _is_immutable_locked(doc, share_id, rel):
                         return jsonify(error=f"'{rel}' is Immutable (WORM Locked) and cannot be overwritten."), 423
+                    q_err = _check_folder_quota(doc, sh, parent_rel, extra_bytes=0)
+                    if q_err:
+                        return jsonify(error=q_err), 413
                     dest = _resolve_under(root, rel)
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     f.save(str(dest))
-                    uploaded.append({"name": fname, "path": rel, "size": dest.stat().st_size})
-                    _add_nas_audit(doc, "upload", share_name=sh["name"], path=rel, detail=f"{dest.stat().st_size} bytes")
+                    f_sz = dest.stat().st_size
+                    q_err2 = _check_folder_quota(doc, sh, parent_rel, extra_bytes=0)
+                    if q_err2:
+                        dest.unlink(missing_ok=True)
+                        return jsonify(error=q_err2), 413
+                    uploaded.append({"name": fname, "path": rel, "size": f_sz})
+                    _add_nas_audit(doc, "upload", share_name=sh["name"], path=rel, detail=f"{f_sz} bytes")
             else:
                 body = request.get_json(silent=True) or {}
                 parent_rel = _safe_rel_path(body.get("path") or "")
+                eff_acl, _ = _effective_folder_acl(doc, sh, parent_rel)
+                if eff_acl in ("none", "read") or sh.get("readOnly"):
+                    return jsonify(error="Write permission denied on this folder."), 403
                 fname = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", str(body.get("filename") or "").strip())
                 if not fname:
                     return jsonify(error="Filename is required."), 400
@@ -1589,13 +1980,14 @@ def register_nas_office_routes(app, deps: dict):
                 rel = f"{parent_rel}/{fname}" if parent_rel else fname
                 if _is_immutable_locked(doc, share_id, rel):
                     return jsonify(error=f"'{rel}' is Immutable (WORM Locked) and cannot be overwritten."), 423
+                content_b64 = body.get("contentBase64")
+                payload_bytes = base64.b64decode(content_b64) if content_b64 else str(body.get("content") or "").encode("utf-8")
+                q_err = _check_folder_quota(doc, sh, parent_rel, extra_bytes=len(payload_bytes))
+                if q_err:
+                    return jsonify(error=q_err), 413
                 dest = _resolve_under(root, rel)
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                content_b64 = body.get("contentBase64")
-                if content_b64:
-                    dest.write_bytes(base64.b64decode(content_b64))
-                else:
-                    dest.write_text(str(body.get("content") or ""), encoding="utf-8")
+                dest.write_bytes(payload_bytes)
                 uploaded.append({"name": fname, "path": rel, "size": dest.stat().st_size})
                 _add_nas_audit(doc, "upload", share_name=sh["name"], path=rel, detail=f"{dest.stat().st_size} bytes")
 
@@ -1614,6 +2006,9 @@ def register_nas_office_routes(app, deps: dict):
         sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
         if not sh:
             return jsonify(error="Share not found."), 404
+        eff_acl, _ = _effective_folder_acl(doc, sh, rel)
+        if eff_acl == "none":
+            return jsonify(error="Access denied to this file/folder."), 403
         try:
             target = _resolve_under(_share_local_dir(sh), rel)
         except ValueError:
@@ -1637,8 +2032,8 @@ def register_nas_office_routes(app, deps: dict):
             sh = next((x for x in (doc.get("shares") or []) if x.get("id") == share_id), None)
             if not sh:
                 return jsonify(error="Share not found."), 404
-            acl_lvl = _user_acl_level_for_share(sh)
-            if acl_lvl in ("read", "write_no_delete") or sh.get("readOnly"):
+            acl_lvl, _ = _effective_folder_acl(doc, sh, rel)
+            if acl_lvl in ("none", "read", "write_no_delete") or sh.get("readOnly"):
                 _add_nas_audit(doc, "delete_denied", share_name=sh["name"], path=rel, status="blocked", detail=f"ACL={acl_lvl} forbids delete")
                 save_state_doc(conn, "infra_nas", doc)
                 return jsonify(error=f"Delete denied by ACL policy ({acl_lvl})."), 403
@@ -2384,14 +2779,21 @@ def register_nas_office_routes(app, deps: dict):
                 try:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(legacy, target)
+                    try:
+                        os.chmod(target.parent, 0o775)
+                        os.chmod(target, 0o664)
+                    except Exception:
+                        pass
                     item["userRelPath"] = rel
+                    item["diskFile"] = f"{_safe_slug(owner_u, 'user')}/{rel}"
                 except Exception:
                     return legacy
         return target
 
     def _sync_user_smb_drive_folder(doc: dict, username: str) -> bool:
         """2-way unify Cloud Drive <-> \\<server>\\<username> SMB folder:
-        1) Ensures every active file owned by `username` exists cleanly under uploads/cloud_drive/<username>/
+        1) Migrates ANY legacy flat doc-xxx.ext files & ensures every active file owned by `username`
+           exists cleanly under uploads/cloud_drive/<username>/<real_filename>
         2) Auto-indexes any new file dropped via Windows Explorer into \\<server>\\<username>/!
         """
         uname = str(username or "").strip().lower()
@@ -2401,16 +2803,25 @@ def register_nas_office_routes(app, deps: dict):
         changed = False
         items = list(doc.get("items") or [])
         known_rels = set()
+        disp_low = _cur_display().strip().lower()
         for it in items:
             if not isinstance(it, dict) or it.get("trashed"):
                 continue
-            if str(it.get("owner") or "").strip().lower() != uname:
-                continue
+            it_owner = str(it.get("owner") or "").strip().lower()
+            # Match user's own items (and normalize legacy owner aliases like display name matching logged-in user)
+            if it_owner != uname:
+                if it_owner and it_owner == disp_low and _is_admin():
+                    it["owner"] = uname
+                    changed = True
+                else:
+                    continue
             if it.get("itemType") == "folder":
                 frel = _drive_folder_rel(doc, it["id"])
                 if frel:
                     try:
-                        _resolve_under(udir, frel).mkdir(parents=True, exist_ok=True)
+                        fd = _resolve_under(udir, frel)
+                        fd.mkdir(parents=True, exist_ok=True)
+                        os.chmod(fd, 0o775)
                     except Exception:
                         pass
                 continue
@@ -2419,8 +2830,10 @@ def register_nas_office_routes(app, deps: dict):
                 try:
                     r = str(p.relative_to(udir)).replace("\\", "/")
                     known_rels.add(r.casefold())
-                    if it.get("userRelPath") != r:
+                    want_df = f"{_safe_slug(uname, 'user')}/{r}"
+                    if it.get("userRelPath") != r or it.get("diskFile") != want_df:
                         it["userRelPath"] = r
+                        it["diskFile"] = want_df
                         changed = True
                     sz = int(p.stat().st_size)
                     if sz != int(it.get("size") or 0):
@@ -2578,11 +2991,13 @@ def register_nas_office_routes(app, deps: dict):
 
         host_only = (request.host or "server").split(":")[0]
         user_slug = _safe_slug(_cur_user().lower(), "user")
+        _u_bytes, u_disk_cnt = _dir_size_and_count(_user_drive_dir(_cur_user().lower()))
         return jsonify(
             ok=True,
             isAdmin=_is_admin(),
             currentUser=_cur_user(),
             smbDrivePath=f"\\\\{host_only}\\{user_slug}",
+            smbFilesOnDisk=u_disk_cnt,
             onlyoffice=oo_safe,
             stats={
                 "totalFiles": sum(1 for x in active_items if x.get("itemType") == "file"),
@@ -2645,6 +3060,51 @@ def register_nas_office_routes(app, deps: dict):
             guard_hops += 1
 
         return jsonify(ok=True, view=view, parentId=parent_id, breadcrumbs=crumbs, items=out)
+
+    @app.post("/api/docs/sync-smb")
+    @signed_in
+    def docs_sync_smb():
+        """Force-migrate any legacy Cloud Drive files into uploads/cloud_drive/<username>/ and immediately reload Samba on Ubuntu host."""
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            nas_doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+            owners = {_cur_user().lower()}
+            if _is_admin():
+                for it in (doc.get("items") or []):
+                    if isinstance(it, dict) and it.get("owner"):
+                        owners.add(str(it["owner"]).strip().lower())
+            any_changed = False
+            for o in sorted(owners):
+                if _sync_user_smb_drive_folder(doc, o):
+                    any_changed = True
+            if any_changed:
+                save_state_doc(conn, "infra_docs", doc)
+            drive_users = _collect_drive_users_list(conn, nas_doc)
+        smb_conf = render_full_smb_conf(nas_doc, drive_users=drive_users)
+        host_apply = {"ok": False, "error": "Host bridge offline"}
+        try:
+            host_apply = updater_ipc({
+                "action": "nas_smb_apply",
+                "smbConf": smb_conf,
+                "shares": nas_doc.get("shares") or [],
+                "driveUsers": drive_users,
+            }, timeout=45)
+        except Exception as exc:
+            host_apply = {"ok": False, "error": str(exc)}
+        host_only = (request.host or "server").split(":")[0]
+        user_slug = _safe_slug(_cur_user().lower(), "user")
+        _u_bytes, u_disk_cnt = _dir_size_and_count(_user_drive_dir(_cur_user().lower()))
+        return jsonify(
+            ok=True,
+            smbDrivePath=f"\\\\{host_only}\\{user_slug}",
+            filesOnDisk=u_disk_cnt,
+            driveUsers=drive_users,
+            hostApplied=bool(isinstance(host_apply, dict) and host_apply.get("ok")),
+            hostApply=host_apply,
+        )
 
     @app.post("/api/docs/create")
     @signed_in
@@ -3415,6 +3875,9 @@ def register_nas_office_routes(app, deps: dict):
         "nas_share_smbconf": nas_share_smbconf,
         "nas_share_map_script": nas_share_map_script,
         "nas_browse_share": nas_browse_share,
+        "nas_get_folder_policy": nas_get_folder_policy,
+        "nas_set_folder_policy": nas_set_folder_policy,
+        "nas_delete_folder_policy": nas_delete_folder_policy,
         "nas_share_mkdir": nas_share_mkdir,
         "nas_share_upload": nas_share_upload,
         "nas_share_delete_item": nas_share_delete_item,
@@ -3434,6 +3897,7 @@ def register_nas_office_routes(app, deps: dict):
         "nas_restore_backup": nas_restore_backup,
         "docs_overview": docs_overview,
         "docs_list_files": docs_list_files,
+        "docs_sync_smb": docs_sync_smb,
         "docs_create_item": docs_create_item,
         "docs_upload": docs_upload,
         "docs_download": docs_download,
