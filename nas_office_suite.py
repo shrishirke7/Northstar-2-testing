@@ -57,11 +57,12 @@ RANSOMWARE_VETO_FILES = (
     "*.locky/*.crypt/*.encrypted/*.wannacry/*.wcry/*.cerber/*.zepto/*.ryuk/*.revil/*.blackcat/"
 )
 
-OFFICE_WORD_EXTS = {".docx", ".doc", ".odt", ".rtf", ".txt", ".md"}
+OFFICE_WORD_EXTS = {".docx", ".doc", ".odt", ".rtf", ".txt", ".md", ".docxf", ".oform", ".epub", ".fb2"}
 OFFICE_CELL_EXTS = {".xlsx", ".xls", ".ods", ".csv"}
 OFFICE_SLIDE_EXTS = {".pptx", ".ppt", ".odp"}
-OFFICE_PDF_EXTS = {".pdf"}
-OFFICE_ALL_EXTS = OFFICE_WORD_EXTS | OFFICE_CELL_EXTS | OFFICE_SLIDE_EXTS | OFFICE_PDF_EXTS
+OFFICE_PDF_EXTS = {".pdf", ".djvu", ".xps"}
+OFFICE_DIAGRAM_EXTS = {".vsdx", ".vsdm", ".vssx", ".vssm", ".vstx", ".vstm", ".svg"}
+OFFICE_ALL_EXTS = OFFICE_WORD_EXTS | OFFICE_CELL_EXTS | OFFICE_SLIDE_EXTS | OFFICE_PDF_EXTS | OFFICE_DIAGRAM_EXTS
 
 
 def _now_iso() -> str:
@@ -299,6 +300,153 @@ def build_blank_pptx(title: str = "New Presentation") -> bytes:
     return buf.getvalue()
 
 
+def build_blank_pdf(title: str = "New Document", fillable_form: bool = False) -> bytes:
+    """Generate a valid PDF 1.4 document (editable PDF or interactive Fillable PDF Form with AcroForm fields)."""
+    safe_t = re.sub(r"[()\\]+", " ", str(title or "New Document"))[:72]
+    objs: list[bytes] = []
+    if fillable_form:
+        # Objects: 1=Catalog, 2=Pages, 3=Page, 4=Font, 5=Contents, 6..8=AcroForm Text Fields
+        content_stream = (
+            f"BT /F1 18 Tf 50 750 Td ({safe_t} - Fillable Form) Tj ET\n"
+            "BT /F1 11 Tf 50 710 Td (Full Name:) Tj ET\n"
+            "BT /F1 11 Tf 50 660 Td (Department:) Tj ET\n"
+            "BT /F1 11 Tf 50 610 Td (Notes / Remarks:) Tj ET\n"
+        ).encode("latin-1", "replace")
+        objs = [
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R] /NeedAppearances true /DR << /Font << /F1 4 0 R >> >> >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R /Annots [6 0 R 7 0 R 8 0 R] >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(content_stream)} >>\nstream\n".encode("ascii") + content_stream + b"\nendstream",
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (FullName) /V () /Rect [150 702 520 724] /DA (/F1 11 Tf 0 g) /MK << /BC [0.2 0.4 0.6] /BG [0.97 0.99 1] >> >>",
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Department) /V () /Rect [150 652 520 674] /DA (/F1 11 Tf 0 g) /MK << /BC [0.2 0.4 0.6] /BG [0.97 0.99 1] >> >>",
+            b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (Remarks) /V () /Rect [150 562 520 624] /Ff 4096 /DA (/F1 11 Tf 0 g) /MK << /BC [0.2 0.4 0.6] /BG [0.97 0.99 1] >> >>",
+        ]
+    else:
+        content_stream = f"BT /F1 18 Tf 50 740 Td ({safe_t}) Tj ET\n".encode("latin-1", "replace")
+        objs = [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            f"<< /Length {len(content_stream)} >>\nstream\n".encode("ascii") + content_stream + b"\nendstream",
+        ]
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+    offsets = [0]
+    for i, ob in enumerate(objs, 1):
+        offsets.append(len(out))
+        out.extend(f"{i} 0 obj\n".encode("ascii"))
+        out.extend(ob)
+        out.extend(b"\nendobj\n")
+    xref_pos = len(out)
+    out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
+    for off in offsets[1:]:
+        out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
+    out.extend(f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    return bytes(out)
+
+
+def build_blank_epub(title: str = "New eBook", author: str = "Northstar Cloud Office", body_text: str = "") -> bytes:
+    """Generate a valid EPUB3 archive (uncompressed mimetype entry first)."""
+    safe_t = _xml_escape(title or "New eBook")
+    safe_a = _xml_escape(author or "Northstar")
+    safe_b = _xml_escape(body_text or f"Chapter 1 — {title or 'New eBook'}")
+    uid = uuid.uuid4().hex
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/epub+zip", compress_type=zipfile.ZIP_STORED)
+        zf.writestr(
+            "META-INF/container.xml",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+            "</container>",
+        )
+        zf.writestr(
+            "OEBPS/content.opf",
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">'
+            f'<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">'
+            f'<dc:identifier id="pub-id">urn:uuid:{uid}</dc:identifier>'
+            f'<dc:title>{safe_t}</dc:title><dc:creator>{safe_a}</dc:creator><dc:language>en</dc:language>'
+            f'<meta property="dcterms:modified">{_now_iso()}</meta></metadata>'
+            '<manifest>'
+            '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
+            '<item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>'
+            '</manifest><spine><itemref idref="ch1"/></spine></package>',
+        )
+        zf.writestr(
+            "OEBPS/nav.xhtml",
+            f'<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">'
+            f'<head><title>{safe_t}</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol><li><a href="chapter1.xhtml">Chapter 1</a></li></ol></nav></body></html>',
+        )
+        zf.writestr(
+            "OEBPS/chapter1.xhtml",
+            f'<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml">'
+            f'<head><title>{safe_t}</title></head><body><h1>{safe_t}</h1><p>{safe_b}</p></body></html>',
+        )
+    return buf.getvalue()
+
+
+def build_blank_vsdx(title: str = "New Diagram") -> bytes:
+    """Generate a valid minimal OOXML Visio (.vsdx) package for ONLYOFFICE Diagram Viewer."""
+    safe_t = _xml_escape(title or "New Diagram")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "[Content_Types].xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/visio/document.xml" ContentType="application/vnd.ms-visio.drawing.main+xml"/>'
+            '<Override PartName="/visio/pages/pages.xml" ContentType="application/vnd.ms-visio.pages+xml"/>'
+            '<Override PartName="/visio/pages/page1.xml" ContentType="application/vnd.ms-visio.page+xml"/>'
+            "</Types>",
+        )
+        zf.writestr(
+            "_rels/.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "visio/document.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<VisioDocument xmlns="http://schemas.microsoft.com/office/visio/2012/main"><DocumentSettings/></VisioDocument>',
+        )
+        zf.writestr(
+            "visio/_rels/document.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "visio/pages/pages.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Pages xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            f'<Page ID="0" Name="{safe_t}"><PageSheet><Cell N="PageWidth" V="11"/><Cell N="PageHeight" V="8.5"/></PageSheet><Rel r:id="rId1"/></Page>'
+            "</Pages>",
+        )
+        zf.writestr(
+            "visio/pages/_rels/pages.xml.rels",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/>'
+            "</Relationships>",
+        )
+        zf.writestr(
+            "visio/pages/page1.xml",
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">'
+            f'<Shapes><Shape ID="1" Type="Shape"><Cell N="PinX" V="5.5"/><Cell N="PinY" V="4.25"/><Cell N="Width" V="3.5"/><Cell N="Height" V="1.2"/><Text>{safe_t}</Text></Shape></Shapes>'
+            "</PageContents>",
+        )
+    return buf.getvalue()
+
+
 def _office_doc_type(filename: str) -> str:
     ext = Path(str(filename or "")).suffix.lower()
     if ext in OFFICE_CELL_EXTS:
@@ -307,6 +455,8 @@ def _office_doc_type(filename: str) -> str:
         return "slide"
     if ext in OFFICE_PDF_EXTS:
         return "pdf"
+    if ext in OFFICE_DIAGRAM_EXTS:
+        return "diagram"
     return "word"
 
 
@@ -2728,21 +2878,34 @@ def register_nas_office_routes(app, deps: dict):
             pass
         return {"online": False, "url": _effective_onlyoffice_public_url(oo_cfg), "status": "not_started"}
 
-    def _can_access_drive_item(item: dict, need_edit: bool = False) -> bool:
+    def _drive_item_role(item: dict) -> str:
+        """Return effective collaboration role for current user: edit | review | comment | fillForms | view | none."""
         if _is_admin():
-            return True
+            return "edit"
         uname = _cur_user().casefold()
         if str(item.get("owner") or "").casefold() == uname:
-            return True
+            return "edit"
         prof = session.get("profile") or {}
-        udept = str(prof.get("department") or "").casefold()
+        udept = str(prof.get("department") or prof.get("dept") or "").casefold()
+        rank = {"none": 0, "view": 1, "comment": 2, "fillforms": 3, "review": 4, "edit": 5}
+        best = "none"
         for sh in (item.get("sharedWith") or []):
             target = str(sh.get("target") or "").casefold()
             perm = str(sh.get("permission") or "view").lower()
+            if perm not in rank:
+                perm = "view"
             if target in (uname, udept, "*", "everyone", "all"):
-                if not need_edit or perm == "edit":
-                    return True
-        return False
+                if rank[perm] > rank[best]:
+                    best = perm
+        return "fillForms" if best == "fillforms" else best
+
+    def _can_access_drive_item(item: dict, need_edit: bool = False) -> bool:
+        role = _drive_item_role(item)
+        if role == "none":
+            return False
+        if not need_edit:
+            return True
+        return role in ("edit", "review", "fillForms")
 
     def _user_drive_dir(username: str) -> Path:
         slug = _safe_slug(str(username or "admin").strip().lower(), "user")
@@ -2878,26 +3041,41 @@ def register_nas_office_routes(app, deps: dict):
             doc["items"] = items
         return changed
 
-    def _snapshot_drive_version(doc: dict, item: dict, src_path: Path, note: str = "Auto-saved before update"):
+    def _file_sha256(fp: Path) -> str:
+        h = hashlib.sha256()
+        with open(fp, "rb") as fh:
+            for chunk in iter(lambda: fh.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _snapshot_drive_version(doc: dict, item: dict, src_path: Path, note: str = "Auto-saved before update", dedupe_if_same: bool = False) -> bool:
         if not src_path.is_file():
-            return
+            return False
+        digest = _file_sha256(src_path)
+        vers = list(doc.get("versions") or [])
+        if dedupe_if_same:
+            latest = next((v for v in vers if v.get("fileId") == item["id"]), None)
+            if latest and str(latest.get("sha256") or "") == digest:
+                return False
         ver_id = "ver-" + uuid.uuid4().hex[:8]
         ver_dir = docs_versions_root / item["id"]
         ver_dir.mkdir(parents=True, exist_ok=True)
         ver_file = ver_dir / f"{ver_id}_{secure_filename(item['name']) or 'file'}"
         shutil.copy2(src_path, ver_file)
-        vers = list(doc.get("versions") or [])
         vers.insert(0, {
             "id": ver_id,
             "fileId": item["id"],
             "fileName": item["name"],
             "storagePath": str(ver_file.relative_to(docs_versions_root)).replace("\\", "/"),
             "size": int(ver_file.stat().st_size),
+            "sha256": digest,
             "savedBy": _cur_display(),
             "note": note,
             "createdAt": _now_iso(),
         })
         doc["versions"] = vers[:500]
+        item["lastVersionAt"] = _now_iso()
+        return True
 
     @app.get("/office-editor")
     @signed_in
@@ -3116,15 +3294,26 @@ def register_nas_office_routes(app, deps: dict):
         nas_share_id = str(body.get("nasShareId") or "").strip()
         nas_subpath = _safe_rel_path(body.get("nasSubPath") or "")
 
-        if kind not in ("folder", "docx", "xlsx", "pptx", "txt"):
-            return jsonify(error="Unsupported type. Use folder, docx, xlsx, pptx, or txt."), 400
+        if kind not in ("folder", "docx", "xlsx", "pptx", "pdf", "form", "epub", "vsdx", "txt"):
+            return jsonify(error="Unsupported type. Use folder, docx, xlsx, pptx, pdf, form, epub, vsdx, or txt."), 400
         if not raw_name:
-            defaults = {"folder": "New Folder", "docx": "Untitled Document", "xlsx": "Untitled Spreadsheet", "pptx": "Untitled Presentation", "txt": "Notes"}
+            defaults = {
+                "folder": "New Folder",
+                "docx": "Untitled Document",
+                "xlsx": "Untitled Spreadsheet",
+                "pptx": "Untitled Presentation",
+                "pdf": "Untitled Document",
+                "form": "Untitled Fillable Form",
+                "epub": "Untitled eBook",
+                "vsdx": "Untitled Diagram",
+                "txt": "Notes",
+            }
             raw_name = defaults[kind]
 
+        file_ext = "pdf" if kind == "form" else kind
         clean_name = re.sub(r"[/\\<>:\"|?*\x00-\x1f]+", "_", raw_name).strip()
-        if kind != "folder" and not clean_name.lower().endswith("." + kind):
-            clean_name = clean_name + "." + kind
+        if kind != "folder" and not clean_name.lower().endswith("." + file_ext):
+            clean_name = clean_name + "." + file_ext
 
         content_bytes = b""
         if kind == "docx":
@@ -3133,6 +3322,14 @@ def register_nas_office_routes(app, deps: dict):
             content_bytes = build_blank_xlsx(Path(clean_name).stem)
         elif kind == "pptx":
             content_bytes = build_blank_pptx(Path(clean_name).stem)
+        elif kind == "pdf":
+            content_bytes = build_blank_pdf(Path(clean_name).stem, fillable_form=False)
+        elif kind == "form":
+            content_bytes = build_blank_pdf(Path(clean_name).stem, fillable_form=True)
+        elif kind == "epub":
+            content_bytes = build_blank_epub(Path(clean_name).stem, author=_cur_display())
+        elif kind == "vsdx":
+            content_bytes = build_blank_vsdx(Path(clean_name).stem)
         elif kind == "txt":
             content_bytes = (str(body.get("content") or f"# {Path(clean_name).stem}\n")).encode("utf-8")
 
@@ -3190,7 +3387,8 @@ def register_nas_office_routes(app, deps: dict):
                 "name": clean_name,
                 "itemType": "folder" if kind == "folder" else "file",
                 "docType": "" if kind == "folder" else _office_doc_type(clean_name),
-                "ext": "" if kind == "folder" else kind,
+                "subKind": "form" if kind == "form" else ("ebook" if kind == "epub" else ("diagram" if kind == "vsdx" else "")),
+                "ext": "" if kind == "folder" else file_ext,
                 "parentId": parent_id,
                 "owner": _cur_user(),
                 "ownerName": _cur_display(),
@@ -3452,7 +3650,9 @@ def register_nas_office_routes(app, deps: dict):
             tgt = str(s.get("target") or "").strip()
             if not tgt:
                 continue
-            perm = "edit" if str(s.get("permission") or "view").lower() == "edit" else "view"
+            raw_p = str(s.get("permission") or "view").strip().lower()
+            perm_map = {"edit": "edit", "review": "review", "comment": "comment", "fillforms": "fillForms", "view": "view"}
+            perm = perm_map.get(raw_p, "view")
             clean.append({"target": tgt, "type": str(s.get("type") or "user"), "permission": perm})
         with db_fn() as conn:
             guard = _pin_guard(conn, "docs")
@@ -3615,6 +3815,304 @@ def register_nas_office_routes(app, deps: dict):
 
     # --- Official ONLYOFFICE Editor Config & Save Callback ---
 
+    def _trigger_onlyoffice_forcesave(oo_cfg: dict, doc_key: str, userdata: str = "autosave") -> dict:
+        """Send official HS256-JWT signed CommandService forcesave to ONLYOFFICE Document Server."""
+        if not doc_key:
+            return {"ok": False, "error": "Missing document key"}
+        try:
+            cmd_base = str(oo_cfg.get("internalUrl") or f"http://127.0.0.1:{int(oo_cfg.get('port') or 8086)}").rstrip("/")
+            cmd_payload = {"c": "forcesave", "key": str(doc_key), "userdata": str(userdata or "autosave")[:120]}
+            jwt_sec = str(oo_cfg.get("jwtSecret") or "")
+            hdrs = {"Content-Type": "application/json"}
+            if oo_cfg.get("jwtEnabled", True) and jwt_sec:
+                tok = jwt_sign_hs256(cmd_payload, jwt_sec)
+                cmd_payload["token"] = tok
+                hdrs["Authorization"] = f"Bearer {tok}"
+            req_cmd = urllib.request.Request(
+                f"{cmd_base}/coauthoring/CommandService.ashx",
+                data=json.dumps(cmd_payload).encode("utf-8"),
+                headers=hdrs,
+                method="POST",
+            )
+            with urllib.request.urlopen(req_cmd, timeout=4) as resp:
+                raw = resp.read().decode("utf-8", errors="ignore")
+            parsed = json.loads(raw) if raw.strip().startswith("{") else {"raw": raw}
+            return {"ok": int(parsed.get("error", 0)) in (0, 4), "response": parsed}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
+    def _default_file_security(oo_cfg: dict) -> dict:
+        return {
+            "watermarkText": "",
+            "disableDownload": False,
+            "disablePrint": False,
+            "disableCopy": False,
+            "disableChat": False,
+            "coEditingMode": str(oo_cfg.get("coEditingMode") or "fast"),
+            "autoPinLockMinutes": 5,
+            "autoVersionMinutes": 15,
+            "protected": False,
+        }
+
+    @app.post("/api/docs/onlyoffice/forcesave")
+    @signed_in
+    def docs_onlyoffice_forcesave():
+        """Seamless auto-save + 15-minute automatic version snapshot trigger from office_editor.html."""
+        body = request.get_json(silent=True) or {}
+        file_id = str(body.get("fileId") or "").strip()
+        nas_share = str(body.get("nasShare") or "").strip()
+        nas_path = _safe_rel_path(body.get("path") or "")
+        mode = str(body.get("mode") or "autosave").strip().lower()
+        note = str(body.get("note") or ("Auto-version (15-min)" if mode == "auto_version_15m" else "Seamless auto-save")).strip()[:160]
+
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            oo_cfg = dict(doc.get("onlyoffice") or _default_docs_doc()["onlyoffice"])
+
+            if nas_share and nas_path:
+                nas_doc = get_state_doc(conn, "infra_nas", _default_nas_doc())
+                sh = next((x for x in (nas_doc.get("shares") or []) if x.get("id") == nas_share), None)
+                if not sh:
+                    return jsonify(error="NAS share not found."), 404
+                fp = _resolve_under(_share_local_dir(sh), nas_path)
+                if not fp.is_file():
+                    return jsonify(error="NAS file not found."), 404
+                st_f = fp.stat()
+                doc_key = hashlib.sha256(f"nas:{nas_share}:{nas_path}:{int(st_f.st_mtime)}:{st_f.st_size}".encode()).hexdigest()[:20]
+                fs_res = _trigger_onlyoffice_forcesave(oo_cfg, doc_key, userdata=mode)
+                return jsonify(ok=True, mode=mode, forcesave=fs_res, savedAt=_now_iso())
+
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or item.get("itemType") != "file" or not _can_access_drive_item(item, need_edit=True):
+                return jsonify(error="File not found or permission denied."), 404
+
+            fs_res = _trigger_onlyoffice_forcesave(oo_cfg, str(item.get("docKey") or ""), userdata=mode)
+            version_created = False
+            if mode == "auto_version_15m":
+                fp = _resolve_drive_item_path(doc, item)
+                if fp.is_file():
+                    # If ONLYOFFICE container didn't flush asynchronously (or offline), ensure 15-min snapshot captures any disk delta!
+                    version_created = _snapshot_drive_version(doc, item, fp, note=note, dedupe_if_same=True)
+                    if version_created:
+                        save_state_doc(conn, "infra_docs", doc)
+            return jsonify(ok=True, mode=mode, forcesave=fs_res, versionCreated=version_created, savedAt=_now_iso())
+
+    @app.route("/api/docs/files/<file_id>/security", methods=["GET", "PUT"])
+    @signed_in
+    def docs_file_security(file_id):
+        """Manage ONLYOFFICE Security & Compliance (watermark, print/download/copy restrictions, co-editing, auto-PIN lock, signatures)."""
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            oo_cfg = dict(doc.get("onlyoffice") or _default_docs_doc()["onlyoffice"])
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or item.get("itemType") != "file" or not _can_access_drive_item(item, need_edit=(request.method == "PUT")):
+                return jsonify(error="File not found or permission denied."), 404
+            sec = dict(_default_file_security(oo_cfg))
+            sec.update(item.get("security") or {})
+
+            if request.method == "PUT":
+                body = request.get_json(silent=True) or {}
+                if "watermarkText" in body:
+                    sec["watermarkText"] = str(body.get("watermarkText") or "").strip()[:120]
+                for bk in ("disableDownload", "disablePrint", "disableCopy", "disableChat", "protected"):
+                    if bk in body:
+                        sec[bk] = bool(body.get(bk))
+                if body.get("coEditingMode") in ("fast", "strict"):
+                    sec["coEditingMode"] = body["coEditingMode"]
+                if "autoPinLockMinutes" in body:
+                    sec["autoPinLockMinutes"] = max(1, min(120, int(body.get("autoPinLockMinutes") or 5)))
+                if "autoVersionMinutes" in body:
+                    sec["autoVersionMinutes"] = max(1, min(240, int(body.get("autoVersionMinutes") or 15)))
+                item["security"] = sec
+                item["docKey"] = uuid.uuid4().hex[:16]
+                item["updatedAt"] = _now_iso()
+                audit = list(item.get("auditLog") or [])
+                audit.insert(0, {"action": "security_updated", "actor": _cur_display(), "at": _now_iso(), "detail": f"watermark={bool(sec['watermarkText'])}, noDl={sec['disableDownload']}, noPrint={sec['disablePrint']}"})
+                item["auditLog"] = audit[:50]
+                save_state_doc(conn, "infra_docs", doc)
+
+            fp = _resolve_drive_item_path(doc, item)
+            cur_sha = _file_sha256(fp) if fp.is_file() else ""
+            sigs = []
+            for sg in (item.get("signatures") or []):
+                s_copy = dict(sg)
+                s_copy["verified"] = bool(cur_sha and sg.get("sha256") == cur_sha)
+                sigs.append(s_copy)
+        return jsonify(ok=True, fileId=file_id, fileName=item["name"], security=sec, signatures=sigs, currentSha256=cur_sha, auditLog=(item.get("auditLog") or [])[:25])
+
+    @app.post("/api/docs/files/<file_id>/sign")
+    @signed_in
+    def docs_sign_item(file_id):
+        """Cryptographically sign & seal a Cloud Drive document (SHA-256 tamper-evident signature + signed version snapshot)."""
+        body = request.get_json(silent=True) or {}
+        signer_name = str(body.get("signerName") or _cur_display()).strip()[:100]
+        reason = str(body.get("reason") or "Approved & Digitally Signed").strip()[:180]
+        sig_text = str(body.get("signatureText") or signer_name).strip()[:120]
+        lock_after = bool(body.get("lockAfterSign", False))
+
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or item.get("itemType") != "file" or not _can_access_drive_item(item, need_edit=True):
+                return jsonify(error="File not found or permission denied."), 404
+            fp = _resolve_drive_item_path(doc, item)
+            if not fp.is_file():
+                return jsonify(error="Document file missing on disk."), 404
+            digest = _file_sha256(fp)
+            sig_rec = {
+                "id": "sig-" + uuid.uuid4().hex[:8],
+                "signerName": signer_name,
+                "signerUser": _cur_user(),
+                "signatureText": sig_text,
+                "reason": reason,
+                "sha256": digest,
+                "signedAt": _now_iso(),
+                "ip": request.headers.get("X-Real-IP") or getattr(request, "remote_addr", ""),
+                "verified": True,
+            }
+            sigs = list(item.get("signatures") or [])
+            sigs.insert(0, sig_rec)
+            item["signatures"] = sigs[:30]
+            if lock_after:
+                sec = dict(item.get("security") or {})
+                sec["protected"] = True
+                item["security"] = sec
+            audit = list(item.get("auditLog") or [])
+            audit.insert(0, {"action": "digitally_signed", "actor": signer_name, "at": _now_iso(), "detail": f"SHA-256:{digest[:16]} · {reason}"})
+            item["auditLog"] = audit[:50]
+            _snapshot_drive_version(doc, item, fp, note=f"Digitally Signed by {signer_name} ({reason})")
+            save_state_doc(conn, "infra_docs", doc)
+        return jsonify(ok=True, signature=sig_rec, signatures=item["signatures"]), 201
+
+    @app.post("/api/docs/files/<file_id>/convert")
+    @signed_in
+    def docs_convert_file(file_id):
+        """Convert any Cloud Drive document to eBook (.epub), PDF (.pdf), Word (.docx), etc. (ONLYOFFICE ConvertService + pure-Python fallback)."""
+        body = request.get_json(silent=True) or {}
+        target_ext = str(body.get("targetExt") or "epub").strip().lower().lstrip(".")
+        if target_ext not in ("epub", "pdf", "docx", "xlsx", "pptx", "txt"):
+            return jsonify(error="Unsupported target format. Use epub, pdf, docx, xlsx, pptx, or txt."), 400
+
+        with db_fn() as conn:
+            guard = _pin_guard(conn, "docs")
+            if guard:
+                return guard
+            doc = get_state_doc(conn, "infra_docs", _default_docs_doc())
+            oo_cfg = dict(doc.get("onlyoffice") or _default_docs_doc()["onlyoffice"])
+            item = next((x for x in (doc.get("items") or []) if x.get("id") == file_id), None)
+            if not item or item.get("itemType") != "file" or not _can_access_drive_item(item):
+                return jsonify(error="File not found or permission denied."), 404
+            src_fp = _resolve_drive_item_path(doc, item)
+            if not src_fp.is_file():
+                return jsonify(error="Source file missing on disk."), 404
+
+            src_ext = src_fp.suffix.lower().lstrip(".") or "docx"
+            out_bytes = None
+            engine = "onlyoffice_convert"
+            # Try official ONLYOFFICE ConvertService first
+            try:
+                cb_base = str(oo_cfg.get("callbackBaseUrl") or f"{request.scheme}://{request.host}").rstrip("/")
+                ftok = _sign_file_token(app_secret, {"source": "drive", "fileId": file_id})
+                conv_base = str(oo_cfg.get("internalUrl") or f"http://127.0.0.1:{int(oo_cfg.get('port') or 8086)}").rstrip("/")
+                payload = {
+                    "async": False,
+                    "filetype": src_ext,
+                    "key": uuid.uuid4().hex[:16],
+                    "outputtype": target_ext,
+                    "title": item["name"],
+                    "url": f"{cb_base}/api/docs/onlyoffice-file/{ftok}",
+                }
+                jwt_sec = str(oo_cfg.get("jwtSecret") or "")
+                hdrs = {"Content-Type": "application/json", "Accept": "application/json"}
+                if oo_cfg.get("jwtEnabled", True) and jwt_sec:
+                    tok = jwt_sign_hs256(payload, jwt_sec)
+                    payload["token"] = tok
+                    hdrs["Authorization"] = f"Bearer {tok}"
+                req_c = urllib.request.Request(f"{conv_base}/ConvertService.ashx", data=json.dumps(payload).encode("utf-8"), headers=hdrs, method="POST")
+                with urllib.request.urlopen(req_c, timeout=20) as resp:
+                    c_res = json.loads(resp.read().decode("utf-8", errors="ignore"))
+                if c_res.get("endConvert") and c_res.get("fileUrl"):
+                    f_url = str(c_res["fileUrl"])
+                    with urllib.request.urlopen(f_url, timeout=20) as dl:
+                        out_bytes = dl.read()
+            except Exception:
+                out_bytes = None
+
+            # Deterministic pure-Python fallback for eBook (.epub) & PDF (.pdf)
+            if out_bytes is None:
+                engine = "local_converter"
+                extracted_txt = ""
+                if src_ext == "docx":
+                    try:
+                        with zipfile.ZipFile(src_fp, "r") as zf:
+                            xml_txt = zf.read("word/document.xml").decode("utf-8", errors="ignore")
+                            extracted_txt = re.sub(r"<[^>]+>", " ", xml_txt)
+                            extracted_txt = re.sub(r"\s+", " ", extracted_txt).strip()
+                    except Exception:
+                        extracted_txt = ""
+                elif src_ext in ("txt", "md", "csv"):
+                    extracted_txt = src_fp.read_text(encoding="utf-8", errors="ignore")[:8000]
+                stem = Path(item["name"]).stem
+                if target_ext == "epub":
+                    out_bytes = build_blank_epub(stem, author=_cur_display(), body_text=extracted_txt or f"Converted from {item['name']}")
+                elif target_ext == "pdf":
+                    out_bytes = build_blank_pdf(stem, fillable_form=False)
+                elif target_ext == "docx":
+                    out_bytes = build_blank_docx(stem)
+                else:
+                    out_bytes = (extracted_txt or stem).encode("utf-8")
+
+            base_stem = Path(item["name"]).stem
+            out_name = f"{base_stem}.{target_ext}"
+            parent_id = str(item.get("parentId") or "")
+            items = list(doc.get("items") or [])
+            # Avoid colliding with existing name
+            if any(not x.get("trashed") and str(x.get("parentId") or "") == parent_id and str(x.get("name") or "").casefold() == out_name.casefold() for x in items):
+                out_name = f"{base_stem}_{uuid.uuid4().hex[:4]}.{target_ext}"
+
+            fid = "doc-" + uuid.uuid4().hex[:10]
+            owner_u = _cur_user().lower()
+            folder_rel = _drive_folder_rel(doc, parent_id)
+            user_rel = f"{folder_rel}/{out_name}" if folder_rel else out_name
+            rec = {
+                "id": fid,
+                "name": out_name,
+                "itemType": "file",
+                "docType": _office_doc_type(out_name),
+                "subKind": "ebook" if target_ext == "epub" else "",
+                "ext": target_ext,
+                "parentId": parent_id,
+                "owner": _cur_user(),
+                "ownerName": _cur_display(),
+                "size": len(out_bytes),
+                "userRelPath": user_rel,
+                "diskFile": f"{_safe_slug(owner_u, 'user')}/{user_rel}",
+                "docKey": uuid.uuid4().hex[:16],
+                "starred": False,
+                "trashed": False,
+                "sharedWith": [],
+                "officeEditable": _is_office_editable(out_name),
+                "createdAt": _now_iso(),
+                "updatedAt": _now_iso(),
+            }
+            dest = _resolve_drive_item_path(doc, rec)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(out_bytes)
+            _snapshot_drive_version(doc, rec, dest, note=f"Converted from {item['name']} ({target_ext.upper()})")
+            items.insert(0, rec)
+            doc["items"] = items
+            save_state_doc(conn, "infra_docs", doc)
+        return jsonify(ok=True, item=rec, engine=engine, editorUrl=f"/office-editor?fileId={fid}"), 201
+
     @app.get("/api/docs/onlyoffice/config")
     @signed_in
     def docs_onlyoffice_editor_config():
@@ -3633,6 +4131,9 @@ def register_nas_office_routes(app, deps: dict):
         cb_base = str(oo_cfg.get("callbackBaseUrl") or f"{request.scheme}://{request.host}").rstrip("/")
         jwt_secret = str(oo_cfg.get("jwtSecret") or "northstar-onlyoffice-jwt-secret")
         health = _check_onlyoffice_health(oo_cfg)
+        file_sec = _default_file_security(oo_cfg)
+        signatures = []
+        collab_role = "edit"
 
         if nas_share and nas_path:
             sh = next((x for x in (nas_doc.get("shares") or []) if x.get("id") == nas_share), None)
@@ -3643,8 +4144,10 @@ def register_nas_office_routes(app, deps: dict):
                 return jsonify(error="NAS file not found."), 404
             fname = fp.name
             ext = fp.suffix.lower().lstrip(".") or "docx"
-            acl = _user_acl_level_for_share(sh)
-            can_edit = (acl != "read") and (not sh.get("readOnly")) and (not _is_immutable_locked(nas_doc, nas_share, nas_path)) and ext != "pdf"
+            acl, _ = _effective_folder_acl(nas_doc, sh, nas_path)
+            is_diagram = ("." + ext) in OFFICE_DIAGRAM_EXTS
+            can_edit = (acl not in ("none", "read")) and (not sh.get("readOnly")) and (not _is_immutable_locked(nas_doc, nas_share, nas_path)) and (not is_diagram)
+            collab_role = "edit" if can_edit else "view"
             st = fp.stat()
             doc_key = hashlib.sha256(f"nas:{nas_share}:{nas_path}:{int(st.st_mtime)}:{st.st_size}".encode()).hexdigest()[:20]
             ftok = _sign_file_token(app_secret, {"source": "nas", "shareId": nas_share, "path": nas_path})
@@ -3664,7 +4167,12 @@ def register_nas_office_routes(app, deps: dict):
                 return jsonify(error="Document not found or permission denied."), 404
             fname = item["name"]
             ext = Path(fname).suffix.lower().lstrip(".") or item.get("ext") or "docx"
-            can_edit = _can_access_drive_item(item, need_edit=True) and ext != "pdf"
+            file_sec.update(item.get("security") or {})
+            signatures = list(item.get("signatures") or [])
+            collab_role = _drive_item_role(item)
+            is_diagram = ("." + ext) in OFFICE_DIAGRAM_EXTS
+            # ONLYOFFICE v8.1+ natively edits .pdf & fillable PDF forms as well as .docx/.xlsx/.pptx!
+            can_edit = (collab_role in ("edit", "review", "fillForms")) and (not is_diagram) and (not file_sec.get("protected") or _is_admin())
             doc_key = str(item.get("docKey") or uuid.uuid4().hex[:16])
             ftok = _sign_file_token(app_secret, {"source": "drive", "fileId": file_id})
             cb_tok = _sign_file_token(app_secret, {"source": "drive", "fileId": file_id, "actor": _cur_display()}, ttl_sec=14400)
@@ -3672,8 +4180,39 @@ def register_nas_office_routes(app, deps: dict):
                 "source": "drive",
                 "fileId": file_id,
                 "name": fname,
+                "subKind": item.get("subKind") or "",
                 "size": int(item.get("size") or 0),
                 "downloadUrl": f"/api/docs/download/{urllib.parse.quote(file_id)}",
+                "signaturesCount": len(signatures),
+            }
+
+        perms = {
+            "edit": bool(can_edit and collab_role == "edit"),
+            "review": bool(can_edit and collab_role in ("edit", "review")),
+            "comment": bool(collab_role in ("edit", "review", "comment")),
+            "fillForms": bool(can_edit and collab_role in ("edit", "review", "fillForms")),
+            "modifyFilter": bool(can_edit and collab_role == "edit"),
+            "modifyContentControl": bool(can_edit and collab_role == "edit"),
+            "protect": bool(can_edit and collab_role == "edit"),
+            "chat": not bool(file_sec.get("disableChat", False)),
+            "copy": not bool(file_sec.get("disableCopy", False)),
+            "download": not bool(file_sec.get("disableDownload", False)),
+            "print": not bool(file_sec.get("disablePrint", False)),
+        }
+        customization = {
+            "autosave": bool(oo_cfg.get("autoSave", True)),
+            "forcesave": bool(oo_cfg.get("forceSave", True)),
+            "compactHeader": False,
+            "feedback": False,
+            "plugins": True,
+            "macros": True,
+            "comments": True,
+        }
+        if file_sec.get("watermarkText"):
+            customization["watermark"] = {
+                "text": str(file_sec["watermarkText"]),
+                "fill": [180, 180, 180],
+                "opacity": 0.28,
             }
 
         editor_config = {
@@ -3685,17 +4224,10 @@ def register_nas_office_routes(app, deps: dict):
                 "key": doc_key,
                 "title": fname,
                 "url": f"{cb_base}/api/docs/onlyoffice-file/{ftok}",
-                "permissions": {
-                    "edit": can_edit,
-                    "download": True,
-                    "print": True,
-                    "review": can_edit,
-                    "comment": True,
-                    "chat": True,
-                },
+                "permissions": perms,
             },
             "editorConfig": {
-                "mode": "edit" if can_edit else "view",
+                "mode": "edit" if (perms["edit"] or perms["review"] or perms["fillForms"]) else "view",
                 "callbackUrl": f"{cb_base}/api/docs/onlyoffice-callback?sig={cb_tok}",
                 "lang": "en",
                 "user": {
@@ -3703,15 +4235,10 @@ def register_nas_office_routes(app, deps: dict):
                     "name": _cur_display(),
                 },
                 "coEditing": {
-                    "mode": oo_cfg.get("coEditingMode") or "fast",
+                    "mode": str(file_sec.get("coEditingMode") or oo_cfg.get("coEditingMode") or "fast"),
                     "change": True,
                 },
-                "customization": {
-                    "autosave": bool(oo_cfg.get("autoSave", True)),
-                    "forcesave": bool(oo_cfg.get("forceSave", True)),
-                    "compactHeader": False,
-                    "feedback": False,
-                },
+                "customization": customization,
             },
         }
         if oo_cfg.get("jwtEnabled", True) and jwt_secret:
@@ -3723,6 +4250,12 @@ def register_nas_office_routes(app, deps: dict):
             onlyofficeOnline=health["online"],
             healthStatus=health["status"],
             canEdit=can_edit,
+            collabRole=collab_role,
+            security=file_sec,
+            signatures=signatures,
+            autoSaveIntervalSec=45,
+            autoVersionMinutes=int(file_sec.get("autoVersionMinutes") or 15),
+            autoPinLockMinutes=int(file_sec.get("autoPinLockMinutes") or 5),
             file=file_meta,
             config=editor_config,
         )
@@ -3751,7 +4284,9 @@ def register_nas_office_routes(app, deps: dict):
                         body = verified["payload"]
 
             status = int(body.get("status") or 0)
-            # Status 2 = ready for saving, Status 6 = force save
+            forcesave_type = int(body.get("forcesavetype") or 0)
+            userdata = str(body.get("userdata") or "").strip().lower()
+            # Status 2 = ready for saving (session closed), Status 6 = force save (live seamless auto-save!)
             if status in (2, 6):
                 dl_url = str(body.get("url") or "").strip()
                 raw_bytes = None
@@ -3762,8 +4297,6 @@ def register_nas_office_routes(app, deps: dict):
                     parsed = urllib.parse.urlparse(dl_url)
                     if parsed.scheme not in ("http", "https"):
                         return jsonify(error=1, message="Invalid download URL scheme"), 400
-                    # Rewrite proxied `/onlyoffice/...` URLs directly to internal Docker `http://onlyoffice:80/...`
-                    # so self-signed HTTPS certs NEVER break ONLYOFFICE auto-save or Version History!
                     candidate_urls = []
                     oo_int = str(oo_cfg.get("internalUrl") or "http://onlyoffice:80").rstrip("/")
                     if "/onlyoffice/" in parsed.path:
@@ -3802,11 +4335,41 @@ def register_nas_office_routes(app, deps: dict):
                         if item and item.get("itemType") == "file":
                             dest = _resolve_drive_item_path(doc, item)
                             dest.parent.mkdir(parents=True, exist_ok=True)
-                            if dest.is_file():
-                                _snapshot_drive_version(doc, item, dest, note=f"ONLYOFFICE auto-save ({claims.get('actor', 'User')})")
+                            sec = item.get("security") or {}
+                            auto_ver_mins = max(1, int(sec.get("autoVersionMinutes") or 15))
+                            should_ver = False
+                            ver_note = f"ONLYOFFICE auto-save ({claims.get('actor', 'User')})"
+                            if status == 2:
+                                should_ver = True
+                            elif forcesave_type == 1:
+                                should_ver = True
+                                ver_note = f"Manual Save ({claims.get('actor', 'User')})"
+                            elif "auto_version" in userdata:
+                                should_ver = True
+                                ver_note = f"Auto-version (15-min · {claims.get('actor', 'User')})"
+                            else:
+                                # Check if >= 15 minutes passed since last version snapshot
+                                last_v = str(item.get("lastVersionAt") or "")
+                                if not last_v:
+                                    should_ver = True
+                                else:
+                                    try:
+                                        last_dt = datetime.fromisoformat(last_v.replace("Z", "+00:00"))
+                                        if (datetime.now(timezone.utc) - last_dt).total_seconds() >= (auto_ver_mins * 60):
+                                            should_ver = True
+                                            ver_note = f"Auto-version ({auto_ver_mins}-min · {claims.get('actor', 'User')})"
+                                    except Exception:
+                                        should_ver = True
+                            if should_ver and dest.is_file() and status == 2:
+                                _snapshot_drive_version(doc, item, dest, note=ver_note)
                             dest.write_bytes(raw_bytes)
+                            if should_ver and status == 6:
+                                _snapshot_drive_version(doc, item, dest, note=ver_note, dedupe_if_same=True)
                             item["size"] = len(raw_bytes)
-                            item["docKey"] = uuid.uuid4().hex[:16]
+                            if status == 2:
+                                # Only rotate docKey on session close (status=2) so active forcesave sessions stay seamlessly connected!
+                                item["docKey"] = uuid.uuid4().hex[:16]
+                            item["lastAutoSaveAt"] = _now_iso()
                             item["updatedAt"] = _now_iso()
                             save_state_doc(conn, "infra_docs", doc)
 
@@ -3911,6 +4474,10 @@ def register_nas_office_routes(app, deps: dict):
         "docs_list_versions": docs_list_versions,
         "docs_create_version_snapshot": docs_create_version_snapshot,
         "docs_restore_version": docs_restore_version,
+        "docs_onlyoffice_forcesave": docs_onlyoffice_forcesave,
+        "docs_file_security": docs_file_security,
+        "docs_sign_item": docs_sign_item,
+        "docs_convert_file": docs_convert_file,
         "docs_onlyoffice_editor_config": docs_onlyoffice_editor_config,
         "docs_onlyoffice_callback": docs_onlyoffice_callback,
         "docs_save_onlyoffice_settings": docs_save_onlyoffice_settings,

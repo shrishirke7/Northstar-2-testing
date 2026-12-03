@@ -28,6 +28,8 @@
     .icon-cell { background: linear-gradient(135deg, #059669, #047857); }
     .icon-slide { background: linear-gradient(135deg, #ea580c, #c2410c); }
     .icon-pdf { background: linear-gradient(135deg, #dc2626, #b91c1c); }
+    .icon-diagram { background: linear-gradient(135deg, #7c3aed, #6d28d9); }
+    .icon-ebook { background: linear-gradient(135deg, #0d9488, #0f766e); }
     .doc-title { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 42vw; }
     .badge {
       padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 700; white-space: nowrap;
@@ -61,24 +63,41 @@
       padding: 10px 12px; border-radius: 10px; background: #090e17; border: 1px solid #223041;
       font-family: var(--mono); font-size: 12px; color: #6ee7b7; margin: 10px 0; overflow-x: auto;
     }
-    /* Version Drawer */
+    /* Versions, Auto-Save, Signature & Security Side Drawer */
     .drawer {
-      position: fixed; top: 48px; right: 0; bottom: 0; width: 340px; max-width: 92vw;
+      position: fixed; top: 48px; right: 0; bottom: 0; width: 375px; max-width: 94vw;
       background: #111927; border-left: 1px solid var(--border); z-index: 900;
       display: none; flex-direction: column; box-shadow: -12px 0 36px rgba(0,0,0,.45);
     }
     .drawer.open { display: flex; }
     .drawer-head { padding: 12px 14px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; font-weight: 700; font-size: 13.5px; }
+    .drawer-tabs { display: flex; gap: 4px; padding: 8px 10px; border-bottom: 1px solid var(--border); background: #0d1522; }
+    .drawer-tab {
+      flex: 1; padding: 6px 8px; border-radius: 8px; border: 1px solid transparent; background: transparent;
+      color: var(--muted); font-size: 11.5px; font-weight: 700; cursor: pointer; text-align: center;
+    }
+    .drawer-tab.active { background: rgba(16,185,129,.16); border-color: rgba(16,185,129,.4); color: #6ee7b7; }
     .drawer-body { flex: 1; overflow-y: auto; padding: 12px; }
     .ver-card { padding: 10px; border-radius: 10px; background: var(--panel); border: 1px solid var(--border); margin-bottom: 8px; }
-    /* 4-Digit PIN Overlay */
+    .auto-pill {
+      padding: 8px 10px; border-radius: 9px; background: rgba(16,185,129,.1); border: 1px solid rgba(16,185,129,.28);
+      font-size: 11.5px; color: #a7f3d0; line-height: 1.5; margin-bottom: 10px;
+    }
+    .ed-field { margin-bottom: 10px; }
+    .ed-field label { display: block; font-size: 11px; color: var(--muted); font-weight: 700; margin-bottom: 4px; text-transform: uppercase; }
+    .ed-field input, .ed-field select {
+      width: 100%; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border);
+      background: #0b111d; color: var(--text); font-size: 12.5px;
+    }
+    .ed-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #e2e8f0; margin-bottom: 7px; cursor: pointer; }
+    /* 4-Digit PIN Overlay (also enforces 5-Min Inactivity Auto-Lock!) */
     .pin-overlay {
-      position: fixed; inset: 0; z-index: 9999; background: rgba(7,11,16,.92); backdrop-filter: blur(8px);
+      position: fixed; inset: 0; z-index: 9999; background: rgba(7,11,16,.96); backdrop-filter: blur(16px);
       display: none; align-items: center; justify-content: center; padding: 16px;
     }
     .pin-overlay.open { display: flex; }
     .pin-card {
-      width: 100%; max-width: 390px; background: #111923; border: 1px solid #25364a;
+      width: 100%; max-width: 400px; background: #111923; border: 1px solid #25364a;
       border-radius: 18px; padding: 24px; text-align: center; box-shadow: 0 24px 64px rgba(0,0,0,.6);
     }
     .pin-dots { display: flex; justify-content: center; gap: 14px; margin: 18px 0; }
@@ -105,7 +124,7 @@
       </div>
       <div class="actions">
         <button class="btn" id="btnVersions" style="display:none;" onclick="toggleVersionDrawer()">🕒 Versions</button>
-        <button class="btn btn-lock-icon" id="btnLockPin" title="Lock PIN" aria-label="Lock PIN" onclick="lockPinNow()">🔒</button>
+        <button class="btn btn-lock-icon" id="btnLockPin" title="Lock PIN" aria-label="Lock PIN" onclick="lockPinNow('Manual lock')">🔒</button>
         <a class="btn" id="btnReturnDrive" href="/#docs">← Cloud Drive</a>
       </div>
     </header>
@@ -117,13 +136,27 @@
 
   <aside class="drawer" id="verDrawer">
     <div class="drawer-head">
-      <span>🕒 Document Version History</span>
+      <span id="drawerTitle">🕒 Document Version History</span>
       <button class="btn" style="padding:3px 8px;" onclick="toggleVersionDrawer(false)">✕</button>
     </div>
-    <div style="padding:10px 12px;border-bottom:1px solid var(--border);display:flex;gap:8px;align-items:center;">
-      <button class="btn btn-primary" style="flex:1;justify-content:center;" id="btnSaveVersionNow" onclick="saveVersionSnapshotNow()">💾 Save Version Now</button>
+    <div class="drawer-tabs">
+      <button class="drawer-tab active" id="dtabVersions" onclick="setDrawerTab('versions')">🕒 Versions</button>
+      <button class="drawer-tab" id="dtabSecurity" onclick="setDrawerTab('security')">✍️ Sign &amp; Security</button>
+      <button class="drawer-tab" id="dtabExport" onclick="setDrawerTab('export')">📖 Export / eBook</button>
     </div>
-    <div class="drawer-body" id="verList"><div style="color:var(--muted);font-size:12px;">Loading versions…</div></div>
+    <div id="drawerPanelVersions" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+      <div style="padding:10px 12px;border-bottom:1px solid var(--border);">
+        <div class="auto-pill" id="autoSaveStatusPill">
+          ✅ <b>Seamless Auto-Save:</b> Active · Every edit auto-flushes to disk<br/>
+          🕒 <b>Auto-Version (15 min):</b> <span id="nextAutoVerTxt">Scheduled</span><br/>
+          🔒 <b>Idle Auto-PIN Lock:</b> <span id="idleLockCountdownTxt">5:00</span> (locks if no entry)
+        </div>
+        <button class="btn btn-primary" style="width:100%;justify-content:center;" id="btnSaveVersionNow" onclick="saveVersionSnapshotNow()">💾 Save Version Now</button>
+      </div>
+      <div class="drawer-body" id="verList"><div style="color:var(--muted);font-size:12px;">Loading versions…</div></div>
+    </div>
+    <div id="drawerPanelSecurity" class="drawer-body" style="display:none;"></div>
+    <div id="drawerPanelExport" class="drawer-body" style="display:none;"></div>
   </aside>
 
   <div class="pin-overlay" id="pinOverlay">
@@ -151,15 +184,124 @@
   <script>
     let currentFile = null;
     let currentConfig = null;
+    let currentSecurity = null;
+    let currentSignatures = [];
+    let editorLoaded = false;
+    let docDirty = false;
+    let drawerTab = 'versions';
     let pinMode = 'unlock', pinBuffer = '', pinFirstEntry = '', pinTempCurrent = '', pinActivationRequired = false, pinActivationCode = '';
+
+    // Wave 28: Seamless Auto-Save + 15-Minute Automatic Version Engine + 5-Minute Inactivity Auto-PIN Lock
+    const _qsInit = new URLSearchParams(location.search);
+    let IDLE_LOCK_SECONDS = Math.max(2, parseInt(_qsInit.get('idleLockSec') || '300', 10) || 300); // default 5 minutes (300s)
+    let AUTO_VERSION_SECONDS = Math.max(5, parseInt(_qsInit.get('autoVerSec') || '900', 10) || 900); // default 15 minutes (900s)
+    let AUTO_SAVE_SECONDS = 45;
+    let lastActivityAt = Date.now();
+    let lastAutoVersionAt = Date.now();
+    let lastAutoSaveAt = Date.now();
+    let idleWarned = false;
+    let isTabLocked = false;
+    let watchdogTimer = null;
 
     function toast(msg) {
       const el = document.getElementById('toastBox');
       el.textContent = msg; el.style.display = 'block';
       clearTimeout(window._ooToastT);
-      window._ooToastT = setTimeout(() => el.style.display = 'none', 3200);
+      window._ooToastT = setTimeout(() => el.style.display = 'none', 3400);
     }
     function esc(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+    function fmtMmSs(sec) {
+      const s = Math.max(0, Math.floor(sec));
+      return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+
+    function recordUserEntryActivity(sourceLabel = 'activity') {
+      if (isTabLocked) return;
+      lastActivityAt = Date.now();
+      idleWarned = false;
+      if (sourceLabel === 'doc_edit') docDirty = true;
+    }
+
+    async function triggerSeamlessForceSave(mode = 'autosave', note = '') {
+      if (!currentFile) return null;
+      const payload = currentFile.source === 'nas'
+        ? { nasShare: currentFile.shareId, path: currentFile.path, mode, note }
+        : { fileId: currentFile.fileId, mode, note };
+      try {
+        const r = await api('/api/docs/onlyoffice/forcesave', 'POST', payload);
+        lastAutoSaveAt = Date.now();
+        if (mode === 'autosave') docDirty = false;
+        if (mode === 'auto_version_15m') {
+          lastAutoVersionAt = Date.now();
+          docDirty = false;
+          if (r && r.versionCreated) toast('🕒 Automatic 15-min version snapshot saved!');
+          if (document.getElementById('verDrawer')?.classList.contains('open') && drawerTab === 'versions') {
+            loadVersionList();
+          }
+        }
+        return r;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    function startEditorWatchdog() {
+      clearInterval(watchdogTimer);
+      lastActivityAt = Date.now();
+      lastAutoVersionAt = Date.now();
+      lastAutoSaveAt = Date.now();
+      idleWarned = false;
+
+      // Bind real user interactions on parent window (ONLYOFFICE edits also trigger recordUserEntryActivity via onDocumentStateChange!)
+      if (!window.__nsIdleEventsBound) {
+        window.__nsIdleEventsBound = true;
+        ['keydown', 'mousedown', 'touchstart', 'pointerdown'].forEach(ev => {
+          window.addEventListener(ev, () => recordUserEntryActivity('dom'), { passive: true });
+        });
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'hidden' && docDirty && !isTabLocked) {
+            triggerSeamlessForceSave('autosave', 'Auto-save on tab switch');
+          }
+        });
+      }
+
+      watchdogTimer = setInterval(async () => {
+        if (!currentFile || isTabLocked) return;
+        const now = Date.now();
+        const idleSec = (now - lastActivityAt) / 1000;
+        const sinceSave = (now - lastAutoSaveAt) / 1000;
+        const sinceVer = (now - lastAutoVersionAt) / 1000;
+
+        // Update countdown badges inside drawer
+        const idleRem = Math.max(0, IDLE_LOCK_SECONDS - idleSec);
+        const verRem = Math.max(0, AUTO_VERSION_SECONDS - sinceVer);
+        const idleEl = document.getElementById('idleLockCountdownTxt');
+        const verEl = document.getElementById('nextAutoVerTxt');
+        if (idleEl) idleEl.textContent = fmtMmSs(idleRem);
+        if (verEl) verEl.textContent = 'in ' + fmtMmSs(verRem);
+
+        // 1. Seamless Auto-Save every 45s whenever unsaved entries exist
+        if (docDirty && sinceSave >= AUTO_SAVE_SECONDS) {
+          await triggerSeamlessForceSave('autosave', 'Seamless auto-save');
+        }
+
+        // 2. Automatic Version Snapshot every 15 minutes
+        if (sinceVer >= AUTO_VERSION_SECONDS) {
+          lastAutoVersionAt = now;
+          await triggerSeamlessForceSave('auto_version_15m', 'Auto-version (15-min interval)');
+        }
+
+        // 3. 5-Minute Inactivity Auto-PIN Lock (warning at 15s left, lock at 0s!)
+        if (!idleWarned && IDLE_LOCK_SECONDS >= 30 && idleRem <= 15 && idleRem > 0) {
+          idleWarned = true;
+          toast('⏱ No entry detected — tab will auto-PIN lock in ' + Math.ceil(idleRem) + 's…');
+        }
+        if (idleSec >= IDLE_LOCK_SECONDS) {
+          const idleLbl = IDLE_LOCK_SECONDS >= 60 ? (Math.round(IDLE_LOCK_SECONDS / 60) + ' min') : (IDLE_LOCK_SECONDS + ' sec');
+          await lockPinNow('Auto-locked after ' + idleLbl + ' of inactivity (no entry)');
+        }
+      }, 1000);
+    }
 
     async function api(url, method = 'GET', body = null) {
       const opts = { method, headers: { 'X-Requested-With': 'NorthstarIT' }, credentials: 'same-origin' };
@@ -177,7 +319,8 @@
       return data;
     }
 
-    function openPinGate(mode) {
+    function openPinGate(mode, reasonText = '') {
+      isTabLocked = true;
       pinMode = mode; pinBuffer = '';
       const showAct = (mode === 'setup1' && pinActivationRequired);
       document.getElementById('actCodeWrap').style.display = showAct ? 'block' : 'none';
@@ -191,6 +334,7 @@
         unlock: 'Enter 4-Digit PIN'
       };
       document.getElementById('pinTitle').textContent = titles[mode] || 'Enter 4-Digit PIN';
+      document.getElementById('pinSub').textContent = reasonText || 'Enter your 4-digit PIN to resume Cloud Office.';
       document.getElementById('pinErr').textContent = '';
       renderPinDots();
       document.getElementById('pinOverlay').classList.add('open');
@@ -208,6 +352,19 @@
     }
     function pinBackspace() { pinBuffer = pinBuffer.slice(0, -1); renderPinDots(); }
     function pinClear() { pinBuffer = ''; renderPinDots(); }
+
+    async function resumeAfterPinUnlock() {
+      isTabLocked = false;
+      lastActivityAt = Date.now();
+      idleWarned = false;
+      document.getElementById('pinOverlay').classList.remove('open');
+      if (!editorLoaded) {
+        await loadDocument();
+      } else {
+        toast('🔓 Tab unlocked — resumed right where you left off!');
+      }
+    }
+
     async function submitPinBuffer() {
       const errEl = document.getElementById('pinErr'); errEl.textContent = '';
       try {
@@ -217,27 +374,35 @@
           const payload = { pin: pinBuffer };
           if (pinActivationRequired && pinActivationCode) payload.activationCode = pinActivationCode;
           await api('/api/infra/pin/setup', 'POST', payload);
-          document.getElementById('pinOverlay').classList.remove('open');
-          await loadDocument(); return;
+          await resumeAfterPinUnlock(); return;
         }
         if (pinMode === 'temp_verify') {
           const r = await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
           if (r.mustChangePin) { pinTempCurrent = pinBuffer; openPinGate('change_new1'); return; }
-          document.getElementById('pinOverlay').classList.remove('open'); await loadDocument(); return;
+          await resumeAfterPinUnlock(); return;
         }
         if (pinMode === 'change_new1') { pinFirstEntry = pinBuffer; openPinGate('change_new2'); return; }
         if (pinMode === 'change_new2') {
           if (pinBuffer !== pinFirstEntry) { openPinGate('change_new1'); document.getElementById('pinErr').textContent = 'PINs did not match.'; return; }
           await api('/api/infra/pin/setup', 'POST', { currentPin: pinTempCurrent, pin: pinBuffer });
-          document.getElementById('pinOverlay').classList.remove('open'); await loadDocument(); return;
+          await resumeAfterPinUnlock(); return;
         }
         const r = await api('/api/infra/pin/unlock', 'POST', { pin: pinBuffer });
         if (r.mustChangePin) { pinTempCurrent = pinBuffer; openPinGate('change_new1'); return; }
-        document.getElementById('pinOverlay').classList.remove('open');
-        await loadDocument();
+        await resumeAfterPinUnlock();
       } catch (e) { pinBuffer = ''; renderPinDots(); errEl.textContent = e.message || 'Invalid PIN'; }
     }
-    async function lockPinNow() { try { await api('/api/infra/pin/lock', 'POST', {}); } catch (_) {} openPinGate('unlock'); }
+
+    async function lockPinNow(reason = 'Locked by user') {
+      if (isTabLocked) return;
+      isTabLocked = true;
+      // Flush any unsaved entries cleanly before locking so zero work is lost!
+      if (currentFile && docDirty) {
+        try { await triggerSeamlessForceSave('autosave', 'Auto-save before PIN lock'); } catch (_) {}
+      }
+      try { await api('/api/infra/pin/lock', 'POST', {}); } catch (_) {}
+      openPinGate('unlock', '🔒 ' + reason + ' — Enter your 4-digit PIN to resume editing.');
+    }
 
     function showFallback(title, msg, onlyofficeUrl) {
       document.getElementById('ooEditorHost').style.display = 'none';
@@ -261,7 +426,7 @@
             ${currentFile ? `<a class="btn" href="${esc(currentFile.downloadUrl)}" target="_blank">⬇ Download ${esc(currentFile.name)}</a>` : ''}
           </div>
           <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border);font-size:11.5px;color:var(--muted);">
-            🛡️ <b>100% License Compliant:</b> Northstar integrates strictly via official unmodified <code>onlyoffice/documentserver</code> Docker container with HS256 JWT authentication &amp; save callback. All changes auto-save back to your Cloud Drive or NAS Share with Version History.
+            🛡️ <b>100% License Compliant:</b> Northstar integrates strictly via official unmodified <code>onlyoffice/documentserver</code> Docker container with HS256 JWT authentication, seamless auto-save, 15-min auto-versioning &amp; 5-min idle PIN lock.
           </div>
         </div>`;
     }
@@ -304,7 +469,7 @@
       const nasShare = qs.get('nasShare') || '';
       const nasPath = qs.get('path') || '';
       if (!fileId && !(nasShare && nasPath)) {
-        return showFallback('No Document Selected', 'Open any Word (.docx), Excel (.xlsx), PowerPoint (.pptx), or PDF file from Cloud Drive or NAS File Browser.', '');
+        return showFallback('No Document Selected', 'Open any Word, Excel, PowerPoint, Fillable Form, PDF, eBook, or Diagram file from Cloud Drive or NAS File Browser.', '');
       }
       const url = fileId
         ? '/api/docs/onlyoffice/config?fileId=' + encodeURIComponent(fileId)
@@ -314,6 +479,17 @@
         const res = await api(url);
         currentFile = res.file;
         currentConfig = res.config;
+        currentSecurity = res.security || {};
+        currentSignatures = res.signatures || [];
+        editorLoaded = true;
+        if (!_qsInit.get('idleLockSec') && res.autoPinLockMinutes) {
+          IDLE_LOCK_SECONDS = Math.max(60, Number(res.autoPinLockMinutes) * 60);
+        }
+        if (!_qsInit.get('autoVerSec') && res.autoVersionMinutes) {
+          AUTO_VERSION_SECONDS = Math.max(60, Number(res.autoVersionMinutes) * 60);
+        }
+        if (res.autoSaveIntervalSec) AUTO_SAVE_SECONDS = Math.max(15, Number(res.autoSaveIntervalSec));
+
         resolvedOoUrl = res.onlyofficeUrl || '/onlyoffice';
         document.title = res.file.name + ' — Northstar Cloud Office';
         document.getElementById('docTitle').textContent = res.file.name;
@@ -321,10 +497,15 @@
           ? ('NAS Share: ' + res.file.shareName)
           : 'Cloud Drive';
         const dt = res.config.documentType || 'word';
+        const extLower = (res.file.name || '').toLowerCase();
+        const isEbook = extLower.endsWith('.epub') || extLower.endsWith('.fb2');
         const iconEl = document.getElementById('docIcon');
-        iconEl.className = 'doc-icon icon-' + dt;
-        iconEl.textContent = dt === 'cell' ? 'X' : dt === 'slide' ? 'P' : dt === 'pdf' ? 'PDF' : 'W';
+        iconEl.className = 'doc-icon icon-' + (isEbook ? 'ebook' : dt);
+        iconEl.textContent = dt === 'cell' ? 'X' : dt === 'slide' ? 'P' : dt === 'pdf' ? 'PDF' : dt === 'diagram' ? 'D' : isEbook ? 'B' : 'W';
         document.getElementById('btnVersions').style.display = res.file.source === 'drive' ? 'inline-flex' : 'none';
+
+        // Always start Seamless Auto-Save + 15-min Auto-Version + 5-min Idle PIN Lock watchdog once document opens!
+        startEditorWatchdog();
 
         if (!res.onlyofficeOnline) {
           showFallback(
@@ -345,6 +526,14 @@
           width: '100%',
           height: '100%',
           events: {
+            onDocumentReady: () => { recordUserEntryActivity('ready'); },
+            onDocumentStateChange: (ev) => {
+              // Fires on EVERY real edit/entry inside Excel, Word, PPT, PDF, or Form!
+              recordUserEntryActivity('doc_edit');
+              if (ev && ev.data === false) docDirty = false;
+            },
+            onMetaChange: () => { recordUserEntryActivity('meta'); },
+            onRequestHistory: () => { toggleVersionDrawer(true); },
             onError: (ev) => {
               const detail = (ev && ev.data) ? (ev.data.errorDescription || JSON.stringify(ev.data)) : 'Editor error';
               toast('ONLYOFFICE error: ' + detail);
@@ -362,30 +551,153 @@
       }
     }
 
+    function setDrawerTab(tab) {
+      drawerTab = tab;
+      ['versions', 'security', 'export'].forEach(t => {
+        document.getElementById('dtab' + t.charAt(0).toUpperCase() + t.slice(1))?.classList.toggle('active', t === tab);
+        const pan = document.getElementById('drawerPanel' + t.charAt(0).toUpperCase() + t.slice(1));
+        if (pan) pan.style.display = (t === tab) ? (t === 'versions' ? 'flex' : 'block') : 'none';
+      });
+      if (tab === 'versions') loadVersionList();
+      if (tab === 'security') loadSecurityPanel();
+      if (tab === 'export') renderExportPanel();
+    }
+
+    async function loadVersionList() {
+      if (!currentFile || !currentFile.fileId) return;
+      const list = document.getElementById('verList');
+      list.innerHTML = '<div style="color:var(--muted);font-size:12px;">Loading version snapshots…</div>';
+      try {
+        const r = await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/versions');
+        const vers = r.versions || [];
+        if (!vers.length) {
+          list.innerHTML = '<div style="color:var(--muted);font-size:12px;">No prior versions yet. Seamless auto-save &amp; 15-minute automatic snapshots will appear here.</div>';
+          return;
+        }
+        list.innerHTML = vers.map(v => `
+          <div class="ver-card">
+            <div style="font-size:12.5px;font-weight:700;">${esc(v.note || 'Snapshot')}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:3px;">${esc(v.createdAt)} · ${esc(v.savedBy)} · ${(v.size / 1024).toFixed(1)} KB</div>
+            <button class="btn" style="margin-top:8px;padding:4px 9px;font-size:11px;" onclick="restoreVersion('${esc(v.id)}')">↩ Restore This Version</button>
+          </div>
+        `).join('');
+      } catch (e) {
+        list.innerHTML = `<div style="color:#f87171;font-size:12px;">${esc(e.message)}</div>`;
+      }
+    }
+
+    async function loadSecurityPanel() {
+      if (!currentFile || !currentFile.fileId) return;
+      const box = document.getElementById('drawerPanelSecurity');
+      box.innerHTML = '<div style="color:var(--muted);font-size:12px;">Loading security &amp; signatures…</div>';
+      try {
+        const r = await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/security');
+        const s = r.security || {};
+        const sigs = r.signatures || [];
+        box.innerHTML = `
+          <div class="ver-card">
+            <div style="font-weight:700;font-size:13px;margin-bottom:8px;">✍️ Digital Signature &amp; Tamper Seal</div>
+            <div class="ed-field"><label>Signer Name / Visual Signature</label><input id="edSigName" placeholder="e.g. Shree Patil (IT Head)" /></div>
+            <div class="ed-field"><label>Approval / Signing Reason</label><input id="edSigReason" value="Approved & Digitally Signed" /></div>
+            <label class="ed-check"><input type="checkbox" id="edSigLock" /> Lock document read-only after signing</label>
+            <button class="btn btn-primary" style="width:100%;justify-content:center;" id="btnSignDoc" onclick="signCurrentDoc()">✍️ Sign &amp; Seal Document (SHA-256)</button>
+            <div style="margin-top:10px;">
+              ${sigs.map(sg => `
+                <div style="padding:7px 9px;border-radius:8px;background:#0b111d;border:1px solid ${sg.verified ? '#10b981' : '#f59e0b'};margin-top:6px;font-size:11px;">
+                  <div><b>${sg.verified ? '✅ Verified Seal' : '⚠️ Modified After Sign'}</b> · ${esc(sg.signerName)}</div>
+                  <div style="color:var(--muted);margin-top:2px;">${esc(sg.reason)} · ${esc(sg.signedAt)}</div>
+                  <div style="font-family:var(--mono);font-size:10px;color:#93c5fd;margin-top:2px;">SHA-256: ${esc((sg.sha256 || '').slice(0, 24))}…</div>
+                </div>
+              `).join('') || '<div style="font-size:11px;color:var(--muted);margin-top:6px;">Not signed yet.</div>'}
+            </div>
+          </div>
+
+          <div class="ver-card">
+            <div style="font-weight:700;font-size:13px;margin-bottom:8px;">🛡️ Security &amp; Compliance Controls</div>
+            <div class="ed-field"><label>Document Watermark Text</label><input id="edSecWm" value="${esc(s.watermarkText || '')}" placeholder="e.g. CONFIDENTIAL — DO NOT SHARE" /></div>
+            <div class="ed-field"><label>Co-Editing Mode</label>
+              <select id="edSecCoed"><option value="fast" ${s.coEditingMode!=='strict'?'selected':''}>⚡ Fast (Real-time live cursors)</option><option value="strict" ${s.coEditingMode==='strict'?'selected':''}>🔒 Strict (Paragraph locking)</option></select>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <div class="ed-field"><label>Idle PIN Lock (min)</label><input id="edSecIdle" type="number" min="1" max="120" value="${s.autoPinLockMinutes || 5}" /></div>
+              <div class="ed-field"><label>Auto-Version (min)</label><input id="edSecAutoVer" type="number" min="1" max="240" value="${s.autoVersionMinutes || 15}" /></div>
+            </div>
+            <label class="ed-check"><input type="checkbox" id="edSecNoDl" ${s.disableDownload ? 'checked' : ''} /> Restrict Download</label>
+            <label class="ed-check"><input type="checkbox" id="edSecNoPr" ${s.disablePrint ? 'checked' : ''} /> Restrict Print</label>
+            <label class="ed-check"><input type="checkbox" id="edSecNoCp" ${s.disableCopy ? 'checked' : ''} /> Restrict Clipboard Copy</label>
+            <label class="ed-check"><input type="checkbox" id="edSecProt" ${s.protected ? 'checked' : ''} /> Compliance Read-Only Protection</label>
+            <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:6px;" onclick="saveSecurityPolicy()">💾 Save Security Policy</button>
+          </div>
+        `;
+      } catch (e) {
+        box.innerHTML = `<div style="color:#f87171;font-size:12px;">${esc(e.message)}</div>`;
+      }
+    }
+
+    async function signCurrentDoc() {
+      if (!currentFile || !currentFile.fileId) return;
+      try {
+        await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/sign', 'POST', {
+          signerName: document.getElementById('edSigName')?.value.trim() || undefined,
+          reason: document.getElementById('edSigReason')?.value.trim() || 'Approved & Digitally Signed',
+          lockAfterSign: Boolean(document.getElementById('edSigLock')?.checked),
+        });
+        toast('✍️ Document digitally signed with SHA-256 seal!');
+        await loadSecurityPanel();
+      } catch (e) { toast('Sign failed: ' + e.message); }
+    }
+
+    async function saveSecurityPolicy() {
+      if (!currentFile || !currentFile.fileId) return;
+      try {
+        const idleMin = parseInt(document.getElementById('edSecIdle')?.value || '5', 10) || 5;
+        const verMin = parseInt(document.getElementById('edSecAutoVer')?.value || '15', 10) || 15;
+        await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/security', 'PUT', {
+          watermarkText: document.getElementById('edSecWm')?.value.trim() || '',
+          coEditingMode: document.getElementById('edSecCoed')?.value || 'fast',
+          autoPinLockMinutes: idleMin,
+          autoVersionMinutes: verMin,
+          disableDownload: Boolean(document.getElementById('edSecNoDl')?.checked),
+          disablePrint: Boolean(document.getElementById('edSecNoPr')?.checked),
+          disableCopy: Boolean(document.getElementById('edSecNoCp')?.checked),
+          protected: Boolean(document.getElementById('edSecProt')?.checked),
+        });
+        IDLE_LOCK_SECONDS = idleMin * 60;
+        AUTO_VERSION_SECONDS = verMin * 60;
+        toast('🛡️ Security & Compliance policy saved!');
+      } catch (e) { toast('Failed: ' + e.message); }
+    }
+
+    function renderExportPanel() {
+      const box = document.getElementById('drawerPanelExport');
+      box.innerHTML = `
+        <div class="ver-card">
+          <div style="font-weight:700;font-size:13px;margin-bottom:6px;">📖 Convert &amp; Publish (eBook / PDF / DOCX)</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px;">Convert this document using ONLYOFFICE Conversion Engine and save directly to your Cloud Drive:</div>
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <button class="btn btn-primary" style="justify-content:center;" onclick="convertCurrentDoc('epub')">📖 Publish as eBook (.epub)</button>
+            <button class="btn" style="justify-content:center;" onclick="convertCurrentDoc('pdf')">📕 Convert to Editable PDF (.pdf)</button>
+            <button class="btn" style="justify-content:center;" onclick="convertCurrentDoc('docx')">📄 Convert to Word (.docx)</button>
+          </div>
+        </div>
+      `;
+    }
+
+    async function convertCurrentDoc(targetExt) {
+      if (!currentFile || !currentFile.fileId) return;
+      toast('Converting to .' + targetExt.toUpperCase() + '…');
+      try {
+        const r = await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/convert', 'POST', { targetExt });
+        toast('✅ Created ' + (r.item?.name || ('file.' + targetExt)) + ' in Cloud Drive!');
+      } catch (e) { toast('Convert failed: ' + e.message); }
+    }
+
     async function toggleVersionDrawer(force) {
       const dr = document.getElementById('verDrawer');
       const open = typeof force === 'boolean' ? force : !dr.classList.contains('open');
       dr.classList.toggle('open', open);
       if (open && currentFile && currentFile.fileId) {
-        const list = document.getElementById('verList');
-        list.innerHTML = '<div style="color:var(--muted);font-size:12px;">Loading version snapshots…</div>';
-        try {
-          const r = await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/versions');
-          const vers = r.versions || [];
-          if (!vers.length) {
-            list.innerHTML = '<div style="color:var(--muted);font-size:12px;">No prior versions yet. Every ONLYOFFICE save automatically creates a restorable version snapshot.</div>';
-            return;
-          }
-          list.innerHTML = vers.map(v => `
-            <div class="ver-card">
-              <div style="font-size:12.5px;font-weight:700;">${esc(v.note || 'Snapshot')}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:3px;">${esc(v.createdAt)} · ${esc(v.savedBy)} · ${(v.size / 1024).toFixed(1)} KB</div>
-              <button class="btn" style="margin-top:8px;padding:4px 9px;font-size:11px;" onclick="restoreVersion('${esc(v.id)}')">↩ Restore This Version</button>
-            </div>
-          `).join('');
-        } catch (e) {
-          list.innerHTML = `<div style="color:#f87171;font-size:12px;">${esc(e.message)}</div>`;
-        }
+        setDrawerTab(drawerTab || 'versions');
       }
     }
 
@@ -395,8 +707,9 @@
       if (btn) { btn.disabled = true; btn.textContent = 'Saving version…'; }
       try {
         await api('/api/docs/files/' + encodeURIComponent(currentFile.fileId) + '/versions/snapshot', 'POST', { note: 'Manual version snapshot' });
+        lastAutoVersionAt = Date.now();
         toast('New version snapshot saved!');
-        await toggleVersionDrawer(true);
+        await loadVersionList();
       } catch (e) {
         toast('Version save failed: ' + e.message);
       } finally {

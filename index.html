@@ -17768,6 +17768,14 @@ let lastPulseGatepassRev = '';
         window.nsNotifCenter?.refreshFromServer?.();
       });
 
+      // Wave 28: Fraction-of-a-second WAN / Internet Watchdog real-time push
+      sseSource.addEventListener('wan_status', function(e){
+        try {
+          const payload = JSON.parse(e.data);
+          window.nsWanWatchdog?.applyStatus?.(payload.data || payload);
+        } catch (_) {}
+      });
+
       sseSource.addEventListener('gatepass', function(){
         window.nsGatePassModule?.refresh?.({ alertIfNew: true });
         window.nsNotifCenter?.refreshFromServer?.();
@@ -44603,6 +44611,10 @@ html[data-theme="dark"] .ns-pin-big-code{background:#0b1220;color:#6ee7b7;border
 .ns-drive-new-btn.word { border-color: #bfdbfe; background: #eff6ff; color: #1d4ed8; }
 .ns-drive-new-btn.excel { border-color: #a7f3d0; background: #ecfdf5; color: #047857; }
 .ns-drive-new-btn.ppt { border-color: #fed7aa; background: #fff7ed; color: #c2410c; }
+.ns-drive-new-btn.pdf { border-color: #fecaca; background: #fef2f2; color: #b91c1c; }
+.ns-drive-new-btn.form { border-color: #c7d2fe; background: #eef2ff; color: #4338ca; }
+.ns-drive-new-btn.ebook { border-color: #99f6e4; background: #f0fdfa; color: #0f766e; }
+.ns-drive-new-btn.diagram { border-color: #ddd6fe; background: #f5f3ff; color: #6d28d9; }
 .ns-drive-new-btn.folder { border-color: #e2e8f0; background: #f8fafc; color: #334155; }
 .ns-drive-nav-btn {
   width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -44673,6 +44685,9 @@ body.dark-theme .ns-mig-prog-track { background: #1e293b; }
 .ns-doc-ico.cell { background: linear-gradient(135deg, #059669, #047857); }
 .ns-doc-ico.slide { background: linear-gradient(135deg, #ea580c, #c2410c); }
 .ns-doc-ico.pdf { background: linear-gradient(135deg, #dc2626, #b91c1c); }
+.ns-doc-ico.form { background: linear-gradient(135deg, #4f46e5, #3730a3); }
+.ns-doc-ico.ebook { background: linear-gradient(135deg, #0d9488, #0f766e); }
+.ns-doc-ico.diagram { background: linear-gradient(135deg, #7c3aed, #5b21b6); }
 .ns-doc-ico.folder { background: linear-gradient(135deg, #f59e0b, #d97706); }
 .ns-doc-ico.file { background: linear-gradient(135deg, #64748b, #475569); }
 .ns-w24-modal-wrap {
@@ -46139,11 +46154,15 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
 
     const icoFor = it => {
       if (it.itemType === 'folder' || it.isDir) return ['folder', '📁'];
+      const nm = String(it.name || '').toLowerCase();
+      if (it.subKind === 'form' || nm.endsWith('.docxf') || nm.endsWith('.oform')) return ['form', 'FRM'];
+      if (it.subKind === 'ebook' || nm.endsWith('.epub') || nm.endsWith('.fb2')) return ['ebook', 'BK'];
       const dt = it.docType || it.officeType || 'file';
       if (dt === 'word') return ['word', 'W'];
       if (dt === 'cell') return ['cell', 'X'];
       if (dt === 'slide') return ['slide', 'P'];
       if (dt === 'pdf') return ['pdf', 'PDF'];
+      if (dt === 'diagram') return ['diagram', 'D'];
       return ['file', '📄'];
     };
 
@@ -46213,6 +46232,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                          <button type="button" class="ns-drive-act-btn" onclick="window.nsNasDocsModule.starDriveItem('${esc(it.id)}')"><span class="act-ico">${it.starred ? '⭐' : '☆'}</span><span>${it.starred ? 'Starred' : 'Star'}</span></button>
                          <button type="button" class="ns-drive-act-btn" onclick="window.nsNasDocsModule.openShareDriveModal('${esc(it.id)}')"><span class="act-ico">👥</span><span>Share</span></button>
                          ${!isFolder ? `<button type="button" class="ns-drive-act-btn" onclick="window.nsNasDocsModule.openDriveVersionsModal('${esc(it.id)}')"><span class="act-ico">🕒</span><span>Versions</span></button>` : ''}
+                         ${!isFolder ? `<button type="button" class="ns-drive-act-btn" onclick="window.nsNasDocsModule.openDriveSecurityModal('${esc(it.id)}')"><span class="act-ico">✍️</span><span>Sign/Sec</span></button>` : ''}
                          ${!isFolder ? `<a class="ns-drive-act-btn" href="/api/docs/download/${encodeURIComponent(it.id)}"><span class="act-ico">⬇️</span><span>Download</span></a>` : ''}
                          <button type="button" class="ns-drive-act-btn danger" onclick="window.nsNasDocsModule.trashDriveItem('${esc(it.id)}')"><span class="act-ico">🗑️</span><span>Delete</span></button>`
                     }
@@ -46237,6 +46257,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
                        <button type="button" class="btn" style="padding:3px 8px;font-size:11px;color:#dc2626" onclick="window.nsNasDocsModule.purgeDriveItem('${esc(it.id)}')">Purge</button>`
                     : `${!isFolder && it.officeEditable ? `<a class="btn primary" style="padding:3px 8px;font-size:11px;text-decoration:none" href="${edUrl}" target="_blank">✏️ Edit ↗</a>` : ''}
                        ${!isFolder ? `<button type="button" class="btn" style="padding:3px 7px;font-size:11px" onclick="window.nsNasDocsModule.openDriveVersionsModal('${esc(it.id)}')">🕒 Versions</button>` : ''}
+                       ${!isFolder ? `<button type="button" class="btn" style="padding:3px 7px;font-size:11px" onclick="window.nsNasDocsModule.openDriveSecurityModal('${esc(it.id)}')">✍️ Sign/Sec</button>` : ''}
                        ${!isFolder ? `<a class="btn" style="padding:3px 7px;font-size:11px;text-decoration:none" href="/api/docs/download/${encodeURIComponent(it.id)}">⬇ Download</a>` : ''}
                        <button type="button" class="btn" style="padding:3px 7px;font-size:11px" onclick="window.nsNasDocsModule.openShareDriveModal('${esc(it.id)}')">👥 Share</button>
                        <button type="button" class="btn" style="padding:3px 7px;font-size:11px;color:#dc2626" onclick="window.nsNasDocsModule.trashDriveItem('${esc(it.id)}')">🗑 Delete</button>`
@@ -46247,18 +46268,6 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
           </tbody></table></div>`;
 
       mainContent = `
-        <div class="ns-drive-smb-bar" id="nsDriveSmbBanner">
-          <div>
-            <b>📁 Synced Personal Windows SMB Drive:</b>
-            <code style="font-weight:800;margin-left:4px">${esc(smbDrivePath)}</code>
-            <span class="ns-w24-badge" style="margin-left:6px">✅ ${ov.smbFilesOnDisk || 0} file(s) synced on disk</span>
-            <span style="color:var(--muted,#64748b);margin-left:6px">Files created or uploaded here auto-sync 2-way with your personal Windows SMB folder!</span>
-          </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button type="button" class="btn primary" id="btnSyncDriveSmb" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.syncDriveToSmbNow()">🔄 Sync to Windows SMB</button>
-            <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.copyDriveSmbPath('${esc(smbDrivePath.replace(/\\/g, '\\\\'))}')">📋 Copy SMB Path</button>
-          </div>
-        </div>
         <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
           <div style="font-size:13px;font-weight:700">${crumbsHtml}</div>
           <div style="display:flex;gap:8px;align-items:center">
@@ -46274,7 +46283,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       <div class="ns-w24-card" style="padding:11px 15px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
         <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
           <span class="ns-w24-badge ${oo.online ? '' : 'warn'}">${oo.online ? '🟢 Official ONLYOFFICE Online' : '⚪ ONLYOFFICE Standby (Port ' + (oo.port || 8086) + ')'}</span>
-          <span style="font-size:12px;color:var(--muted,#64748b)">Docker Image: <code>${esc(oo.image || 'onlyoffice/documentserver:latest')}</code> · HS256 JWT Secured · Co-Editing Ready</span>
+          <span style="font-size:12px;color:var(--muted,#64748b)">Word · Excel · PPT · Forms · PDF Editor · eBooks · Diagrams · Co-Editing · Signatures · Auto-Save (15m Versions · 5m Idle PIN Lock)</span>
         </div>
         ${isAdmin ? `<div style="display:flex;gap:6px;flex-wrap:wrap" id="nsOoAdminActionStrip">
           <button type="button" class="btn" style="padding:4px 10px;font-size:11.5px" onclick="window.nsNasDocsModule.ooHostAction('start')">🚀 Start ONLYOFFICE</button>
@@ -46285,11 +46294,15 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
 
       <div class="ns-drive-shell">
         <aside class="ns-drive-side">
-          <div style="font-size:11px;font-weight:800;color:var(--muted,#64748b);text-transform:uppercase;letter-spacing:.5px">Create New</div>
-          <div class="ns-drive-new-grid">
+          <div style="font-size:11px;font-weight:800;color:var(--muted,#64748b);text-transform:uppercase;letter-spacing:.5px">Create New (Full ONLYOFFICE Suite)</div>
+          <div class="ns-drive-new-grid" id="nsDriveCreateGrid">
             <button type="button" class="ns-drive-new-btn word" onclick="window.nsNasDocsModule.createDriveItem('docx')">📄 Word</button>
             <button type="button" class="ns-drive-new-btn excel" onclick="window.nsNasDocsModule.createDriveItem('xlsx')">📊 Excel</button>
             <button type="button" class="ns-drive-new-btn ppt" onclick="window.nsNasDocsModule.createDriveItem('pptx')">📽️ PPT</button>
+            <button type="button" class="ns-drive-new-btn form" onclick="window.nsNasDocsModule.createDriveItem('form')">📝 Form</button>
+            <button type="button" class="ns-drive-new-btn pdf" onclick="window.nsNasDocsModule.createDriveItem('pdf')">📕 PDF</button>
+            <button type="button" class="ns-drive-new-btn ebook" onclick="window.nsNasDocsModule.createDriveItem('epub')">📖 eBook</button>
+            <button type="button" class="ns-drive-new-btn diagram" onclick="window.nsNasDocsModule.createDriveItem('vsdx')">🔷 Diagram</button>
             <button type="button" class="ns-drive-new-btn folder" onclick="window.nsNasDocsModule.createDriveItem('folder')">📁 Folder</button>
           </div>
           <button type="button" class="btn primary" style="width:100%;justify-content:center" onclick="window.nsNasDocsModule.triggerDriveUpload()">⬆ Upload Files</button>
@@ -46326,7 +46339,16 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
 
   async function createDriveItem(kind) {
     if (st.creatingItem) return;
-    const labels = { docx: 'Word Document (.docx)', xlsx: 'Excel Spreadsheet (.xlsx)', pptx: 'PowerPoint Presentation (.pptx)', folder: 'Folder' };
+    const labels = {
+      docx: 'Word Document (.docx)',
+      xlsx: 'Excel Spreadsheet (.xlsx)',
+      pptx: 'PowerPoint Presentation (.pptx)',
+      form: 'Fillable Form (.pdf)',
+      pdf: 'Editable PDF (.pdf)',
+      epub: 'eBook (.epub)',
+      vsdx: 'Visio Diagram (.vsdx)',
+      folder: 'Folder',
+    };
     const name = prompt(`Create new ${labels[kind] || kind}:`);
     if (!name || !name.trim()) return;
     const payload = { kind, name: name.trim() };
@@ -46395,7 +46417,13 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
       </div>
       <div class="ns-w24-form-grid">
         <div class="field"><label>User / Department / Everyone (*)</label><input id="drShTarget" class="filter-input" list="drShDl" placeholder="username or department or *" /><datalist id="drShDl"><option value="*"></option>${users.concat(depts).map(x => `<option value="${esc(x)}"></option>`).join('')}</datalist></div>
-        <div class="field"><label>Permission</label><select id="drShPerm" class="filter-select"><option value="edit">✏️ Can Edit (Live Co-Editing)</option><option value="view">👁 View Only</option></select></div>
+        <div class="field"><label>Collaboration Permission</label><select id="drShPerm" class="filter-select">
+          <option value="edit">✏️ Full Edit &amp; Live Co-Editing</option>
+          <option value="review">🔍 Review &amp; Track Changes</option>
+          <option value="fillForms">📝 Fill Forms Only</option>
+          <option value="comment">💬 Comment &amp; Mentions Only</option>
+          <option value="view">👁 View Only</option>
+        </select></div>
       </div>
       <div style="margin:10px 0"><button type="button" class="btn primary" onclick="window.nsNasDocsModule.addDriveShareEntry('${esc(id)}')">＋ Grant Access</button></div>
       <div id="drShList" style="display:flex;flex-direction:column;gap:6px;margin-top:10px">
@@ -46467,6 +46495,112 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     try {
       await req(`/api/docs/files/${encodeURIComponent(fileId)}/versions/${encodeURIComponent(verId)}/restore`, { method: 'POST', body: '{}' });
       toast('Version restored cleanly!');
+      document.getElementById('nsW24InfoModal').classList.remove('open');
+      await loadDocs(true);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function openDriveSecurityModal(fileId) {
+    const body = document.getElementById('nsW24InfoModalBody');
+    body.innerHTML = '<div class="ns-w24-card-title">Loading Security, Signature &amp; Compliance…</div>';
+    document.getElementById('nsW24InfoModal').classList.add('open');
+    try {
+      const r = await req(`/api/docs/files/${encodeURIComponent(fileId)}/security`);
+      const s = r.security || {};
+      const sigs = r.signatures || [];
+      body.innerHTML = `
+        <div class="ns-w24-card-head">
+          <div>
+            <div class="ns-w24-card-title">✍️ Signature, Security &amp; eBook Conversion — ${esc(r.fileName)}</div>
+            <div style="font-size:11.5px;color:var(--muted,#64748b);font-family:monospace">SHA-256: ${esc((r.currentSha256 || '').slice(0, 32))}…</div>
+          </div>
+          <button type="button" class="btn" onclick="document.getElementById('nsW24InfoModal').classList.remove('open')">✕</button>
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(310px,1fr));gap:14px">
+          <div style="border:1px solid var(--border,#e2e8f0);border-radius:12px;padding:12px">
+            <div style="font-weight:800;font-size:13px;margin-bottom:8px;color:#0f766e">✍️ Digital Signature &amp; Tamper Seal</div>
+            <div class="field" style="margin-bottom:8px"><label>Signer Name / Signature</label><input id="drSigName" class="filter-input" placeholder="e.g. Shree Patil" /></div>
+            <div class="field" style="margin-bottom:8px"><label>Reason</label><input id="drSigReason" class="filter-input" value="Approved &amp; Digitally Signed" /></div>
+            <label style="display:flex;align-items:center;gap:6px;font-size:12px;margin-bottom:10px;cursor:pointer"><input type="checkbox" id="drSigLock" /> Lock document read-only after signing</label>
+            <button type="button" class="btn primary" id="btnDriveSignNow" style="width:100%;justify-content:center" onclick="window.nsNasDocsModule.signDriveItemModal('${esc(fileId)}')">✍️ Sign &amp; Seal Document</button>
+            <div style="margin-top:10px;max-height:140px;overflow-y:auto">
+              ${sigs.map(sg => `<div style="padding:7px 9px;border-radius:8px;border:1px solid ${sg.verified?'#10b981':'#f59e0b'};background:rgba(16,185,129,.06);font-size:11.5px;margin-bottom:6px">
+                <b>${sg.verified ? '✅ SHA-256 Verified' : '⚠️ Changed After Sign'}</b> · ${esc(sg.signerName)}<br/>
+                <span style="color:var(--muted,#64748b)">${esc(sg.reason)} · ${esc((sg.signedAt||'').slice(0,19).replace('T',' '))}</span>
+              </div>`).join('') || '<div style="font-size:12px;color:var(--muted,#64748b)">No digital signatures yet.</div>'}
+            </div>
+            <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border,#e2e8f0)">
+              <div style="font-weight:800;font-size:12px;margin-bottom:6px">📖 Convert / Publish to eBook or PDF</div>
+              <div style="display:flex;gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn" style="padding:4px 9px;font-size:11px" onclick="window.nsNasDocsModule.convertDriveItemModal('${esc(fileId)}','epub')">📖 Export eBook (.epub)</button>
+                <button type="button" class="btn" style="padding:4px 9px;font-size:11px" onclick="window.nsNasDocsModule.convertDriveItemModal('${esc(fileId)}','pdf')">📕 Export PDF (.pdf)</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="border:1px solid var(--border,#e2e8f0);border-radius:12px;padding:12px">
+            <div style="font-weight:800;font-size:13px;margin-bottom:8px;color:#0f766e">🛡️ Security &amp; Compliance Policy</div>
+            <div class="field" style="margin-bottom:8px"><label>Watermark Text</label><input id="drSecWm" class="filter-input" value="${esc(s.watermarkText || '')}" placeholder="e.g. CONFIDENTIAL — SWARNSHILP" /></div>
+            <div class="field" style="margin-bottom:8px"><label>Co-Editing Mode</label>
+              <select id="drSecCoed" class="filter-select"><option value="fast" ${s.coEditingMode!=='strict'?'selected':''}>⚡ Fast (Real-time cursors)</option><option value="strict" ${s.coEditingMode==='strict'?'selected':''}>🔒 Strict (Paragraph lock)</option></select>
+            </div>
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px">
+              <div class="field" style="min-width:0"><label>Idle PIN Lock (min)</label><input id="drSecIdle" type="number" min="1" max="120" class="filter-input" style="width:100%;box-sizing:border-box" value="${s.autoPinLockMinutes || 5}" /></div>
+              <div class="field" style="min-width:0"><label>Auto-Version (min)</label><input id="drSecVer" type="number" min="1" max="240" class="filter-input" style="width:100%;box-sizing:border-box" value="${s.autoVersionMinutes || 15}" /></div>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;font-size:12px;margin-bottom:10px">
+              <label><input type="checkbox" id="drSecNoDl" ${s.disableDownload?'checked':''} /> Restrict Download</label>
+              <label><input type="checkbox" id="drSecNoPr" ${s.disablePrint?'checked':''} /> Restrict Print</label>
+              <label><input type="checkbox" id="drSecNoCp" ${s.disableCopy?'checked':''} /> Restrict Copy</label>
+              <label><input type="checkbox" id="drSecProt" ${s.protected?'checked':''} /> Read-Only Compliance Lock</label>
+            </div>
+            <button type="button" class="btn primary" id="btnDriveSaveSec" style="width:100%;justify-content:center" onclick="window.nsNasDocsModule.saveDriveSecurityModal('${esc(fileId)}')">💾 Save Compliance Policy</button>
+          </div>
+        </div>
+      `;
+    } catch (e) { body.innerHTML = `<div style="color:#dc2626">${esc(e.message)}</div>`; }
+  }
+
+  async function signDriveItemModal(fileId) {
+    try {
+      await req(`/api/docs/files/${encodeURIComponent(fileId)}/sign`, {
+        method: 'POST',
+        body: JSON.stringify({
+          signerName: document.getElementById('drSigName')?.value.trim() || undefined,
+          reason: document.getElementById('drSigReason')?.value.trim() || 'Approved & Digitally Signed',
+          lockAfterSign: Boolean(document.getElementById('drSigLock')?.checked),
+        }),
+      });
+      toast('✍️ Document digitally signed & sealed!');
+      await openDriveSecurityModal(fileId);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function saveDriveSecurityModal(fileId) {
+    try {
+      await req(`/api/docs/files/${encodeURIComponent(fileId)}/security`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          watermarkText: document.getElementById('drSecWm')?.value.trim() || '',
+          coEditingMode: document.getElementById('drSecCoed')?.value || 'fast',
+          autoPinLockMinutes: parseInt(document.getElementById('drSecIdle')?.value || '5', 10) || 5,
+          autoVersionMinutes: parseInt(document.getElementById('drSecVer')?.value || '15', 10) || 15,
+          disableDownload: Boolean(document.getElementById('drSecNoDl')?.checked),
+          disablePrint: Boolean(document.getElementById('drSecNoPr')?.checked),
+          disableCopy: Boolean(document.getElementById('drSecNoCp')?.checked),
+          protected: Boolean(document.getElementById('drSecProt')?.checked),
+        }),
+      });
+      toast('🛡️ Compliance policy saved!');
+      await openDriveSecurityModal(fileId);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function convertDriveItemModal(fileId, targetExt) {
+    toast('Converting to .' + targetExt.toUpperCase() + '…');
+    try {
+      const r = await req(`/api/docs/files/${encodeURIComponent(fileId)}/convert`, { method: 'POST', body: JSON.stringify({ targetExt }) });
+      toast('✅ Created ' + (r.item?.name || ('file.' + targetExt)) + ' in Cloud Drive!');
       document.getElementById('nsW24InfoModal').classList.remove('open');
       await loadDocs(true);
     } catch (e) { toast(e.message); }
@@ -46741,6 +46875,7 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     loadDocs, setDocsView, createDriveItem, triggerDriveUpload, openDriveFolder, openDocsNasPath,
     searchDrive, toggleDriveLayout, starDriveItem, trashDriveItem, restoreDriveItem, purgeDriveItem,
     openShareDriveModal, addDriveShareEntry, openDriveVersionsModal, saveDriveVersionNow, restoreDriveVersion, copyDriveSmbPath,
+    openDriveSecurityModal, signDriveItemModal, saveDriveSecurityModal, convertDriveItemModal,
     openOoSettingsModal, saveOoSettings, ooHostAction,
   };
 })();
@@ -47834,6 +47969,478 @@ body.dark-theme .ns-drive-nav-btn.active { background: rgba(37,99,235,.22); colo
     setHaOpt, addHaNode, removeHaNode, updateHaNode, startCluster, cancelCluster, deleteCluster,
     checkClusterHealth, openAddClusterNodeModal, confirmAddClusterNode,
     showClusterDoc, showClusterConfigs, showClusterLogs,
+  };
+})();
+</script>
+
+<!-- WAVE 28: REAL-TIME 5-TARGET WAN / INTERNET WATCHDOG + OVERVIEW & NOTIFICATIONS + POLICE EMERGENCY SIREN -->
+<style id="ns-wave28-wan-css">
+.ns-wan-card {
+  background: var(--card, #fff); border: 1px solid var(--border, #e2e8f0);
+  border-radius: 14px; padding: 15px 17px; margin: 14px 0;
+  box-shadow: 0 2px 10px rgba(15,23,42,.04); border-top: 3px solid #059669;
+}
+.ns-wan-card.degraded { border-top-color: #f59e0b; }
+.ns-wan-card.down { border-top-color: #dc2626; box-shadow: 0 0 0 2px rgba(220,38,38,.35), 0 12px 28px rgba(220,38,38,.18); }
+.ns-wan-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; }
+.ns-wan-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 1120px) { .ns-wan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 680px) { .ns-wan-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.ns-wan-tgt {
+  border: 1px solid var(--border, #e2e8f0); border-radius: 11px; padding: 10px 11px;
+  background: var(--bg, #f8fafc); display: flex; flex-direction: column; gap: 5px;
+  transition: border-color .15s, background .15s;
+}
+.ns-wan-tgt.up { border-left: 3px solid #10b981; }
+.ns-wan-tgt.down { border-left: 3px solid #ef4444; background: rgba(239,68,68,.08); }
+.ns-wan-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex-shrink: 0; }
+.ns-wan-dot.up { background: #10b981; box-shadow: 0 0 0 3px rgba(16,185,129,.25); }
+.ns-wan-dot.down { background: #ef4444; animation: nsWanDotBlink .5s infinite alternate; }
+@keyframes nsWanDotBlink { from { opacity: 1; transform: scale(1.1); } to { opacity: .3; transform: scale(.85); } }
+.ns-wan-spark { display: flex; align-items: flex-end; gap: 2px; height: 18px; margin-top: 2px; }
+.ns-wan-spark span { flex: 1; min-width: 2px; border-radius: 2px 2px 0 0; background: #10b981; }
+.ns-wan-spark span.miss { background: #ef4444; height: 100% !important; opacity: .8; }
+.ns-topbar-wan-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 99px;
+  font-size: 11.5px; font-weight: 800; cursor: pointer; border: 1px solid #a7f3d0;
+  background: #ecfdf5; color: #047857; white-space: nowrap; transition: .15s;
+}
+.ns-topbar-wan-pill.degraded { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.ns-topbar-wan-pill.down {
+  background: #dc2626; border-color: #f87171; color: #fff;
+  animation: nsPolicePillFlash .42s infinite alternate;
+}
+@keyframes nsPolicePillFlash {
+  0% { background: #dc2626; box-shadow: 0 0 14px rgba(239,68,68,.85); }
+  100% { background: #1d4ed8; box-shadow: 0 0 14px rgba(37,99,235,.85); }
+}
+body.dark-theme .ns-wan-card { background: #141d2b; border-color: #263449; color: #e2e8f0; }
+body.dark-theme .ns-wan-tgt { background: #0f172a; border-color: #24344c; color: #e2e8f0; }
+body.dark-theme .ns-wan-tgt.down { background: rgba(220,38,38,.18); border-color: rgba(239,68,68,.55); }
+body.dark-theme .ns-topbar-wan-pill:not(.down):not(.degraded) { background: rgba(16,185,129,.16); border-color: rgba(16,185,129,.4); color: #6ee7b7; }
+
+/* FULL-VIEWPORT POLICE / EMERGENCY STROBE LIGHTS OVERLAY */
+#nsWanEmergencyOverlay {
+  position: fixed; inset: 0; z-index: 99990; pointer-events: none; display: none;
+}
+#nsWanEmergencyOverlay.active { display: block; }
+.ns-police-frame {
+  position: fixed; inset: 0; pointer-events: none;
+  border: 10px solid #ef4444;
+  box-shadow: inset 0 0 90px rgba(239,68,68,.65), 0 0 40px rgba(239,68,68,.7);
+  animation: nsPoliceBorderStrobe .36s steps(2, end) infinite;
+}
+@keyframes nsPoliceBorderStrobe {
+  0% { border-color: #ef4444; box-shadow: inset 0 0 110px rgba(239,68,68,.65), 0 0 50px rgba(239,68,68,.75); }
+  50% { border-color: #2563eb; box-shadow: inset 0 0 110px rgba(37,99,235,.65), 0 0 50px rgba(37,99,235,.75); }
+  100% { border-color: #ef4444; box-shadow: inset 0 0 110px rgba(239,68,68,.65), 0 0 50px rgba(239,68,68,.75); }
+}
+.ns-police-banner {
+  position: fixed; top: 18px; left: 50%; transform: translateX(-50%); pointer-events: auto;
+  width: min(920px, calc(100vw - 36px)); border-radius: 16px; padding: 16px 20px;
+  background: linear-gradient(135deg, #1b0910, #0b1635);
+  border: 2px solid #ef4444; color: #fff;
+  box-shadow: 0 24px 70px rgba(0,0,0,.65);
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  animation: nsPoliceBannerBorder .45s steps(2, end) infinite;
+}
+@keyframes nsPoliceBannerBorder {
+  0% { border-color: #ef4444; box-shadow: 0 0 36px rgba(239,68,68,.85), 0 24px 60px rgba(0,0,0,.65); }
+  50% { border-color: #3b82f6; box-shadow: 0 0 36px rgba(59,130,246,.85), 0 24px 60px rgba(0,0,0,.65); }
+  100% { border-color: #ef4444; box-shadow: 0 0 36px rgba(239,68,68,.85), 0 24px 60px rgba(0,0,0,.65); }
+}
+.ns-beacon-pair { display: flex; align-items: center; gap: 8px; }
+.ns-beacon-lamp {
+  width: 20px; height: 20px; border-radius: 50%; display: inline-block;
+}
+.ns-beacon-lamp.red { background: #ef4444; box-shadow: 0 0 18px #ef4444; animation: nsBeaconA .32s infinite alternate; }
+.ns-beacon-lamp.blue { background: #3b82f6; box-shadow: 0 0 18px #3b82f6; animation: nsBeaconB .32s infinite alternate; }
+@keyframes nsBeaconA { from { opacity: 1; transform: scale(1.18); } to { opacity: .2; transform: scale(.8); } }
+@keyframes nsBeaconB { from { opacity: .2; transform: scale(.8); } to { opacity: 1; transform: scale(1.18); } }
+.ns-stop-siren-btn {
+  background: linear-gradient(135deg, #ef4444, #b91c1c); color: #fff; border: 2px solid #fecaca;
+  border-radius: 12px; padding: 12px 20px; font-size: 14px; font-weight: 900; letter-spacing: .3px;
+  cursor: pointer; box-shadow: 0 8px 24px rgba(239,68,68,.55); transition: .12s; white-space: nowrap;
+}
+.ns-stop-siren-btn:hover { transform: scale(1.03); filter: brightness(1.08); }
+</style>
+
+<div id="nsWanEmergencyOverlay" role="alert" aria-live="assertive">
+  <div class="ns-police-frame"></div>
+  <div class="ns-police-banner">
+    <div style="display:flex;align-items:center;gap:14px;min-width:0;flex:1">
+      <div class="ns-beacon-pair">
+        <span class="ns-beacon-lamp red"></span>
+        <span class="ns-beacon-lamp blue"></span>
+      </div>
+      <div style="min-width:0">
+        <div id="nsWanEmergTitle" style="font-size:17px;font-weight:900;letter-spacing:.3px">🚨 WAN / EXTERNAL INTERNET DOWN!</div>
+        <div id="nsWanEmergSub" style="font-size:12.5px;color:#fecaca;margin-top:3px">0/5 Global Tier-1 Targets Reachable (Google · Cloudflare · Quad9 · OpenDNS · Level3)</div>
+        <div id="nsWanEmergMeta" style="font-size:11.5px;color:#93c5fd;font-family:monospace;margin-top:4px">⏱ Elapsed: 00:00:00 · Siren playing continuously until silenced</div>
+      </div>
+    </div>
+    <button type="button" class="ns-stop-siren-btn" id="btnStopWanSiren" onclick="window.nsWanWatchdog.silenceSiren()">🔇 STOP &amp; SILENCE SIREN</button>
+  </div>
+</div>
+
+<script id="ns-wave28-wan-watchdog-js">
+(() => {
+  const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const toast = m => (typeof showToast === 'function' ? showToast(m) : console.log(m));
+
+  const wSt = {
+    data: null,
+    audioCtx: null,
+    sirenPlaying: false,
+    sirenTimer: null,
+    sirenOsc1: null,
+    sirenOsc2: null,
+    sirenGain: null,
+    stopwatchTimer: null,
+    pollTimer: null,
+  };
+
+  function _unlockAudio() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      if (!wSt.audioCtx) wSt.audioCtx = new AC();
+      if (wSt.audioCtx.state === 'suspended') wSt.audioCtx.resume().catch(() => {});
+      return wSt.audioCtx;
+    } catch (_) { return null; }
+  }
+  ['pointerdown', 'keydown', 'touchstart'].forEach(ev => {
+    window.addEventListener(ev, _unlockAudio, { passive: true });
+  });
+
+  function startEmergencySirenAudio(profile = 'police_wail') {
+    if (wSt.sirenPlaying) return;
+    wSt.sirenPlaying = true;
+    const ctx = _unlockAudio();
+    if (!ctx) return;
+    try {
+      const master = ctx.createGain();
+      master.gain.value = 0.24;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 2400;
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      osc1.type = 'sawtooth';
+      osc2.type = 'triangle';
+      osc1.frequency.value = 680;
+      osc2.frequency.value = 684;
+      osc1.connect(filter);
+      osc2.connect(filter);
+      filter.connect(master);
+      master.connect(ctx.destination);
+      osc1.start();
+      osc2.start();
+      wSt.sirenOsc1 = osc1;
+      wSt.sirenOsc2 = osc2;
+      wSt.sirenGain = master;
+
+      let step = 0;
+      const cycle = () => {
+        if (!wSt.sirenPlaying || !wSt.audioCtx) return;
+        const now = wSt.audioCtx.currentTime;
+        if (profile === 'emergency_hilo') {
+          const f = (step % 2 === 0) ? 780 : 1040;
+          osc1.frequency.setValueAtTime(f, now);
+          osc2.frequency.setValueAtTime(f * 1.005, now);
+        } else if (profile === 'air_raid') {
+          const hi = (step % 2 === 0);
+          osc1.frequency.cancelScheduledValues(now);
+          osc1.frequency.setValueAtTime(hi ? 440 : 1180, now);
+          osc1.frequency.linearRampToValueAtTime(hi ? 1180 : 440, now + 0.9);
+          osc2.frequency.cancelScheduledValues(now);
+          osc2.frequency.setValueAtTime(hi ? 445 : 1188, now);
+          osc2.frequency.linearRampToValueAtTime(hi ? 1188 : 445, now + 0.9);
+        } else {
+          // Authentic Police Wail Sweep (620Hz <-> 1380Hz continuous loop!)
+          const rising = (step % 2 === 0);
+          osc1.frequency.cancelScheduledValues(now);
+          osc1.frequency.setValueAtTime(rising ? 620 : 1380, now);
+          osc1.frequency.linearRampToValueAtTime(rising ? 1380 : 620, now + 0.56);
+          osc2.frequency.cancelScheduledValues(now);
+          osc2.frequency.setValueAtTime(rising ? 625 : 1388, now);
+          osc2.frequency.linearRampToValueAtTime(rising ? 1388 : 625, now + 0.56);
+        }
+        step++;
+      };
+      cycle();
+      wSt.sirenTimer = setInterval(cycle, profile === 'air_raid' ? 950 : (profile === 'emergency_hilo' ? 450 : 600));
+    } catch (_) {}
+  }
+
+  function stopEmergencySirenAudio() {
+    wSt.sirenPlaying = false;
+    clearInterval(wSt.sirenTimer); wSt.sirenTimer = null;
+    try { wSt.sirenOsc1?.stop(); } catch (_) {}
+    try { wSt.sirenOsc2?.stop(); } catch (_) {}
+    try { wSt.sirenGain?.disconnect(); } catch (_) {}
+    wSt.sirenOsc1 = null; wSt.sirenOsc2 = null; wSt.sirenGain = null;
+  }
+
+  function _updateEmergencyOverlay(d) {
+    const ov = document.getElementById('nsWanEmergencyOverlay');
+    if (!ov) return;
+    const active = Boolean(d && d.sirenActive);
+    ov.classList.toggle('active', active);
+    if (active) {
+      const titleEl = document.getElementById('nsWanEmergTitle');
+      const subEl = document.getElementById('nsWanEmergSub');
+      if (d.sirenRestoredNotice) {
+        if (titleEl) titleEl.textContent = `✅ WAN RESTORED (${d.onlineCount}/${d.totalTargets}) — CLICK STOP TO SILENCE ALARM!`;
+      } else if (d.testAlarmActive) {
+        if (titleEl) titleEl.textContent = '🚨 TEST EMERGENCY POLICE SIREN ACTIVE!';
+      } else {
+        if (titleEl) titleEl.textContent = `🚨 WAN / EXTERNAL INTERNET DOWN (${d.onlineCount || 0}/${d.totalTargets || 5} TARGETS)!`;
+      }
+      if (subEl) subEl.textContent = d.sirenReason || '0/5 Global Tier-1 Targets Reachable (Google · Cloudflare · Quad9 · OpenDNS · Level3)';
+      startEmergencySirenAudio(d.config?.soundProfile || 'police_wail');
+      if (!wSt.stopwatchTimer) {
+        const startedMs = Date.parse(d.sirenStartedAt || d.downSince || '') || Date.now();
+        const tick = () => {
+          const el = document.getElementById('nsWanEmergMeta');
+          if (!el) return;
+          const sec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+          const hh = String(Math.floor(sec / 3600)).padStart(2, '0');
+          const mm = String(Math.floor((sec % 3600) / 60)).padStart(2, '0');
+          const ss = String(sec % 60).padStart(2, '0');
+          el.textContent = `⏱ Alarm Elapsed: ${hh}:${mm}:${ss} · Continuous Police Siren ON until you click STOP`;
+        };
+        tick();
+        wSt.stopwatchTimer = setInterval(tick, 1000);
+      }
+    } else {
+      stopEmergencySirenAudio();
+      clearInterval(wSt.stopwatchTimer); wSt.stopwatchTimer = null;
+    }
+  }
+
+  function _renderTargetCardsHtml(targets) {
+    return (targets || []).map(t => {
+      const cls = t.online === false ? 'down' : (t.online === true ? 'up' : '');
+      const hist = (t.history || []).slice(-16);
+      const bars = hist.map(v => {
+        if (v === null || v === undefined) return '<span class="miss" title="Timeout"></span>';
+        const pct = Math.max(18, Math.min(100, Math.round((Number(v) / 120) * 100)));
+        return `<span style="height:${pct}%" title="${v} ms"></span>`;
+      }).join('');
+      return `
+        <div class="ns-wan-tgt ${cls}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0">
+              <span class="ns-wan-dot ${cls || 'up'}"></span>
+              <b style="font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(t.name)}</b>
+            </div>
+            <span style="font-size:11.5px;font-weight:800;color:${t.online===false?'#dc2626':'#059669'}">
+              ${t.online === false ? 'DOWN' : (t.latencyMs != null ? (t.latencyMs + ' ms') : '—')}
+            </span>
+          </div>
+          <div style="font-family:monospace;font-size:11px;color:var(--muted,#64748b);display:flex;justify-content:space-between">
+            <span>${esc(t.host)}</span>
+            <span>Loss ${Number(t.lossPct || 0).toFixed(0)}%</span>
+          </div>
+          <div class="ns-wan-spark">${bars || '<span style="height:35%;opacity:.35"></span>'}</div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  function _renderWanPanelHtml(d, isNotifView = false) {
+    const stName = d.state || 'initializing';
+    const badgeCls = stName === 'down' ? 'red' : (stName === 'degraded' ? 'warn' : '');
+    const badgeTxt = stName === 'down'
+      ? `🚨 WAN DOWN (${d.onlineCount || 0}/${d.totalTargets || 5})`
+      : (stName === 'degraded'
+        ? `⚠️ WAN DEGRADED (${d.onlineCount}/${d.totalTargets})`
+        : `🟢 WAN ONLINE (${d.onlineCount || 0}/${d.totalTargets || 5}${d.avgLatencyMs != null ? ' · Avg ' + d.avgLatencyMs + ' ms' : ''})`);
+    const outages = d.outageHistory || [];
+    const cfg = d.config || {};
+    const isAdmin = Boolean(window.serverAdmin || (typeof serverAdmin !== 'undefined' && serverAdmin) || window.serverProfile?.role === 'Administrator');
+    return `
+      <div class="ns-wan-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-size:15px;font-weight:800">🌐 Live WAN / External Internet Watchdog (5 Global Targets)</span>
+            <span class="ns-w24-badge ${badgeCls}">${badgeTxt}</span>
+            <span class="ns-w24-badge blue">Uptime: ${Number(d.uptimePct ?? 100).toFixed(2)}%</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted,#64748b);margin-top:3px">
+            Continuously pings Google (8.8.8.8), Cloudflare (1.1.1.1), Quad9 (9.9.9.9), Cisco OpenDNS &amp; Level3 every ${cfg.intervalSec || 1.5}s. Triggers Police Strobe Lights &amp; continuous Siren in &lt;1s if WAN drops (0/5) until manually silenced!
+          </div>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn" style="padding:5px 10px;font-size:11.5px" onclick="window.nsWanWatchdog.probeNow()">⚡ Ping Now</button>
+          ${isAdmin ? `<button type="button" class="btn" id="${isNotifView?'btnNotifTestWanSiren':'btnOvTestWanSiren'}" style="padding:5px 10px;font-size:11.5px;border-color:#fca5a5;color:#dc2626" onclick="window.nsWanWatchdog.triggerTestAlarm()">🚨 Test Police Siren</button>` : ''}
+          ${d.sirenActive ? `<button type="button" class="btn primary" style="background:#dc2626;border-color:#dc2626;padding:5px 11px;font-size:11.5px" onclick="window.nsWanWatchdog.silenceSiren()">🔇 STOP SIREN</button>` : ''}
+        </div>
+      </div>
+      <div class="ns-wan-grid">${_renderTargetCardsHtml(d.targets || [])}</div>
+      ${isNotifView ? `
+        <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--border,#e2e8f0);display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px">
+            <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:700">
+              <input type="checkbox" id="wanCfgSirenOnDown" ${cfg.sirenOnDown !== false ? 'checked' : ''} onchange="window.nsWanWatchdog.saveQuickConfig()" />
+              🚨 Auto-Ring Police Siren &amp; Strobe Lights on WAN Down (until manually stopped)
+            </label>
+            <select id="wanCfgSoundProfile" class="filter-select" style="padding:4px 8px;font-size:12px" onchange="window.nsWanWatchdog.saveQuickConfig()">
+              <option value="police_wail" ${cfg.soundProfile==='police_wail'?'selected':''}>🚓 Police Wail Siren</option>
+              <option value="emergency_hilo" ${cfg.soundProfile==='emergency_hilo'?'selected':''}>🚨 Hi-Lo Emergency Siren</option>
+              <option value="air_raid" ${cfg.soundProfile==='air_raid'?'selected':''}>⚠️ Air-Raid Continuous Klaxon</option>
+            </select>
+          </div>
+          <span style="font-size:11.5px;color:var(--muted,#64748b)">Last probe: ${esc((d.lastProbeAt || '—').slice(11, 19))} UTC</span>
+        </div>
+        ${outages.length ? `<div style="margin-top:10px;font-size:11.5px"><b>Recent WAN Outages:</b> ${outages.slice(0, 4).map(o => `<span class="ns-w24-badge red" style="margin-left:4px">${esc((o.downAt||'').slice(0,19).replace('T',' '))} (${o.durationSec ? o.durationSec + 's' : 'ACTIVE'})</span>`).join('')}</div>` : ''}
+      ` : ''}
+    `;
+  }
+
+  function _ensureMountContainers() {
+    // 1. Overview (#view-dashboard) live WAN panel
+    const dash = document.getElementById('view-dashboard');
+    if (dash && !document.getElementById('nsOverviewWanCard')) {
+      const card = document.createElement('div');
+      card.id = 'nsOverviewWanCard';
+      card.className = 'ns-wan-card';
+      const grid4 = dash.querySelector('.grid-4');
+      if (grid4) grid4.after(card);
+      else dash.appendChild(card);
+    }
+    // 2. Notifications (#view-notifications) live WAN panel
+    const notifView = document.getElementById('view-notifications');
+    if (notifView && !document.getElementById('nsNotifWanPanel')) {
+      const panel = document.createElement('div');
+      panel.id = 'nsNotifWanPanel';
+      panel.className = 'ns-wan-card';
+      const head = notifView.querySelector('.page-head');
+      if (head) head.after(panel);
+      else notifView.prepend(panel);
+    }
+    // 3. Top-bar live WAN status pill
+    const topbar = document.querySelector('header.topbar');
+    if (topbar && !document.getElementById('nsTopbarWanPill')) {
+      const pill = document.createElement('button');
+      pill.type = 'button';
+      pill.id = 'nsTopbarWanPill';
+      pill.className = 'ns-topbar-wan-pill';
+      pill.title = 'Real-Time 5-Target WAN / Internet Watchdog (Click to open Notifications & Siren Controls)';
+      pill.textContent = '🌐 WAN Live…';
+      pill.onclick = () => { if (typeof window.showNotifications === 'function') window.showNotifications(); };
+      const notifBtn = topbar.querySelector('[aria-label="Notifications"]') || topbar.querySelector('.top-actions');
+      if (notifBtn && notifBtn.parentNode === topbar) topbar.insertBefore(pill, notifBtn);
+      else topbar.appendChild(pill);
+    }
+  }
+
+  function renderAll() {
+    _ensureMountContainers();
+    const d = wSt.data;
+    if (!d || !Array.isArray(d.targets) || !d.targets.length) return;
+    const cls = d.state === 'down' ? 'down' : (d.state === 'degraded' ? 'degraded' : '');
+
+    const ovEl = document.getElementById('nsOverviewWanCard');
+    if (ovEl) {
+      ovEl.className = 'ns-wan-card ' + cls;
+      ovEl.innerHTML = _renderWanPanelHtml(d, false);
+    }
+    const nfEl = document.getElementById('nsNotifWanPanel');
+    if (nfEl) {
+      nfEl.className = 'ns-wan-card ' + cls;
+      nfEl.innerHTML = _renderWanPanelHtml(d, true);
+    }
+    const pill = document.getElementById('nsTopbarWanPill');
+    if (pill) {
+      pill.className = 'ns-topbar-wan-pill ' + cls;
+      pill.textContent = d.state === 'down'
+        ? `🚨 WAN DOWN ${d.onlineCount || 0}/${d.totalTargets || 5}`
+        : (d.state === 'degraded'
+          ? `⚠️ WAN ${d.onlineCount}/${d.totalTargets}`
+          : `🟢 WAN ${d.onlineCount || 0}/${d.totalTargets || 5}${d.avgLatencyMs != null ? ' · ' + d.avgLatencyMs + 'ms' : ''}`);
+    }
+    _updateEmergencyOverlay(d);
+  }
+
+  function applyStatus(data) {
+    if (!data || !Array.isArray(data.targets) || !data.targets.length) return;
+    wSt.data = data;
+    renderAll();
+  }
+
+  async function fetchStatus() {
+    try {
+      const res = await fetch('/api/wan/status', { credentials: 'same-origin', headers: { 'X-Requested-With': 'NorthstarIT' } });
+      if (!res.ok) return;
+      const d = await res.json();
+      if (d && Array.isArray(d.targets) && d.targets.length) applyStatus(d);
+    } catch (_) {}
+  }
+
+  async function probeNow() {
+    toast('⚡ Pinging all 5 global WAN targets (Google, Cloudflare, Quad9, OpenDNS, Level3)…');
+    try {
+      const res = await fetch('/api/wan/probe-now', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'NorthstarIT', 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await res.json();
+      if (d && Array.isArray(d.targets)) applyStatus(d);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function triggerTestAlarm() {
+    _unlockAudio();
+    try {
+      const res = await fetch('/api/wan/test-alarm', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'NorthstarIT', 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await res.json();
+      if (d && Array.isArray(d.targets)) applyStatus(d);
+    } catch (e) { toast(e.message); }
+  }
+
+  async function silenceSiren() {
+    stopEmergencySirenAudio();
+    try {
+      const res = await fetch('/api/wan/silence', { method: 'POST', credentials: 'same-origin', headers: { 'X-Requested-With': 'NorthstarIT', 'Content-Type': 'application/json' }, body: '{}' });
+      const d = await res.json();
+      if (d && Array.isArray(d.targets)) applyStatus(d);
+      else {
+        if (wSt.data) wSt.data.sirenActive = false;
+        _updateEmergencyOverlay({ sirenActive: false });
+      }
+      toast('🔇 WAN Emergency Siren silenced cleanly.');
+    } catch (_) {
+      _updateEmergencyOverlay({ sirenActive: false });
+    }
+  }
+
+  async function saveQuickConfig() {
+    const sirenOnDown = Boolean(document.getElementById('wanCfgSirenOnDown')?.checked);
+    const soundProfile = document.getElementById('wanCfgSoundProfile')?.value || 'police_wail';
+    try {
+      const res = await fetch('/api/wan/config', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: { 'X-Requested-With': 'NorthstarIT', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sirenOnDown, soundProfile }),
+      });
+      const d = await res.json();
+      if (d && Array.isArray(d.targets)) applyStatus(d);
+      toast('Saved WAN Watchdog siren preferences!');
+    } catch (e) { toast(e.message); }
+  }
+
+  // Boot automatically & keep synced every 2.5s (plus instant <1s SSE push on outage!)
+  setTimeout(() => {
+    _ensureMountContainers();
+    fetchStatus();
+    wSt.pollTimer = setInterval(() => {
+      if (document.visibilityState !== 'hidden' || (wSt.data && wSt.data.sirenActive)) fetchStatus();
+    }, 2500);
+  }, 600);
+
+  window.nsWanWatchdog = {
+    applyStatus, fetchStatus, probeNow, triggerTestAlarm, silenceSiren, saveQuickConfig,
+    startEmergencySirenAudio, stopEmergencySirenAudio, getState: () => wSt.data,
   };
 })();
 </script>
