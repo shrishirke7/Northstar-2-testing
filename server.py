@@ -13422,6 +13422,92 @@ def list_workspace_tasks():
     )
 
 
+_TASK_AUTO_TITLE_STOP = frozenset({
+    "a", "an", "the", "and", "or", "but", "nor", "of", "to", "in", "on", "at", "for", "with", "by", "from",
+    "about", "into", "onto", "as", "is", "am", "are", "was", "were", "be", "been", "being", "have", "has", "had",
+    "do", "does", "did", "will", "would", "shall", "should", "can", "could", "may", "might", "must",
+    "my", "our", "your", "his", "her", "its", "their", "me", "us", "you", "him", "them", "i", "we", "he", "she", "it", "they",
+    "this", "that", "these", "those", "here", "there", "very", "really", "just", "also", "too", "so", "then", "now", "today", "tomorrow",
+    "asap", "urgent", "urgently", "immediately", "pls", "plz", "please", "kindly", "thanks", "thank", "thx", "ty", "regards",
+    "hi", "hello", "hey", "dear", "sir", "madam", "maam", "mam", "bro", "bhai", "dada", "tai",
+    "resolve", "solve", "fix", "help", "need", "want", "check", "look", "see", "issue", "problem",
+    "ahe", "aahe", "ahet", "ha", "he", "te", "ti", "tyacha", "maza", "mazya", "majha", "majhya", "mala", "tumhi", "tu",
+    "kar", "kara", "karycha", "kr", "krun", "dya", "dyal", "ekda", "khup", "thoda", "jara", "pn", "pan", "aani", "ani",
+    "ki", "la", "wr", "var", "madhye", "madhe", "chya", "cha", "chi", "che", "sathi", "krupaya", "dhanyawad", "aika", "na",
+})
+_TASK_AUTO_TITLE_ACRONYMS = frozenset({
+    "IT", "HR", "PC", "IP", "VPN", "NAS", "ERP", "GST", "CCTV", "NVR", "UPS", "VLAN", "SMB", "DNS", "AD", "SSL",
+    "LAN", "WAN", "WIFI", "HDD", "SSD", "RAM", "CPU", "AC", "DB", "SQL", "API", "PDF", "XLS", "CSV", "ZIP", "PO", "PR", "VM", "KVM", "HA", "VIP", "DC",
+})
+_TASK_AUTO_TITLE_VERBS = frozenset({
+    "update", "backup", "verify", "restart", "install", "renew", "send", "share", "prepare", "create", "upload", "download",
+    "review", "approve", "order", "replace", "repair", "clean", "configure", "setup", "migrate", "sync", "test", "audit", "export", "import",
+})
+
+
+def _task_auto_title(raw_text: str, creator_name: str = "", known_names=None) -> str:
+    """Wave 32: Build a crisp 2-3 word auto-title from the first 10 words + '- <CreatorFirstName>'."""
+    text = re.sub(r"\s+", " ", str(raw_text or "")).strip()
+    if not text:
+        return ""
+    raw_tokens = []
+    for tok in text.split(" ")[:10]:
+        cleaned = re.sub(r"^[^A-Za-z0-9]+|[^A-Za-z0-9\-/]+$", "", tok)
+        if cleaned:
+            raw_tokens.append(cleaned)
+    if not raw_tokens:
+        return ""
+
+    kn = {str(x).strip().casefold() for x in (known_names or ()) if str(x or "").strip()}
+    tokens = list(raw_tokens)
+    while len(tokens) > 2 and tokens[0].casefold() in ("hi", "hello", "hey", "dear", "sir", "madam", "maam", "mam", "aika", "na"):
+        tokens.pop(0)
+    if len(tokens) >= 3:
+        f_low = tokens[0].casefold()
+        s_low = tokens[1].casefold()
+        vocative = (f_low in kn) or (
+            f_low not in _TASK_AUTO_TITLE_VERBS
+            and tokens[0].upper() not in _TASK_AUTO_TITLE_ACRONYMS
+            and s_low in ("my", "our", "pls", "plz", "please", "kindly", "maza", "mazya", "majha", "majhya")
+            and len(tokens) >= 4
+        )
+        if vocative:
+            tokens.pop(0)
+
+    meaningful = [t for t in tokens if t.casefold() not in _TASK_AUTO_TITLE_STOP]
+    if len(meaningful) >= 2:
+        picked = meaningful[:3]
+        if len(meaningful) >= 4 and len(picked[-1]) <= 2 and len(" ".join(meaningful[:4])) <= 36:
+            picked = meaningful[:4]
+    elif len(meaningful) == 1:
+        idx = tokens.index(meaningful[0])
+        if idx > 0 and tokens[idx - 1].casefold() not in ("hi", "hello", "pls", "plz", "please", "my", "is", "the", "a", "an"):
+            picked = [tokens[idx - 1], meaningful[0]]
+        elif idx + 1 < len(tokens) and tokens[idx + 1].casefold() not in ("pls", "plz", "please", "thanks", "asap"):
+            picked = [meaningful[0], tokens[idx + 1]]
+        else:
+            picked = meaningful[:1]
+    else:
+        picked = tokens[:3]
+
+    fmt = []
+    for i, w in enumerate(picked):
+        up = w.upper()
+        if up in _TASK_AUTO_TITLE_ACRONYMS:
+            fmt.append(up)
+        elif i == 0:
+            fmt.append(w[0].upper() + w[1:])
+        else:
+            fmt.append(w if (w.isupper() and len(w) <= 5) else w.lower())
+    phrase = " ".join(fmt).strip() or " ".join(raw_tokens[:3])
+
+    first_parts = [p for p in re.split(r"[\s._-]+", str(creator_name or "").strip()) if p]
+    creator_first = (first_parts[0][0].upper() + first_parts[0][1:]) if first_parts else ""
+    if creator_first and not phrase.casefold().endswith(f"- {creator_first.casefold()}"):
+        return f"{phrase} - {creator_first}"[:180]
+    return phrase[:180]
+
+
 @app.post("/api/tasks")
 @signed_in
 def create_workspace_task():
@@ -13429,9 +13515,9 @@ def create_workspace_task():
     is_adm = bool(session.get("is_admin"))
     body = request.get_json(silent=True) or {}
     title = str(body.get("title") or "").strip()[:200]
-    if not title:
-        return jsonify(error="Task title is required."), 400
     description = str(body.get("description") or "").strip()[:4000]
+    if not title and not description:
+        return jsonify(error="Task details or title is required."), 400
     cadence = str(body.get("cadence") or "daily").strip().lower()
     if cadence not in _TASK_CADENCES:
         cadence = "daily"
@@ -13460,6 +13546,17 @@ def create_workspace_task():
 
     with db() as conn:
         people, _depts = _task_people_and_depts(conn)
+        if not title:
+            kn = set()
+            for p in people:
+                if p.get("username"):
+                    kn.add(str(p["username"]).casefold())
+                fn = str(p.get("name") or "").strip().split(" ")[0]
+                if len(fn) >= 2:
+                    kn.add(fn.casefold())
+            title = _task_auto_title(description, creator_name=creator_name, known_names=kn)[:200]
+            if not title:
+                return jsonify(error="Task title is required."), 400
         doc = _load_tasks_doc(conn, for_update=True)
 
         req_asg = str(body.get("assigneeUsername") or "").strip()

@@ -2458,81 +2458,144 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
 </div></main></div>
 <div class="modal-backdrop" id="surveillanceCameraModal"><div class="modal surv-camera-modal"><div class="modal-head"><div><h2>All CCTV cameras</h2><div class="form-note">Complete asset details and linked service history</div></div><button class="close" type="button" onclick="closeCameraList()">×</button></div><div class="table-wrap"><table><thead><tr><th>CAMERA / TAG</th><th>FACTORY / DEPARTMENT</th><th>IP / MAC</th><th>SERIAL / WARRANTY</th><th>SPECIFICATIONS</th><th>SERVICE HISTORY</th></tr></thead><tbody id="surveillanceCameraList"></tbody></table></div></div></div>
 
-<!-- WAVE 13: TASK'S MODALS -->
+<!-- WAVE 13 / WAVE 32: SIMPLE & SOBER TASK'S MODAL (Desktop + PWA Mobile) -->
 <div class="modal-backdrop" id="nsTaskModal" onclick="if(event.target===this)window.nsTasksModule?.closeCreateModal?.()">
   <div class="modal ns-task-modal-box">
-    <div class="modal-head ns-task-modal-head">
-      <div style="display:flex;align-items:center;gap:11px;min-width:0">
+    <div class="modal-head ns-task-modal-head ns-tk-head-w32">
+      <div class="ns-tk-head-left">
         <span class="ns-tk-head-ico">☑</span>
         <div style="min-width:0">
           <h2 id="nsTaskModalTitle" style="margin:0">Create New Task</h2>
-          <div class="ns-tk-head-sub">Daily / Weekly / Monthly · Personal, Delegated or Dept Team Work · Ctrl+V paste attachments</div>
+          <div class="ns-tk-head-sub">Quick &amp; clear · Auto-title &amp; smart due time</div>
         </div>
       </div>
-      <button class="close" type="button" onclick="window.nsTasksModule?.closeCreateModal?.()">×</button>
+      <div class="ns-tk-head-right">
+        <label class="ns-tk-attach-tile" id="nsTaskDropzone" title="Click to choose files, drop anywhere, or press Ctrl+V anywhere in this dialog">
+          <input type="file" id="nsTaskFileInput" multiple hidden>
+          <span class="ns-tk-at-top">
+            <span class="ns-tk-at-ico">📎</span>
+            <b>Attach</b>
+            <span class="ns-tk-at-badge" id="nsTaskAttachCountBadge" style="display:none">0</span>
+          </span>
+          <small class="ns-tk-at-msg">Ctrl+V anywhere · Drop or click<br>PNG, JPG, PDF, XLS, DOC, ZIP ≤15MB</small>
+        </label>
+        <button class="close" type="button" aria-label="Close" onclick="window.nsTasksModule?.closeCreateModal?.()">×</button>
+      </div>
     </div>
     <form id="nsTaskForm" autocomplete="off" style="display:flex;flex-direction:column;min-height:0;flex:1">
       <input type="hidden" id="nsTaskEditId" value="">
-      <div class="ns-tk-form-body">
-        <div class="ns-tk-mode-strip" id="nsTaskWorkModeStrip">
+      <input type="hidden" id="nsTaskWorkMode" value="personal">
+      <input type="hidden" id="nsTaskCadenceInput" value="daily">
+      <input type="hidden" id="nsTaskPriorityInput" value="Normal">
+
+      <div class="ns-tk-form-body ns-tk-body-w32">
+        <!-- 1. Scope Tiles -->
+        <div class="ns-tk-mode-strip ns-tk-mode-compact" id="nsTaskWorkModeStrip">
           <button type="button" class="ns-tk-mode-btn active" data-wm="personal" onclick="window.nsTasksModule?.setFormWorkMode?.('personal')"><span>👤</span><b>Personal Task</b><small>My own to-do</small></button>
           <button type="button" class="ns-tk-mode-btn" data-wm="delegated" onclick="window.nsTasksModule?.setFormWorkMode?.('delegated')"><span>📨</span><b>Delegate to User</b><small>Accept / ETA / Forward</small></button>
           <button type="button" class="ns-tk-mode-btn" data-wm="department" onclick="window.nsTasksModule?.setFormWorkMode?.('department')"><span>🏢</span><b>Team / Dept Work</b><small>Whole dept or member</small></button>
           <button type="button" class="ns-tk-mode-btn" data-wm="dept_to_dept" onclick="window.nsTasksModule?.setFormWorkMode?.('dept_to_dept')"><span>🔀</span><b>Dept ➔ Dept</b><small>Cross-dept handoff</small></button>
         </div>
-        <input type="hidden" id="nsTaskWorkMode" value="personal">
 
-        <div class="form-grid" style="margin-top:12px">
-          <div class="field full">
-            <label>Task Title *</label>
-            <input type="text" id="nsTaskTitleInput" required maxlength="200" placeholder="e.g. Complete server backup verification / Prepare monthly GST sheet">
-          </div>
-          <div class="field">
-            <label>Schedule Section *</label>
-            <select id="nsTaskCadenceInput">
-              <option value="daily">☀️ Daily Task</option>
-              <option value="weekly">📅 Weekly Task</option>
-              <option value="monthly">🗓️ Monthly Task</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>Priority</label>
-            <select id="nsTaskPriorityInput">
-              <option value="Normal">🔵 Normal</option>
-              <option value="High">🟠 High</option>
-              <option value="Urgent">🔴 Urgent</option>
-              <option value="Low">🟢 Low</option>
-            </select>
-          </div>
-
-          <div class="field" id="nsTaskSourceDeptField" style="display:none">
-            <label>From Department (Source)</label>
-            <select id="nsTaskSourceDeptInput"><option value="">— My department —</option></select>
-          </div>
-          <div class="field" id="nsTaskTargetDeptField" style="display:none">
-            <label id="nsTaskTargetDeptLabel">Target Department *</label>
-            <select id="nsTaskTargetDeptInput" onchange="window.nsTasksModule?.onTargetDeptChange?.()"><option value="">— Select department —</option></select>
-          </div>
-          <div class="field full" id="nsTaskAssigneeField" style="display:none">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
-              <label id="nsTaskAssigneeLabel" style="margin:0">Assign To Colleague *</label>
-              <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;cursor:pointer;color:#64748b"><input type="checkbox" id="nsTaskAssigneeAllDepts" onchange="window.nsTasksModule?.renderAssigneePicker?.()"> Show all departments</label>
+        <!-- 2. Dynamic Assignment Section (Shown when Delegate / Team / Dept->Dept selected) -->
+        <div class="ns-tk-assign-panel" id="nsTaskAssignPanel" style="display:none">
+          <div class="form-grid ns-tk-assign-grid">
+            <div class="field" id="nsTaskSourceDeptField" style="display:none">
+              <label>From Department (Source)</label>
+              <select id="nsTaskSourceDeptInput"><option value="">— My department —</option></select>
             </div>
-            <input type="hidden" id="nsTaskAssigneeInput" value="">
-            <div id="nsTaskAssigneeRecentWrap" class="ns-tk-recent-strip" style="display:none"></div>
-            <div class="ns-tk-smart-wrap">
-              <input type="text" id="nsTaskAssigneeSearch" class="filter-input" style="width:100%" placeholder="⌕ Type a letter (e.g. S, R) — Recent top 5 &amp; dept teammates appear first..." oninput="window.nsTasksModule?.renderAssigneeSuggestions?.(true)" onfocus="window.nsTasksModule?.renderAssigneeSuggestions?.(true)">
-              <div id="nsTaskAssigneeSelectedPill" class="ns-tk-selected-pill" style="display:none"></div>
-              <div id="nsTaskAssigneeSuggest" class="ns-tk-suggest-menu" style="display:none"></div>
+            <div class="field" id="nsTaskTargetDeptField" style="display:none">
+              <label id="nsTaskTargetDeptLabel">Target Department *</label>
+              <select id="nsTaskTargetDeptInput" onchange="window.nsTasksModule?.onTargetDeptChange?.()"><option value="">— Select department —</option></select>
+            </div>
+            <div class="field full" id="nsTaskAssigneeField" style="display:none">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+                <label id="nsTaskAssigneeLabel" style="margin:0">Assign To Colleague *</label>
+                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;cursor:pointer;color:#64748b"><input type="checkbox" id="nsTaskAssigneeAllDepts" onchange="window.nsTasksModule?.renderAssigneePicker?.()"> Show all departments</label>
+              </div>
+              <input type="hidden" id="nsTaskAssigneeInput" value="">
+              <div id="nsTaskAssigneeRecentWrap" class="ns-tk-recent-strip" style="display:none"></div>
+              <div class="ns-tk-smart-wrap">
+                <input type="text" id="nsTaskAssigneeSearch" class="filter-input" style="width:100%" placeholder="⌕ Type a letter (e.g. S, R) — Recent top 5 &amp; dept teammates appear first..." oninput="window.nsTasksModule?.renderAssigneeSuggestions?.(true)" onfocus="window.nsTasksModule?.renderAssigneeSuggestions?.(true)">
+                <div id="nsTaskAssigneeSelectedPill" class="ns-tk-selected-pill" style="display:none"></div>
+                <div id="nsTaskAssigneeSuggest" class="ns-tk-suggest-menu" style="display:none"></div>
+              </div>
             </div>
           </div>
+        </div>
 
+        <!-- 3. Unified Smart Composer (Merged Title + Description + Live Auto-Title) -->
+        <div class="ns-tk-composer-card">
+          <div class="ns-tk-composer-head">
+            <label for="nsTaskDescInput" style="margin:0">What needs to be done? *</label>
+            <span class="ns-tk-hint-inline">First 10 words auto-create title · Ctrl+V pastes files anywhere</span>
+          </div>
+          <textarea id="nsTaskDescInput" class="ns-tk-composer-ta" rows="3" maxlength="4000" placeholder="Type naturally, e.g. &quot;Shree my phone is really getting hanged pls resolve this asap&quot;..." oninput="window.nsTasksModule?.onComposerInput?.()"></textarea>
+          <div class="ns-tk-autotitle-bar" id="nsTaskAutoTitleBar">
+            <div class="ns-tk-at-left">
+              <span class="ns-tk-at-pill" id="nsTaskAutoTitlePill">Auto Title</span>
+              <span class="ns-tk-at-val is-empty" id="nsTaskAutoTitlePreview">Will auto-generate from your first 10 words…</span>
+            </div>
+            <button type="button" class="ns-tk-at-edit-btn" id="nsTaskTitleEditToggle" onclick="window.nsTasksModule?.toggleManualTitleEdit?.()">✏️ Edit title</button>
+          </div>
+          <div class="ns-tk-manual-title-row" id="nsTaskManualTitleRow" style="display:none">
+            <input type="text" id="nsTaskTitleInput" maxlength="200" placeholder="Custom short title (optional override)..." oninput="window.nsTasksModule?.onManualTitleInput?.()">
+            <button type="button" class="ns-tk-at-reset-btn" onclick="window.nsTasksModule?.resetAutoTitle?.()" title="Use automatic title from message">↻ Auto</button>
+          </div>
+        </div>
+        <div id="nsTaskPendingFilesList" class="ns-tk-file-chips ns-tk-files-w32"></div>
+
+        <!-- 4. Schedule (3 Compact Tiles) + Priority (2 Compact Tiles) -->
+        <div class="ns-tk-sched-prio-row">
+          <div class="ns-tk-tile-group ns-tk-sched-group">
+            <div class="ns-tk-group-lbl">Schedule *</div>
+            <div class="ns-tk-cadence-tiles" id="nsTaskCadenceStrip">
+              <button type="button" class="ns-tk-mini-tile active" data-cad="daily" onclick="window.nsTasksModule?.setFormCadence?.('daily', true)">
+                <span class="ns-tk-mt-ico">☀️</span>
+                <span class="ns-tk-mt-txt"><b>Daily</b><small>+1 hr</small></span>
+              </button>
+              <button type="button" class="ns-tk-mini-tile" data-cad="weekly" onclick="window.nsTasksModule?.setFormCadence?.('weekly', true)">
+                <span class="ns-tk-mt-ico">📅</span>
+                <span class="ns-tk-mt-txt"><b>Weekly</b><small>+7 days</small></span>
+              </button>
+              <button type="button" class="ns-tk-mini-tile" data-cad="monthly" onclick="window.nsTasksModule?.setFormCadence?.('monthly', true)">
+                <span class="ns-tk-mt-ico">🗓️</span>
+                <span class="ns-tk-mt-txt"><b>Monthly</b><small>Month end</small></span>
+              </button>
+            </div>
+          </div>
+          <div class="ns-tk-tile-group ns-tk-prio-group">
+            <div class="ns-tk-group-lbl">Priority</div>
+            <div class="ns-tk-prio-tiles" id="nsTaskPriorityStrip">
+              <button type="button" class="ns-tk-mini-tile ns-tk-prio-normal active" data-prio="Normal" onclick="window.nsTasksModule?.setFormPriority?.('Normal')">
+                <span class="ns-tk-mt-ico">🔵</span>
+                <span class="ns-tk-mt-txt"><b>Normal</b><small>Standard</small></span>
+              </button>
+              <button type="button" class="ns-tk-mini-tile ns-tk-prio-urgent" data-prio="Urgent" onclick="window.nsTasksModule?.setFormPriority?.('Urgent')">
+                <span class="ns-tk-mt-ico">🔴</span>
+                <span class="ns-tk-mt-txt"><b>Urgent</b><small>High focus</small></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 5. Transparent Auto-Filled Due Date, Reminder & Auto-Repeat -->
+        <div class="ns-tk-timing-grid">
           <div class="field">
-            <label>Target Due Date &amp; Time</label>
-            <input type="datetime-local" id="nsTaskDueInput">
+            <div class="ns-tk-lbl-row">
+              <label for="nsTaskDueInput" style="margin:0">Target Due Date &amp; Time</label>
+              <span class="ns-tk-due-auto-tag" id="nsTaskDueAutoTag">Auto · +1 hr</span>
+            </div>
+            <input type="datetime-local" id="nsTaskDueInput" oninput="window.nsTasksModule?.onManualDueChange?.()">
           </div>
           <div class="field">
-            <label>Auto Pending Reminder</label>
+            <div class="ns-tk-lbl-row">
+              <label for="nsTaskReminderInput" style="margin:0">Auto Pending Reminder</label>
+              <label class="ns-tk-repeat-chip" title="Auto-repeat next cycle when completed">
+                <input type="checkbox" id="nsTaskRecurringInput">
+                <span>🔁 Repeat</span>
+              </label>
+            </div>
             <select id="nsTaskReminderInput">
               <option value="60">⏰ Every 1 hour</option>
               <option value="15">⏰ Every 15 minutes</option>
@@ -2543,59 +2606,41 @@ body.ns-vault-shielded #vaultSecurityModal{visibility:hidden!important;opacity:0
               <option value="0">🔕 No periodic reminder</option>
             </select>
           </div>
+        </div>
 
-          <div class="field">
-            <label>🎫 Linked Support Ticket (Optional)</label>
-            <select id="nsTaskLinkedTicketInput"><option value="">— Not linked to any ticket —</option></select>
-          </div>
-          <div class="field" style="display:flex;align-items:flex-end">
-            <label class="ns-tk-check-pill">
-              <input type="checkbox" id="nsTaskRecurringInput">
-              <span>🔁 Auto-repeat next Daily / Weekly / Monthly cycle when completed</span>
-            </label>
-          </div>
-
-          <div class="field full">
-            <label>Description &amp; Instructions <span class="ns-tk-hint-inline">(💡 Tip: Press Ctrl+V to paste screenshots directly!)</span></label>
-            <textarea id="nsTaskDescInput" rows="3" maxlength="4000" placeholder="Add context, expected deliverables, links, or paste a screenshot with Ctrl+V..."></textarea>
-          </div>
-
-          <div class="field full">
+        <!-- 6. Clean, Transparent Optional Details (Watchers, Checklist & Linked Ticket) -->
+        <div class="ns-tk-extras-card">
+          <div class="field full" style="margin:0">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:5px">
               <label style="margin:0">Watchers / Keep Notified <span id="nsTaskWatcherDeptBadge" class="ns-tk-dept-scope-pill"></span></label>
               <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:700;cursor:pointer;color:#64748b"><input type="checkbox" id="nsTaskWatcherAllDepts" onchange="window.nsTasksModule?.renderWatchersPicker?.()"> Show all departments</label>
             </div>
-            <input type="text" id="nsTaskWatcherSearch" class="filter-input" style="width:100%;margin-bottom:6px" placeholder="⌕ Quick-filter teammates (Recent top 5 shown first)..." oninput="window.nsTasksModule?.renderWatchersPicker?.()">
-            <div class="ns-tk-watchers-box" id="nsTaskWatchersBox"></div>
+            <input type="text" id="nsTaskWatcherSearch" class="filter-input ns-tk-compact-input" style="width:100%;margin-bottom:6px" placeholder="⌕ Quick-filter teammates (Recent top 5 shown first)..." oninput="window.nsTasksModule?.renderWatchersPicker?.()">
+            <div class="ns-tk-watchers-box ns-tk-watchers-compact" id="nsTaskWatchersBox"></div>
           </div>
 
-          <div class="field full">
-            <label>Sub-task Checklist (Optional)</label>
-            <div class="ns-tk-chk-builder">
-              <div class="ns-tk-chk-add-row">
-                <input type="text" id="nsTaskChkNewInput" placeholder="Add a checklist step and click ＋ or press Enter..." maxlength="240">
-                <button type="button" class="btn" onclick="window.nsTasksModule?.addModalChecklistItem?.()">＋ Add Step</button>
+          <div class="ns-tk-extras-split">
+            <div class="field" style="margin:0">
+              <label>Sub-task Checklist (Optional)</label>
+              <div class="ns-tk-chk-builder ns-tk-chk-compact">
+                <div class="ns-tk-chk-add-row">
+                  <input type="text" id="nsTaskChkNewInput" placeholder="Add step &amp; press Enter..." maxlength="240">
+                  <button type="button" class="btn ns-tk-chk-btn" onclick="window.nsTasksModule?.addModalChecklistItem?.()">＋ Add</button>
+                </div>
+                <div id="nsTaskChkModalList" class="ns-tk-chk-list"></div>
               </div>
-              <div id="nsTaskChkModalList" class="ns-tk-chk-list"></div>
             </div>
-          </div>
-
-          <div class="field full">
-            <label>📎 Attachments &amp; Screenshots (Choose, Drag &amp; Drop, or press Ctrl+V)</label>
-            <div class="ns-tk-dropzone" id="nsTaskDropzone">
-              <div class="ns-tk-dz-info">
-                <b>📋 Paste screenshot with Ctrl+V or drop files here</b>
-                <small>Supports PNG, JPG, WebP, PDF, Excel, Word, CSV, ZIP &amp; more (max 15 MB per file)</small>
-              </div>
-              <label class="btn" style="margin:0;cursor:pointer">＋ Choose Files<input type="file" id="nsTaskFileInput" multiple hidden></label>
+            <div class="field" style="margin:0">
+              <label>🎫 Linked Support Ticket (Optional)</label>
+              <select id="nsTaskLinkedTicketInput"><option value="">— Not linked to any ticket —</option></select>
             </div>
-            <div id="nsTaskPendingFilesList" class="ns-tk-file-chips"></div>
           </div>
         </div>
       </div>
-      <div class="modal-foot ns-task-modal-foot">
+
+      <div class="modal-foot ns-task-modal-foot ns-tk-foot-w32">
         <button type="button" class="btn" onclick="window.nsTasksModule?.closeCreateModal?.()">Cancel</button>
-        <button type="submit" class="btn primary" id="nsTaskSaveBtn">＋ Save Task</button>
+        <button type="submit" class="btn primary" id="nsTaskSaveBtn">＋ Create Task</button>
       </div>
     </form>
   </div>
@@ -31720,9 +31765,222 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
   .ns-tasks-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
   .ns-tk-mode-strip{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
+
+/* ==================== WAVE 32: SIMPLE, SOBER & PWA-FRIENDLY CREATE TASK MODAL ==================== */
+.ns-tk-head-w32{padding:14px 20px!important;align-items:center!important;gap:12px!important}
+.ns-tk-head-left{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.ns-tk-head-right{display:flex;align-items:center;gap:10px;flex-shrink:0}
+.ns-tk-attach-tile{
+  display:flex;flex-direction:column;justify-content:center;gap:2px;
+  padding:6px 10px;border-radius:11px;border:1.5px dashed #a5b4fc;background:#f8faff;
+  cursor:pointer;text-align:left;max-width:236px;min-width:176px;
+  transition:all .16s ease;user-select:none;box-sizing:border-box;
+}
+.ns-tk-attach-tile:hover{border-color:#4f46e5;background:#eef2ff}
+.ns-tk-attach-tile.has-files{border-style:solid;border-color:#10b981;background:#ecfdf5}
+.ns-tk-attach-tile.paste-flash,.ns-tk-attach-tile.drag-over{
+  border-style:solid;border-color:#10b981;background:#d1fae5;box-shadow:0 0 0 3px rgba(16,185,129,.22);
+}
+.ns-tk-at-top{display:flex;align-items:center;gap:5px;font-size:12px;line-height:1.15;color:#312e81}
+.ns-tk-at-ico{font-size:13px;line-height:1}
+.ns-tk-at-badge{
+  margin-left:auto;padding:1px 6px;border-radius:99px;background:#4f46e5;color:#fff;
+  font-size:10px;font-weight:800;line-height:1.35;
+}
+.ns-tk-attach-tile.has-files .ns-tk-at-badge{background:#059669}
+.ns-tk-at-msg{font-size:9.5px;line-height:1.25;color:#475569;font-weight:600;display:block;white-space:normal}
+.ns-task-modal-box.ns-tk-modal-drag{outline:2.5px dashed #10b981;outline-offset:-4px}
+
+.ns-tk-body-w32{padding:14px 20px 16px!important;display:flex;flex-direction:column;gap:11px}
+.ns-tk-body-w32 > *{flex-shrink:0}
+.ns-tk-mode-compact .ns-tk-mode-btn{padding:8px 10px;border-radius:11px}
+.ns-tk-mode-compact .ns-tk-mode-btn span{font-size:15px}
+.ns-tk-mode-compact .ns-tk-mode-btn b{font-size:12px;margin-top:2px}
+.ns-tk-mode-compact .ns-tk-mode-btn small{font-size:10px}
+
+.ns-tk-assign-panel{
+  border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;background:#f8fafc;
+}
+.ns-tk-assign-grid{gap:10px!important}
+
+/* Unified Composer Card (Merged Title + Description + Auto-Title Strip) */
+.ns-tk-composer-card{
+  border:1.5px solid #cbd5e1;border-radius:13px;background:#ffffff;overflow:hidden;
+  transition:border-color .15s ease,box-shadow .15s ease;
+}
+.ns-tk-composer-card:focus-within{border-color:#4f46e5;box-shadow:0 0 0 3px rgba(79,70,229,.12)}
+.ns-tk-composer-head{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;
+  padding:8px 12px 5px;background:#f8fafc;border-bottom:1px solid #f1f5f9;
+}
+.ns-tk-composer-head label{font-size:12px;font-weight:800;color:#1e293b}
+.ns-tk-composer-ta{
+  width:100%!important;border:none!important;outline:none!important;box-shadow:none!important;
+  resize:vertical;min-height:70px;padding:9px 12px!important;font-size:13.5px!important;
+  line-height:1.45;color:#0f172a;background:transparent!important;box-sizing:border-box;display:block;
+}
+.ns-tk-autotitle-bar{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:7px 12px;background:#f8fafc;border-top:1px solid #e2e8f0;
+}
+.ns-tk-at-left{display:flex;align-items:center;gap:7px;min-width:0;flex:1}
+.ns-tk-at-pill{
+  flex-shrink:0;padding:2px 7px;border-radius:6px;background:#eef2ff;color:#4338ca;
+  border:1px solid #c7d2fe;font-size:10px;font-weight:800;text-transform:uppercase;letter-spacing:.35px;
+}
+.ns-tk-at-pill.is-custom{background:#fef3c7;color:#b45309;border-color:#fde68a}
+.ns-tk-at-val{
+  font-size:12.5px;font-weight:800;color:#0f172a;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+}
+.ns-tk-at-val.is-empty{font-weight:500;color:#94a3b8;font-style:italic}
+.ns-tk-at-edit-btn{
+  flex-shrink:0;border:1px solid #cbd5e1;background:#ffffff;color:#334155;
+  font-size:11px;font-weight:700;padding:3px 8px;border-radius:7px;cursor:pointer;transition:all .14s;
+}
+.ns-tk-at-edit-btn:hover{border-color:#4f46e5;color:#4338ca;background:#eef2ff}
+.ns-tk-manual-title-row{
+  display:flex;align-items:center;gap:6px;padding:7px 12px 9px;
+  background:#f8fafc;border-top:1px dashed #cbd5e1;
+}
+.ns-tk-manual-title-row input{
+  flex:1;min-width:0;padding:6px 10px;font-size:12.5px;border:1px solid #cbd5e1;
+  border-radius:8px;background:#fff;color:#0f172a;
+}
+.ns-tk-manual-title-row input:focus{outline:none;border-color:#4f46e5;box-shadow:0 0 0 2px rgba(79,70,229,.12)}
+.ns-tk-at-reset-btn{
+  flex-shrink:0;border:1px solid #c7d2fe;background:#eef2ff;color:#4338ca;
+  font-size:11px;font-weight:700;padding:6px 10px;border-radius:8px;cursor:pointer;
+}
+.ns-tk-files-w32{margin-top:0!important}
+.ns-tk-files-w32:empty{display:none}
+
+/* Schedule (3 Tiles) + Priority (2 Tiles) Row */
+.ns-tk-sched-prio-row{
+  display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr);gap:12px;align-items:stretch;
+}
+.ns-tk-tile-group{min-width:0;display:flex;flex-direction:column}
+.ns-tk-group-lbl{font-size:11.5px;font-weight:700;color:#475569;margin-bottom:5px}
+.ns-tk-cadence-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;flex:1}
+.ns-tk-prio-tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;flex:1}
+.ns-tk-mini-tile{
+  display:flex;align-items:center;gap:7px;padding:8px 9px;border-radius:10px;
+  border:1.5px solid #e2e8f0;background:#f8fafc;cursor:pointer;text-align:left;
+  transition:all .15s ease;min-height:44px;min-width:0;box-sizing:border-box;
+}
+.ns-tk-mini-tile:hover{border-color:#94a3b8;background:#ffffff}
+.ns-tk-mt-ico{font-size:15px;line-height:1;flex-shrink:0}
+.ns-tk-mt-txt{display:flex;flex-direction:column;min-width:0;line-height:1.2}
+.ns-tk-mt-txt b{font-size:12px;font-weight:800;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ns-tk-mt-txt small{font-size:10px;font-weight:600;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ns-tk-mini-tile.active{border-color:#4f46e5;background:#eef2ff;box-shadow:0 3px 10px rgba(79,70,229,.13)}
+.ns-tk-mini-tile.active .ns-tk-mt-txt b{color:#3730a3}
+.ns-tk-mini-tile.ns-tk-prio-urgent.active{border-color:#dc2626;background:#fef2f2;box-shadow:0 3px 10px rgba(220,38,38,.14)}
+.ns-tk-mini-tile.ns-tk-prio-urgent.active .ns-tk-mt-txt b{color:#b91c1c}
+.ns-tk-mini-tile.ns-tk-prio-urgent.active .ns-tk-mt-txt small{color:#dc2626}
+
+/* Timing Grid (Auto Due Date + Reminder + Repeat) */
+.ns-tk-timing-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.ns-tk-timing-grid .field{margin:0;min-width:0}
+.ns-tk-lbl-row{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:5px;flex-wrap:wrap}
+.ns-tk-due-auto-tag{
+  font-size:10px;font-weight:700;padding:2px 7px;border-radius:99px;
+  background:#ecfdf5;color:#047857;border:1px solid #a7f3d0;white-space:nowrap;
+}
+.ns-tk-due-auto-tag.is-custom{background:#f1f5f9;color:#475569;border-color:#cbd5e1}
+.ns-tk-repeat-chip{
+  display:inline-flex!important;align-items:center;gap:4px;font-size:10.5px!important;font-weight:700!important;
+  color:#047857!important;background:#f0fdf4;border:1px solid #bbf7d0;padding:1px 8px;
+  border-radius:99px;cursor:pointer;margin:0!important;white-space:nowrap;
+}
+.ns-tk-repeat-chip input{width:auto!important;margin:0}
+
+/* Optional Extras Card (Transparent & Sober) */
+.ns-tk-extras-card{
+  border:1px solid #e2e8f0;border-radius:12px;padding:10px 12px;background:#f8fafc;
+  display:flex;flex-direction:column;gap:10px;
+}
+.ns-tk-compact-input{padding:6px 10px!important;font-size:12px!important}
+.ns-tk-watchers-compact{max-height:74px!important;padding:6px 8px!important;background:#ffffff!important}
+.ns-tk-extras-split{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:10px;align-items:start}
+.ns-tk-chk-compact{padding:6px 8px!important;background:#ffffff!important}
+.ns-tk-chk-btn{padding:6px 10px!important;font-size:12px!important;white-space:nowrap}
+
+/* Dark Mode for Wave 32 Task Modal */
+html[data-theme="dark"] .ns-tk-attach-tile{background:rgba(99,102,241,.1);border-color:#6366f1}
+html[data-theme="dark"] .ns-tk-attach-tile:hover{background:rgba(99,102,241,.18);border-color:#818cf8}
+html[data-theme="dark"] .ns-tk-attach-tile.has-files{background:rgba(16,185,129,.14);border-color:#10b981}
+html[data-theme="dark"] .ns-tk-at-top{color:#e0e7ff}
+html[data-theme="dark"] .ns-tk-at-msg{color:#94a3b8}
+html[data-theme="dark"] .ns-tk-assign-panel,
+html[data-theme="dark"] .ns-tk-extras-card{background:#0b1324;border-color:#24324f}
+html[data-theme="dark"] .ns-tk-composer-card{background:#0f172a;border-color:#334155}
+html[data-theme="dark"] .ns-tk-composer-head,
+html[data-theme="dark"] .ns-tk-autotitle-bar,
+html[data-theme="dark"] .ns-tk-manual-title-row{background:#111c33;border-color:#24324f}
+html[data-theme="dark"] .ns-tk-composer-head label,
+html[data-theme="dark"] .ns-tk-composer-ta,
+html[data-theme="dark"] .ns-tk-at-val{color:#f8fafc}
+html[data-theme="dark"] .ns-tk-at-pill{background:rgba(99,102,241,.2);color:#c7d2fe;border-color:rgba(129,140,248,.4)}
+html[data-theme="dark"] .ns-tk-at-edit-btn,
+html[data-theme="dark"] .ns-tk-manual-title-row input{background:#0b1220;border-color:#334155;color:#e2e8f0}
+html[data-theme="dark"] .ns-tk-group-lbl{color:#94a3b8}
+html[data-theme="dark"] .ns-tk-mini-tile{background:#0f172a;border-color:#29395a}
+html[data-theme="dark"] .ns-tk-mt-txt b{color:#f1f5f9}
+html[data-theme="dark"] .ns-tk-mt-txt small{color:#94a3b8}
+html[data-theme="dark"] .ns-tk-mini-tile.active{background:#1e1b4b;border-color:#818cf8}
+html[data-theme="dark"] .ns-tk-mini-tile.active .ns-tk-mt-txt b{color:#c7d2fe}
+html[data-theme="dark"] .ns-tk-mini-tile.ns-tk-prio-urgent.active{background:rgba(220,38,38,.18);border-color:#f87171}
+html[data-theme="dark"] .ns-tk-mini-tile.ns-tk-prio-urgent.active .ns-tk-mt-txt b{color:#fca5a5}
+html[data-theme="dark"] .ns-tk-due-auto-tag{background:rgba(16,185,129,.16);color:#6ee7b7;border-color:rgba(16,185,129,.35)}
+html[data-theme="dark"] .ns-tk-repeat-chip{background:rgba(16,185,129,.14);color:#6ee7b7!important;border-color:rgba(16,185,129,.35)}
+html[data-theme="dark"] .ns-tk-watchers-compact,
+html[data-theme="dark"] .ns-tk-chk-compact{background:#0f172a!important}
+
+/* PWA Mobile Native Sheet Experience (<= 640px) */
 @media (max-width:640px){
   .ns-tk-cards-grid{grid-template-columns:1fr}
   .ns-tasks-kpi-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  #nsTaskModal{align-items:flex-end!important;justify-content:center!important;padding:0!important}
+  #nsTaskModal .ns-task-modal-box{
+    width:100%!important;max-width:100%!important;max-height:94dvh!important;
+    border-radius:20px 20px 0 0!important;margin:0!important;
+  }
+  .ns-tk-head-w32{padding:11px 12px 10px!important;gap:8px!important}
+  .ns-tk-head-left{gap:7px}
+  .ns-tk-head-ico{width:30px;height:30px;font-size:15px;border-radius:9px}
+  .ns-tk-head-w32 h2{font-size:15px!important;line-height:1.2!important}
+  .ns-tk-head-w32 .ns-tk-head-sub{display:none}
+  .ns-tk-head-right{gap:7px}
+  .ns-tk-attach-tile{min-width:128px;max-width:166px;padding:5px 7px;border-radius:9px}
+  .ns-tk-at-top{font-size:11px;gap:4px}
+  .ns-tk-at-msg{font-size:8.5px;line-height:1.2}
+  .ns-tk-head-w32 .close{width:34px!important;height:34px!important;min-width:34px!important;font-size:20px!important}
+  .ns-tk-body-w32{padding:11px 13px 14px!important;gap:10px}
+  .ns-tk-mode-compact{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:6px}
+  .ns-tk-mode-compact .ns-tk-mode-btn{padding:8px 9px;min-height:52px}
+  .ns-tk-composer-ta{font-size:16px!important;min-height:76px}
+  .ns-tk-composer-head .ns-tk-hint-inline{font-size:10px;margin-left:0}
+  .ns-tk-autotitle-bar{padding:6px 10px;gap:6px}
+  .ns-tk-at-pill{font-size:9px;padding:2px 5px}
+  .ns-tk-at-val{font-size:12px;white-space:normal;line-height:1.25;overflow:visible;text-overflow:clip}
+  .ns-tk-at-edit-btn{font-size:10.5px;padding:3px 7px}
+  .ns-tk-sched-prio-row{grid-template-columns:1fr;gap:9px}
+  .ns-tk-cadence-tiles{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+  .ns-tk-cadence-tiles .ns-tk-mini-tile{
+    flex-direction:column;align-items:center;justify-content:center;text-align:center;
+    padding:7px 4px;gap:3px;min-height:52px;
+  }
+  .ns-tk-cadence-tiles .ns-tk-mt-txt{align-items:center}
+  .ns-tk-prio-tiles .ns-tk-mini-tile{justify-content:center;min-height:46px}
+  .ns-tk-timing-grid,.ns-tk-extras-split{grid-template-columns:1fr;gap:9px}
+  .ns-tk-timing-grid input:not([type="checkbox"]),.ns-tk-timing-grid select{font-size:15px!important;min-height:42px}
+  .ns-tk-repeat-chip input[type="checkbox"]{min-height:auto!important;height:15px!important;width:15px!important}
+  .ns-tk-foot-w32{
+    padding:10px 13px calc(10px + env(safe-area-inset-bottom, 0px))!important;
+    display:grid!important;grid-template-columns:.4fr .6fr;gap:8px;
+  }
+  .ns-tk-foot-w32 .btn{width:100%;min-height:44px;justify-content:center;font-size:14px}
 }
 </style>
 
@@ -32259,6 +32517,7 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     if(srch) srch.value = '';
     if(sug) sug.style.display = 'none';
     renderAssigneePicker();
+    refreshAutoTitlePreview();
   }
 
   function renderAssigneePicker(){
@@ -32411,18 +32670,240 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     renderWatchersPicker();
   }
 
+  // ==================== WAVE 32: SMART AUTO-TITLE + AUTO DUE DATE + COMPACT TILES ====================
+  const AUTO_TITLE_STOP_WORDS = new Set([
+    'a','an','the','and','or','but','nor','of','to','in','on','at','for','with','by','from','about','into','onto','as',
+    'is','am','are','was','were','be','been','being','have','has','had','do','does','did','will','would','shall','should',
+    'can','could','may','might','must','my','our','your','his','her','its','their','me','us','you','him','them','i','we','he','she','it','they',
+    'this','that','these','those','here','there','very','really','just','also','too','so','then','now','today','tomorrow',
+    'asap','urgent','urgently','immediately','pls','plz','please','kindly','thanks','thank','thx','ty','regards',
+    'hi','hello','hey','dear','sir','madam','maam','mam','bro','bhai','dada','tai',
+    'resolve','solve','fix','help','need','want','check','look','see','issue','problem',
+    'ahe','aahe','ahet','ha','he','te','ti','tyacha','maza','mazya','majha','majhya','mala','tumhi','tu',
+    'kar','kara','karycha','kr','krun','dya','dyal','ekda','khup','thoda','jara','pn','pan','aani','ani',
+    'ki','la','wr','var','madhye','madhe','chya','cha','chi','che','sathi','krupaya','dhanyawad','aika','na'
+  ]);
+  const AUTO_TITLE_ACRONYMS = new Set([
+    'IT','HR','PC','IP','VPN','NAS','ERP','GST','CCTV','NVR','UPS','VLAN','SMB','DNS','AD','SSL',
+    'LAN','WAN','WIFI','HDD','SSD','RAM','CPU','AC','DB','SQL','API','PDF','XLS','CSV','ZIP','PO','PR','VM','KVM','HA','VIP','DC'
+  ]);
+  const AUTO_TITLE_VERBS = new Set([
+    'update','backup','verify','restart','install','renew','send','share','prepare','create','upload','download',
+    'review','approve','order','replace','repair','clean','configure','setup','migrate','sync','test','audit','export','import'
+  ]);
+
+  function getCreatorFirstName(overrideName=''){
+    let raw = String(overrideName || state.me?.name || state.me?.username || '').trim();
+    if(!raw){
+      try{
+        if(typeof serverProfile !== 'undefined' && serverProfile){
+          raw = String(serverProfile.name || serverProfile.username || '').trim();
+        }
+      }catch(_){}
+    }
+    if(!raw) return '';
+    const first = raw.split(/[\s._-]+/).filter(Boolean)[0] || '';
+    if(!first) return '';
+    return first.charAt(0).toUpperCase() + first.slice(1);
+  }
+
+  function generateSmartTaskTitle(rawText, opts={}){
+    const text = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if(!text) return '';
+    const rawTokens = text.split(' ').slice(0, 10)
+      .map(t => t.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9\-/]+$/g, ''))
+      .filter(Boolean);
+    if(!rawTokens.length) return '';
+
+    // Build set of known colleague first names & usernames so leading addressee ("shree my phone...") is stripped
+    const knownNames = new Set();
+    for(const p of (state.people || [])){
+      if(p.username) knownNames.add(String(p.username).toLowerCase());
+      const fn = String(p.name || '').trim().split(/[\s._-]+/)[0];
+      if(fn && fn.length >= 2) knownNames.add(fn.toLowerCase());
+    }
+    const asgVal = String(opts.assigneeUsername ?? document.getElementById('nsTaskAssigneeInput')?.value ?? '').trim().toLowerCase();
+    if(asgVal) knownNames.add(asgVal);
+
+    let tokens = rawTokens.slice();
+    // Strip leading greetings (hi, hello, dear, sir...)
+    while(tokens.length > 2 && ['hi','hello','hey','dear','sir','madam','maam','mam','aika','na'].includes(tokens[0].toLowerCase())){
+      tokens.shift();
+    }
+    // Strip leading addressee name (e.g. "shree my phone is..." or "rahul pls check...")
+    if(tokens.length >= 3){
+      const firstLow = tokens[0].toLowerCase();
+      const secondLow = tokens[1].toLowerCase();
+      const looksLikeVocative = knownNames.has(firstLow) ||
+        (!AUTO_TITLE_VERBS.has(firstLow) && !AUTO_TITLE_ACRONYMS.has(tokens[0].toUpperCase()) && ['my','our','pls','plz','please','kindly','maza','mazya','majha','majhya'].includes(secondLow) && tokens.length >= 4);
+      if(looksLikeVocative) tokens.shift();
+    }
+
+    const meaningful = tokens.filter(t => {
+      const low = t.toLowerCase();
+      return !AUTO_TITLE_STOP_WORDS.has(low) && low.length > 0;
+    });
+
+    let picked = [];
+    if(meaningful.length >= 2){
+      picked = meaningful.slice(0, 3);
+      if(meaningful.length >= 4 && picked[picked.length - 1].length <= 2){
+        const candidate = meaningful.slice(0, 4).join(' ');
+        if(candidate.length <= 36) picked = meaningful.slice(0, 4);
+      }
+    } else if(meaningful.length === 1){
+      // Keep the meaningful word + closest contextual token if available
+      const idx = tokens.indexOf(meaningful[0]);
+      if(idx > 0 && !['hi','hello','pls','plz','please','my','is','the','a','an'].includes(tokens[idx - 1].toLowerCase())){
+        picked = [tokens[idx - 1], meaningful[0]];
+      } else if(idx >= 0 && idx + 1 < tokens.length && !['pls','plz','please','thanks','asap'].includes(tokens[idx + 1].toLowerCase())){
+        picked = [meaningful[0], tokens[idx + 1]];
+      } else {
+        picked = meaningful.slice(0, 1);
+      }
+    } else {
+      picked = tokens.slice(0, 3);
+    }
+
+    const formattedWords = picked.map((w, i) => {
+      const up = w.toUpperCase();
+      if(AUTO_TITLE_ACRONYMS.has(up)) return up;
+      if(i === 0) return w.charAt(0).toUpperCase() + w.slice(1);
+      return w === w.toUpperCase() && w.length <= 5 ? w : w.toLowerCase();
+    });
+    let phrase = formattedWords.join(' ').trim();
+    if(!phrase) phrase = rawTokens.slice(0, 3).join(' ');
+
+    const creatorFirst = getCreatorFirstName(opts.creatorName);
+    if(creatorFirst && !phrase.toLowerCase().endsWith('- ' + creatorFirst.toLowerCase())){
+      return `${phrase} - ${creatorFirst}`.slice(0, 180);
+    }
+    return phrase.slice(0, 180);
+  }
+
+  function toLocalDateTimeInput(d){
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  function computeAutoDueForCadence(cadence){
+    const now = new Date();
+    const cad = ['daily','weekly','monthly'].includes(cadence) ? cadence : 'daily';
+    if(cad === 'daily'){
+      const d = new Date(now.getTime() + 60 * 60 * 1000);
+      const tStr = d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' });
+      return { value: toLocalDateTimeInput(d), tag: `Auto · +1 hr (${tStr})` };
+    }
+    if(cad === 'weekly'){
+      const d = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+      const dStr = d.toLocaleDateString([], { month:'short', day:'numeric' });
+      return { value: toLocalDateTimeInput(d), tag: `Auto · +7 days (${dStr})` };
+    }
+    // monthly -> last calendar day of current month at 18:00 (or 23:59 if already past 18:00 on month end)
+    const lastDay = new Date(now.getFullYear(), now.getMonth() + 1, 0, 18, 0, 0, 0);
+    if(lastDay.getTime() <= now.getTime()){
+      lastDay.setHours(23, 59, 0, 0);
+    }
+    const mStr = lastDay.toLocaleDateString([], { month:'short', day:'numeric' });
+    return { value: toLocalDateTimeInput(lastDay), tag: `Auto · Month end (${mStr})` };
+  }
+
+  function refreshAutoTitlePreview(){
+    const descEl = document.getElementById('nsTaskDescInput');
+    const titleEl = document.getElementById('nsTaskTitleInput');
+    const prevEl = document.getElementById('nsTaskAutoTitlePreview');
+    const pillEl = document.getElementById('nsTaskAutoTitlePill');
+    if(!prevEl) return;
+    if(state.manualTitleOverride){
+      const custom = String(titleEl?.value || '').trim();
+      prevEl.textContent = custom || 'Enter custom title below…';
+      prevEl.classList.toggle('is-empty', !custom);
+      if(pillEl){ pillEl.textContent = 'Custom Title'; pillEl.classList.add('is-custom'); }
+      return;
+    }
+    const auto = generateSmartTaskTitle(descEl?.value || '');
+    if(titleEl) titleEl.value = auto;
+    prevEl.textContent = auto || 'Will auto-generate from your first 10 words…';
+    prevEl.classList.toggle('is-empty', !auto);
+    if(pillEl){ pillEl.textContent = 'Auto Title'; pillEl.classList.remove('is-custom'); }
+  }
+
+  function onComposerInput(){
+    refreshAutoTitlePreview();
+  }
+
+  function toggleManualTitleEdit(forceShow){
+    const row = document.getElementById('nsTaskManualTitleRow');
+    const btn = document.getElementById('nsTaskTitleEditToggle');
+    const inp = document.getElementById('nsTaskTitleInput');
+    if(!row) return;
+    const willShow = typeof forceShow === 'boolean' ? forceShow : (row.style.display === 'none');
+    row.style.display = willShow ? 'flex' : 'none';
+    if(btn) btn.textContent = willShow ? '✓ Done' : '✏️ Edit title';
+    if(willShow && inp){
+      setTimeout(() => { inp.focus(); inp.select(); }, 30);
+    }
+  }
+
+  function onManualTitleInput(){
+    const v = String(document.getElementById('nsTaskTitleInput')?.value || '').trim();
+    state.manualTitleOverride = v.length > 0;
+    refreshAutoTitlePreview();
+  }
+
+  function resetAutoTitle(){
+    state.manualTitleOverride = false;
+    toggleManualTitleEdit(false);
+    refreshAutoTitlePreview();
+  }
+
+  function setFormCadence(cad, userTriggered=false){
+    const c = ['daily','weekly','monthly'].includes(cad) ? cad : 'daily';
+    const inp = document.getElementById('nsTaskCadenceInput');
+    if(inp) inp.value = c;
+    document.querySelectorAll('#nsTaskCadenceStrip .ns-tk-mini-tile').forEach(b => b.classList.toggle('active', b.dataset.cad === c));
+    if(userTriggered || !state.manualDueOverride){
+      const due = computeAutoDueForCadence(c);
+      const dueEl = document.getElementById('nsTaskDueInput');
+      const tagEl = document.getElementById('nsTaskDueAutoTag');
+      if(dueEl) dueEl.value = due.value;
+      if(tagEl){ tagEl.textContent = due.tag; tagEl.classList.remove('is-custom'); }
+      state.manualDueOverride = false;
+    }
+    if(userTriggered){
+      const remEl = document.getElementById('nsTaskReminderInput');
+      if(remEl) remEl.value = String(c === 'daily' ? 60 : (c === 'weekly' ? 240 : 1440));
+    }
+  }
+
+  function onManualDueChange(){
+    state.manualDueOverride = true;
+    const tagEl = document.getElementById('nsTaskDueAutoTag');
+    if(tagEl){ tagEl.textContent = 'Custom time'; tagEl.classList.add('is-custom'); }
+  }
+
+  function setFormPriority(prio){
+    const p = ['Normal','Urgent','High','Low'].includes(prio) ? prio : 'Normal';
+    const inp = document.getElementById('nsTaskPriorityInput');
+    if(inp) inp.value = p;
+    const visualPrio = (p === 'Urgent' || p === 'High') ? 'Urgent' : 'Normal';
+    document.querySelectorAll('#nsTaskPriorityStrip .ns-tk-mini-tile').forEach(b => b.classList.toggle('active', b.dataset.prio === visualPrio));
+  }
+
   function setFormWorkMode(wm){
     const mode = ['personal','delegated','department','dept_to_dept'].includes(wm) ? wm : 'personal';
     const inp = document.getElementById('nsTaskWorkMode');
     if(inp) inp.value = mode;
     document.querySelectorAll('#nsTaskWorkModeStrip .ns-tk-mode-btn').forEach(b => b.classList.toggle('active', b.dataset.wm === mode));
 
+    const panel = document.getElementById('nsTaskAssignPanel');
     const asgF = document.getElementById('nsTaskAssigneeField');
     const asgLbl = document.getElementById('nsTaskAssigneeLabel');
     const srcF = document.getElementById('nsTaskSourceDeptField');
     const tgtF = document.getElementById('nsTaskTargetDeptField');
     const tgtLbl = document.getElementById('nsTaskTargetDeptLabel');
 
+    if(panel) panel.style.display = mode === 'personal' ? 'none' : '';
     if(asgF) asgF.style.display = mode === 'personal' ? 'none' : '';
     if(asgLbl) asgLbl.textContent = mode === 'delegated' ? 'Assign To Colleague *' : 'Specific Member (Optional — leave blank for whole dept)';
     if(srcF) srcF.style.display = mode === 'dept_to_dept' ? '' : 'none';
@@ -32430,6 +32911,7 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     if(tgtLbl) tgtLbl.textContent = mode === 'dept_to_dept' ? 'Target Department (Receiving Dept) *' : 'Department (Team Work) *';
     renderAssigneePicker();
     renderWatchersPicker();
+    refreshAutoTitlePreview();
   }
 
   function renderModalChecklist(){
@@ -32443,6 +32925,14 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
 
   function renderPendingFiles(){
     const el = document.getElementById('nsTaskPendingFilesList');
+    const badge = document.getElementById('nsTaskAttachCountBadge');
+    const tile = document.getElementById('nsTaskDropzone');
+    const count = state.pendingFiles.length;
+    if(badge){
+      badge.textContent = String(count);
+      badge.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+    if(tile) tile.classList.toggle('has-files', count > 0);
     if(!el) return;
     el.innerHTML = state.pendingFiles.map((f, idx) => {
       const isImg = String(f.type || '').startsWith('image/');
@@ -32467,15 +32957,27 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     if(!canAccessTasks(true) || !state.canWrite) return toast('Read & write permission on Task\'s is required.');
     populateFormSelects(null);
     document.getElementById('nsTaskEditId').value = '';
-    document.getElementById('nsTaskModalTitle').textContent = prefill.linkedTicketId ? `Create Follow-up Task for ${prefill.linkedTicketId}` : 'Create New Task';
+    document.getElementById('nsTaskModalTitle').textContent = prefill.linkedTicketId ? `Follow-up · ${prefill.linkedTicketId}` : 'Create New Task';
     document.getElementById('nsTaskSaveBtn').textContent = '＋ Create Task';
     document.getElementById('nsTaskForm').reset();
 
-    const defaultCad = ['daily','weekly','monthly'].includes(state.section) ? state.section : 'daily';
-    document.getElementById('nsTaskCadenceInput').value = prefill.cadence || defaultCad;
-    document.getElementById('nsTaskPriorityInput').value = prefill.priority || 'Normal';
+    state.manualTitleOverride = Boolean(prefill.title && String(prefill.title).trim());
+    state.manualDueOverride = Boolean(prefill.dueAt);
+
+    const defaultCad = prefill.cadence || (['daily','weekly','monthly'].includes(state.section) ? state.section : 'daily');
+    setFormCadence(defaultCad, false);
+    if(prefill.dueAt){
+      document.getElementById('nsTaskDueInput').value = String(prefill.dueAt).slice(0, 16);
+      const tagEl = document.getElementById('nsTaskDueAutoTag');
+      if(tagEl){ tagEl.textContent = 'Custom time'; tagEl.classList.add('is-custom'); }
+    }
+    setFormPriority(prefill.priority || 'Normal');
+
     document.getElementById('nsTaskTitleInput').value = prefill.title || '';
     document.getElementById('nsTaskDescInput').value = prefill.description || '';
+    toggleManualTitleEdit(state.manualTitleOverride);
+    refreshAutoTitlePreview();
+
     document.getElementById('nsTaskReminderInput').value = String(prefill.reminderIntervalMins ?? (defaultCad === 'daily' ? 60 : (defaultCad === 'weekly' ? 240 : 1440)));
     document.getElementById('nsTaskRecurringInput').checked = !!prefill.recurring;
 
@@ -32497,7 +32999,7 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     renderModalChecklist();
     renderPendingFiles();
     document.getElementById('nsTaskModal').classList.add('open');
-    setTimeout(() => document.getElementById('nsTaskTitleInput')?.focus(), 60);
+    setTimeout(() => document.getElementById('nsTaskDescInput')?.focus(), 60);
   }
 
   function openEditModal(taskId){
@@ -32509,11 +33011,18 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     document.getElementById('nsTaskEditId').value = t.id;
     document.getElementById('nsTaskModalTitle').textContent = `Edit Task · ${t.id}`;
     document.getElementById('nsTaskSaveBtn').textContent = '💾 Save Changes';
+
+    state.manualTitleOverride = true;
+    state.manualDueOverride = true;
+
     document.getElementById('nsTaskTitleInput').value = t.title || '';
     document.getElementById('nsTaskDescInput').value = t.description || '';
-    document.getElementById('nsTaskCadenceInput').value = t.cadence || 'daily';
-    document.getElementById('nsTaskPriorityInput').value = t.priority || 'Normal';
+    toggleManualTitleEdit(true);
+    setFormCadence(t.cadence || 'daily', false);
+    setFormPriority(t.priority || 'Normal');
     document.getElementById('nsTaskDueInput').value = (t.dueAt || '').slice(0, 16);
+    const tagEl = document.getElementById('nsTaskDueAutoTag');
+    if(tagEl){ tagEl.textContent = t.dueAt ? 'Saved time' : 'Optional'; tagEl.classList.add('is-custom'); }
     document.getElementById('nsTaskReminderInput').value = String(t.reminderIntervalMins ?? 60);
     document.getElementById('nsTaskRecurringInput').checked = !!t.recurring;
     if(t.sourceDepartment) document.getElementById('nsTaskSourceDeptInput').value = t.sourceDepartment;
@@ -32529,6 +33038,7 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     state.pendingFiles = [];
     renderModalChecklist();
     renderPendingFiles();
+    refreshAutoTitlePreview();
     document.getElementById('nsTaskModal').classList.add('open');
   }
 
@@ -32548,12 +33058,18 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     if(!canAccessTasks(true) || !state.canWrite) return toast('Read-only access.');
     const btn = document.getElementById('nsTaskSaveBtn');
     const editId = document.getElementById('nsTaskEditId').value.trim();
+    const rawDesc = document.getElementById('nsTaskDescInput').value.trim();
+    let rawTitle = document.getElementById('nsTaskTitleInput').value.trim();
+    if(!rawTitle && rawDesc){
+      rawTitle = generateSmartTaskTitle(rawDesc);
+      document.getElementById('nsTaskTitleInput').value = rawTitle;
+    }
     const payload = {
-      title: document.getElementById('nsTaskTitleInput').value.trim(),
-      description: document.getElementById('nsTaskDescInput').value.trim(),
-      cadence: document.getElementById('nsTaskCadenceInput').value,
+      title: rawTitle,
+      description: rawDesc,
+      cadence: document.getElementById('nsTaskCadenceInput').value || 'daily',
       workMode: document.getElementById('nsTaskWorkMode').value,
-      priority: document.getElementById('nsTaskPriorityInput').value,
+      priority: document.getElementById('nsTaskPriorityInput').value || 'Normal',
       assigneeUsername: document.getElementById('nsTaskAssigneeInput').value,
       sourceDepartment: document.getElementById('nsTaskSourceDeptInput').value,
       targetDepartment: document.getElementById('nsTaskTargetDeptInput').value,
@@ -32564,7 +33080,10 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
       watcherUsernames: [...new Set([...Array.from(state.selectedWatchers), ...[...document.querySelectorAll('#nsTaskWatchersBox input[name="nsTaskWatcher"]:checked')].map(x => x.value)])],
       checklist: state.modalChecklist,
     };
-    if(!payload.title) return toast('Please enter a task title.');
+    if(!payload.title){
+      document.getElementById('nsTaskDescInput')?.focus();
+      return toast('Please describe what needs to be done.');
+    }
     if(btn){ btn.disabled = true; btn.textContent = 'Saving…'; }
     try{
       let savedTask = null;
@@ -33079,12 +33598,33 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
     if(e.key === 'Enter'){ e.preventDefault(); window.nsTasksModule.addModalChecklistItem(); }
   });
 
-  // Drag & Drop on Create Modal Dropzone
+  // Drag & Drop on BOTH compact Attach Tile AND Entire Create Task Modal Box
   const dz = document.getElementById('nsTaskDropzone');
+  const modalBox = document.querySelector('#nsTaskModal .ns-task-modal-box');
   if(dz){
     dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('drag-over'); });
     dz.addEventListener('dragleave', () => dz.classList.remove('drag-over'));
-    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('drag-over'); queueModalFiles(e.dataTransfer?.files); });
+    dz.addEventListener('drop', e => { e.preventDefault(); dz.classList.remove('drag-over'); modalBox?.classList.remove('ns-tk-modal-drag'); queueModalFiles(e.dataTransfer?.files); });
+  }
+  if(modalBox){
+    let dragDepth = 0;
+    modalBox.addEventListener('dragenter', e => {
+      if(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')){
+        e.preventDefault(); dragDepth++; modalBox.classList.add('ns-tk-modal-drag'); dz?.classList.add('drag-over');
+      }
+    });
+    modalBox.addEventListener('dragover', e => {
+      if(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files')) e.preventDefault();
+    });
+    modalBox.addEventListener('dragleave', () => {
+      dragDepth = Math.max(0, dragDepth - 1);
+      if(!dragDepth){ modalBox.classList.remove('ns-tk-modal-drag'); dz?.classList.remove('drag-over'); }
+    });
+    modalBox.addEventListener('drop', e => {
+      dragDepth = 0; modalBox.classList.remove('ns-tk-modal-drag'); dz?.classList.remove('drag-over');
+      if(e.target && dz && dz.contains(e.target)) return;
+      if(e.dataTransfer?.files?.length){ e.preventDefault(); queueModalFiles(e.dataTransfer.files); toast(`📎 Attached ${e.dataTransfer.files.length} file(s)!`); }
+    });
   }
 
   // WhatsApp-style Ctrl+V Clipboard Paste Listener for Create Modal & Detail Drawer
@@ -33473,6 +34013,8 @@ html[data-theme="dark"] .ns-tk-check-pill{background:rgba(16,185,129,.12);border
   window.nsTasksModule = {
     load, refreshSilent, render, setSection, setStateFilter, setViewMode, applyKpiFilter,
     openCreateModal, openEditModal, closeCreateModal, setFormWorkMode,
+    setFormCadence, setFormPriority, onManualDueChange, onComposerInput, onManualTitleInput,
+    toggleManualTitleEdit, resetAutoTitle, generateSmartTaskTitle, computeAutoDueForCadence,
     selectAssignee, renderAssigneePicker, renderAssigneeSuggestions, renderWatchersPicker,
     onTargetDeptChange(){ renderAssigneePicker(); renderWatchersPicker(); },
     toggleWatcherSelection(username, checked){
@@ -40267,11 +40809,9 @@ html[data-theme="dark"] #view-printers table tbody tr:hover td{background:rgba(1
     if(typeof go === 'function') go('tasks');
     setTimeout(() => {
       try{
-        window.nsTasksModule?.openCreateModal?.();
-        const titleEl = document.getElementById('nsTaskTitleInput') || document.querySelector('#nsTaskFormModal input[name="title"]');
-        const descEl = document.getElementById('nsTaskDescInput') || document.querySelector('#nsTaskFormModal textarea[name="description"]');
-        if(titleEl) titleEl.value = `Trace flapping ${item.type || 'device'}: ${item.name} (${item.ip || item.tag})`;
-        if(descEl) descEl.value = `Device dropped Offline ${item.offlineDrops}x in last ${state.windowHours}h (avg downtime ${item.avgDowntimeFmt}, uptime ${item.uptimePct}%).\nDiagnosis: ${item.rootCauseLabel}\nHint: ${item.rootCauseHint}${item.upstreamSwitch ? '\nNetwork Map Switch: ' + item.upstreamSwitch.switchName : ''}`;
+        const tVal = `Trace flapping ${item.type || 'device'}: ${item.name} (${item.ip || item.tag})`;
+        const dVal = `Device dropped Offline ${item.offlineDrops}x in last ${state.windowHours}h (avg downtime ${item.avgDowntimeFmt}, uptime ${item.uptimePct}%).\nDiagnosis: ${item.rootCauseLabel}\nHint: ${item.rootCauseHint}${item.upstreamSwitch ? '\nNetwork Map Switch: ' + item.upstreamSwitch.switchName : ''}`;
+        window.nsTasksModule?.openCreateModal?.({ title: tVal, description: dVal });
       }catch(_){}
     }, 180);
   }
