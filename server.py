@@ -23114,6 +23114,7 @@ from infra_suite import (
 from nas_office_suite import register_nas_office_routes as _register_nas_office_routes
 from migration_suite import register_migration_routes as _register_migration_routes
 from wan_watchdog import register_wan_watchdog_routes as _register_wan_watchdog_routes
+from dcim_suite import register_dcim_routes as _register_dcim_routes
 
 _register_infra_routes(app, {
     "db": lambda: db(),
@@ -23165,6 +23166,14 @@ _wan_helpers = _register_wan_watchdog_routes(app, {
     "save_state_doc": _infra_save_state_doc,
     "broadcast_sse": _broadcast_live_stream_event,
     "record_notification": _record_notification_event,
+})
+
+_register_dcim_routes(app, {
+    "db": lambda: db(),
+    "signed_in": signed_in,
+    "admin_only": administrator,
+    "get_state_doc": _infra_get_state_doc,
+    "save_state_doc": _infra_save_state_doc,
 })
 
 init_db()

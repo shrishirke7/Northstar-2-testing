@@ -835,7 +835,7 @@ def register_infra_routes(app, deps):
     BUILTIN_SSH_CATEGORY_CATALOG = [
         "Server", "Desktop", "Laptop", "Workstation", "VM",
         "Network", "Switch", "Router", "Firewall", "Access point",
-        "NAS / Storage", "CCTV", "NVR", "DVR", "Surveillance",
+        "NAS / Storage", "Server / Network Rack", "CCTV", "NVR", "DVR", "Surveillance",
         "Printer", "Mobile", "Tablet", "Biometric",
     ]
 
